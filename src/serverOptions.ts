@@ -81,7 +81,7 @@ export const toolNamesOf = (argv: Cli, logger: Logger) =>
     {
       toolPrefix: argv.toolPrefix,
       tools: argv.tools as string[] | undefined,
-      // A config file's; the command line has no flag for it.
+      // --toolName's, or a config file's.
       toolNames: argv.toolNames as Record<string, string> | undefined,
     },
     logger,

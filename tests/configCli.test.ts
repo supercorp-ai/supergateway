@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { givenOptions, parseCli } from '../src/cli.js'
+import { givenOptions, parseCli, toolRenamesOf } from '../src/cli.js'
 import {
   GATEWAY_FLAGS,
   cliForEntry,
@@ -198,6 +198,10 @@ test('configFromCli: every flag given is carried, and only those', () => {
       'search',
       '--tools',
       'get',
+      '--toolName',
+      'search=find',
+      '--toolName',
+      'a=b=c',
     ]),
     {
       gateway: {
@@ -222,6 +226,7 @@ test('configFromCli: every flag given is carried, and only those', () => {
           healthCheck: 'server',
           toolPrefix: 'gh_',
           tools: ['search', 'get'],
+          toolNames: { search: 'find', 'a=b': 'c' },
           headers: { 'x-team': 'core', Authorization: 'Bearer a:b' },
           oauth2Bearer: 'tok',
           apiKey: ['k1', 'k2'],
@@ -1084,5 +1089,37 @@ test('printableConfig: toolNames as the file wrote it', () => {
   assert.deepEqual(printed.mcpServers.a.toolNames, { doctor: 'check' })
   assert.deepEqual(printed.mcpServers.c.mcpServers.x.toolNames, {
     add: 'x_add',
+  })
+})
+
+test('toolRenamesOf: --toolName own=new, split at the last "="', () => {
+  const of = (...values: string[]) =>
+    toolRenamesOf(parseCli(values.flatMap((v) => ['--toolName', v])))
+  assert.deepEqual(toolRenamesOf(parseCli(['--stdio', 'x'])), {})
+  assert.deepEqual(toolRenamesOf(parseCli(['--toolName'])), { toolNames: {} })
+  assert.deepEqual(of('add=sum', 'sum=add', 'ns:a=b=c', '__proto__=x'), {
+    toolNames: Object.fromEntries([
+      ['add', 'sum'],
+      ['sum', 'add'],
+      ['ns:a=b', 'c'],
+      ['__proto__', 'x'],
+    ]),
+  })
+  const usage =
+    'needs the tool\'s own name, "=", and its new name, e.g. --toolName search=github_search'
+  for (const value of ['add', '=sum', ''])
+    assert.deepEqual(of(value), {
+      error: `Error: --toolName "${value}" ${usage}`,
+    })
+  for (const value of ['add=', 'add=a b', `add=${'x'.repeat(129)}`])
+    assert.deepEqual(of(value), {
+      error: `Error: --toolName "${value}": a tool name is 1 to 128 letters, digits, "_", "-" and "."`,
+    })
+  assert.deepEqual(of('a=x', 'a=y'), {
+    error: 'Error: --toolName renames "a" twice',
+  })
+  assert.deepEqual(of('a=x', 'b=y', 'c=x'), {
+    error:
+      'Error: --toolName: "a" is already renamed "x"; two tools can\'t share a name',
   })
 })

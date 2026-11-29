@@ -1,4 +1,10 @@
-import { type Cli, inputTransportOf, parseCli, givenOptions } from './cli.js'
+import {
+  type Cli,
+  inputTransportOf,
+  parseCli,
+  givenOptions,
+  toolRenamesOf,
+} from './cli.js'
 import type { Logger } from './types.js'
 import { exitWithError, orExit, printAndExit } from './exits.js'
 import {
@@ -35,13 +41,17 @@ const routesOf = (argv: Cli) =>
         ...(argv.healthEndpoint as string[]),
       ]
 
+// A flag's setting in a file: the flags given once per value are plural.
+const settingOf = (flag: string) =>
+  flag === 'header' ? 'headers' : flag === 'toolName' ? 'toolNames' : flag
+
 // Where a flag refused beside --config belongs in the file.
 function besideHint(flag: string, file: string) {
   if (flag === 'stdio')
     return `Put the server under "mcpServers" in ${file}, with "command" and "args", or "stdio"`
   if (flag === 'sse' || flag === 'streamableHttp')
     return `Put the server under "mcpServers" in ${file}, with "url" and "type": "${flag}"`
-  return `Set "${flag === 'header' ? 'headers' : flag}" in ${file}, on a server or at the top level`
+  return `Set "${settingOf(flag)}" in ${file}, on a server or at the top level`
 }
 
 // One entry of several served on one port: its command line, as cliForEntry
@@ -60,6 +70,9 @@ function withoutConfig(cli: Cli, given: Set<string>, logger: Logger) {
       logger,
       'Error: --checkConfig checks the file given with --config',
     )
+  // As a file gives them: argv.toolNames is what every server reads.
+  const { toolNames } = orExit(logger, toolRenamesOf(cli))
+  if (toolNames) cli.toolNames = toolNames
   if (cli.printConfig) {
     // As without it: a command line that names no server describes none.
     orExit(logger, inputTransportOf(cli))

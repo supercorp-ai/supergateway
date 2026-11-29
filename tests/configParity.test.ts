@@ -200,6 +200,20 @@ const cases: Case[] = [
     exercise: overStdio,
   },
   {
+    name: 'Streamable HTTP→stdio with --toolName and --toolPrefix',
+    upstream: ['--outputTransport', 'streamableHttp'],
+    args: (_port, upstream) => [
+      '--streamableHttp',
+      `http://127.0.0.1:${upstream}/mcp`,
+      '--toolPrefix',
+      'mock_',
+      '--toolName',
+      'add=sum',
+    ],
+    done: /^Stdio server listening/,
+    exercise: overStdio,
+  },
+  {
     name: 'SSE→stdio',
     upstream: ['--outputTransport', 'sse'],
     args: (_port, upstream) => ['--sse', `http://127.0.0.1:${upstream}/sse`],

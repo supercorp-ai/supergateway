@@ -1,8 +1,6 @@
-FROM node:20-alpine
+FROM node:24-alpine
 
-# node:20-alpine no longer gets npm updates, and its npm 10.8.2 bundles a tar
-# with a known flaw that `npx -y <server>` would use to unpack packages.
-# 10.9.11 keeps Node 20 (it supports >=20.5.0) and bundles a fixed tar.
+# Keep the npm pin so package unpacking uses the known fixed tar version.
 RUN npm install -g npm@10.9.11 --no-audit --no-fund && npm cache clean --force
 
 ARG VERSION

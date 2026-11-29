@@ -74,6 +74,10 @@ for (const variant of ['base', 'uvx', 'deno'])
     { skip: !ENABLED, timeout: 120000 },
     () => {
       const help = docker(['run', '--rm', `${TAG}:${variant}`])
+      assert.match(
+        shell(`${TAG}:${variant}`, 'node --version').trim(),
+        /^v24\./,
+      )
       assert.equal(
         docker(['run', '--rm', `${TAG}:${variant}`, '--version']).trim(),
         manifest().version,

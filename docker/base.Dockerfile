@@ -1,8 +1,9 @@
-FROM node:20-alpine
+# Alpine is pinned because a newer one moves the uvx image to a Python that
+# some servers' dependencies (e.g. lxml for mcp-server-fetch) have no wheels for.
+FROM node:24-alpine3.23
 
-# node:20-alpine no longer gets npm updates, and its npm 10.8.2 bundles a tar
-# with a known flaw that `npx -y <server>` would use to unpack packages.
-# 10.9.11 keeps Node 20 (it supports >=20.5.0) and bundles a fixed tar.
+# Node's bundled npm can lag behind tar fixes; 10.9.11 bundles a tar without
+# the known flaw that `npx -y <server>` would use to unpack packages.
 RUN npm install -g npm@10.9.11 --no-audit --no-fund && npm cache clean --force
 
 ARG VERSION

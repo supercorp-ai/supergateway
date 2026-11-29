@@ -844,3 +844,39 @@ test(
     assert.equal(response.status, 200)
   },
 )
+
+test(
+  "a top-level credential meant for a remote entry stays off a local entry's responses",
+  options,
+  async (t) => {
+    const upstreamPort = await unusedPort()
+    const upstream = launchGateway(t, [
+      '--stdio',
+      peerCommand,
+      '--outputTransport',
+      'streamableHttp',
+      '--port',
+      String(upstreamPort),
+    ])
+    await upstream.ready()
+    const { port } = await serve(t, {
+      outputTransport: 'streamableHttp',
+      oauth2Bearer: 'upstream-token',
+      headers: { 'X-Upstream-Token': 'upstream-secret', 'x-team': 'core' },
+      mcpServers: {
+        tools: { ...mock, healthEndpoint: ['/'] },
+        remote: {
+          url: `http://127.0.0.1:${upstreamPort}/mcp`,
+          type: 'streamable-http',
+        },
+      },
+    })
+    const response = await fetch(`http://127.0.0.1:${port}/tools`, {
+      signal: AbortSignal.timeout(requestTimeout(5000)),
+    })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('authorization'), null)
+    assert.equal(response.headers.get('x-upstream-token'), null)
+    assert.equal(response.headers.get('x-team'), 'core')
+  },
+)

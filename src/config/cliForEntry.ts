@@ -6,6 +6,7 @@ import {
   type InnerServer,
 } from './configFile.js'
 import type { ChildCommand } from '../lib/childCommand.js'
+import { isSensitiveHeader } from '../lib/headers.js'
 
 /**
  * The command line one entry is equivalent to, and how to start its server.
@@ -74,9 +75,10 @@ export function cliForEntry(
   const cors = pick('cors')
   if (cors === true) args.push('--cors')
   else if (cors) for (const origin of cors) flag('cors', origin)
-  for (const [name, value] of Object.entries(pick('headers') ?? {}))
+  const { headers, oauth2Bearer } = credentials(config, entry)
+  for (const [name, value] of Object.entries(headers ?? {}))
     flag('header', `${name}: ${value}`)
-  flag('oauth2Bearer', pick('oauth2Bearer'))
+  flag('oauth2Bearer', oauth2Bearer)
   for (const key of [...(pick('apiKey') ?? []), ...extraKeys])
     flag('apiKey', key)
   for (const file of [pick('apiKeyFile'), ...extraKeyFiles])
@@ -87,6 +89,46 @@ export function cliForEntry(
   return 'members' in server
     ? { args, members: server.members.map(memberServer) }
     : { args, command: childCommand(server) }
+}
+
+// A remote entry sends its `headers` and `oauth2Bearer` to its server. A
+// combined one never does: each of its remote servers has its own.
+const sendsUpstream = ({ server }: Entry) =>
+  !('members' in server) && server.source.kind === 'url'
+
+const hasRemote = ({ server }: Entry) =>
+  'members' in server
+    ? server.members.some((member) => member.source.kind === 'url')
+    : server.source.kind === 'url'
+
+/**
+ * An entry's `headers` and `oauth2Bearer`. A remote server's are sent to it;
+ * a local or combined one's go on its responses, as `--header` does.
+ *
+ * Top-level ones are every entry's default. In a file that also has a remote
+ * server, a top-level credential is that server's: a local or combined entry
+ * that only inherits it leaves it, and every header with a credential's name,
+ * off its responses. Its own, and other headers, are as before.
+ */
+function credentials(
+  { defaults, entries }: Config,
+  entry: Entry,
+): Pick<EndpointOptions, 'headers' | 'oauth2Bearer'> {
+  const kept = sendsUpstream(entry) || !entries.some(hasRemote)
+  const headers =
+    entry.headers ??
+    (kept || !defaults.headers
+      ? defaults.headers
+      : Object.fromEntries(
+          Object.entries(defaults.headers).filter(
+            ([name]) => !isSensitiveHeader(name),
+          ),
+        ))
+  return {
+    headers,
+    oauth2Bearer:
+      entry.oauth2Bearer ?? (kept ? defaults.oauth2Bearer : undefined),
+  }
 }
 
 /** One of a combined entry's servers, as the gateway starts it. */

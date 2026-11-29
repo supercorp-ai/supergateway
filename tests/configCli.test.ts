@@ -958,3 +958,81 @@ test("apiKeysOf: --apiKeyFile may be repeated, a config file's and the flag's", 
     },
   )
 })
+
+test('cliForEntry: top-level credentials stay off local responses only when the file has a remote server', () => {
+  const headersOf = (config: Config, name: string) => {
+    const argv = parseCli(
+      cliForEntry(config, entryOf(config, name), [], []).args,
+    )
+    return { header: argv.header, oauth2Bearer: argv.oauth2Bearer }
+  }
+  const top = {
+    oauth2Bearer: 'top-token',
+    headers: { 'X-Upstream-Token': 's', 'x-team': 'core' },
+  }
+  // Only local servers: a top-level credential has nowhere to go but the
+  // responses, as before.
+  const local = loaded({ ...top, mcpServers: { a: { stdio: 'srv' } } })
+  assert.deepEqual(headersOf(local, 'a'), {
+    header: ['X-Upstream-Token: s', 'x-team: core'],
+    oauth2Bearer: 'top-token',
+  })
+  // Beside a remote entry, it is that entry's: still sent to it ...
+  const mixed = loaded({
+    ...top,
+    mcpServers: {
+      a: { stdio: 'srv' },
+      r: { url: 'http://h/mcp', type: 'http' },
+      c: {
+        mcpServers: { x: { stdio: 'x' }, y: { stdio: 'y' } },
+      },
+    },
+  })
+  assert.deepEqual(headersOf(mixed, 'r'), {
+    header: ['X-Upstream-Token: s', 'x-team: core'],
+    oauth2Bearer: 'top-token',
+  })
+  // ... and local and combined entries keep only the headers that are not
+  // credentials.
+  for (const name of ['a', 'c'])
+    assert.deepEqual(
+      headersOf(mixed, name),
+      { header: ['x-team: core'], oauth2Bearer: undefined },
+      name,
+    )
+  // A remote server combined on an entry counts too; the combined entry
+  // never sends them anywhere, so leaves them off as well. An entry's own
+  // are always its own.
+  const member = loaded({
+    ...top,
+    mcpServers: {
+      a: { stdio: 'srv', oauth2Bearer: 'own', headers: { 'x-key': 'k' } },
+      c: {
+        mcpServers: {
+          x: { stdio: 'x' },
+          y: { url: 'http://h/mcp', type: 'http' },
+        },
+      },
+    },
+  })
+  assert.deepEqual(headersOf(member, 'a'), {
+    header: ['x-key: k'],
+    oauth2Bearer: 'own',
+  })
+  assert.deepEqual(headersOf(member, 'c'), {
+    header: ['x-team: core'],
+    oauth2Bearer: undefined,
+  })
+  // No top-level headers at all.
+  const bare = loaded({
+    oauth2Bearer: 'top-token',
+    mcpServers: {
+      a: { stdio: 'srv' },
+      r: { url: 'http://h/sse', type: 'sse' },
+    },
+  })
+  assert.deepEqual(headersOf(bare, 'a'), {
+    header: [],
+    oauth2Bearer: undefined,
+  })
+})

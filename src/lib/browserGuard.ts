@@ -1,5 +1,6 @@
 import type { IncomingMessage } from 'node:http'
-import { isIP } from 'node:net'
+import { BlockList, isIP } from 'node:net'
+import { networkInterfaces } from 'node:os'
 import type { CorsOptions } from 'cors'
 import type { RequestHandler } from 'express'
 import type { Logger } from '../types.js'
@@ -41,6 +42,55 @@ export const localName = (hostname: string) =>
   hostname === 'localhost' ||
   hostname.endsWith('.localhost') ||
   isIP(unbracketed(hostname)) !== 0
+
+// Addresses of this machine and of the networks it is usually on: loopback,
+// private (RFC 1918), shared (100.64/10, which Tailscale uses), link-local,
+// unique local (fc00::/7, Tailscale's IPv6) and unspecified. IPv4-mapped IPv6
+// addresses are checked against the IPv4 ranges.
+const nearby = new BlockList()
+// Never empty, so not `for` loops with a zero-iteration case.
+;(
+  [
+    ['0.0.0.0', 8],
+    ['10.0.0.0', 8],
+    ['100.64.0.0', 10],
+    ['127.0.0.0', 8],
+    ['169.254.0.0', 16],
+    ['172.16.0.0', 12],
+    ['192.168.0.0', 16],
+  ] as const
+).forEach(([address, prefix]) => nearby.addSubnet(address, prefix, 'ipv4'))
+;(
+  [
+    ['::', 128],
+    ['::1', 128],
+    ['fc00::', 7],
+    ['fe80::', 10],
+  ] as const
+).forEach(([address, prefix]) => nearby.addSubnet(address, prefix, 'ipv6'))
+
+/** This machine's own addresses, as its interfaces have them now. */
+const ownAddresses = () =>
+  Object.values(networkInterfaces()).flatMap((each) =>
+    // Its type allows a missing list; Node never gives one.
+    each!.map(({ address }) => address.replace(/%.*$/, '')),
+  )
+
+/**
+ * Where a page this machine's browser could trust is served from: a name only
+ * this machine answers to, or an address of this machine or of a network it
+ * is on. A public address that is not this machine's is a site elsewhere.
+ */
+export const nearbyHost = (hostname: string, own = ownAddresses) => {
+  if (!localName(hostname)) return false
+  const address = unbracketed(hostname)
+  const family = isIP(address)
+  if (family === 0) return true
+  return (
+    nearby.check(address, family === 4 ? 'ipv4' : 'ipv6') ||
+    own().includes(address)
+  )
+}
 
 /** The host name in a `Host` header or an origin, lower case; or undefined. */
 export const hostnameOf = (value: string | undefined) => {
@@ -122,16 +172,20 @@ const extension = /^(chrome|moz|safari-web|ms-browser)-extension:\/\//
 /**
  * B1: without `--cors` or a key, a web page on another site can't open a
  * WebSocket that arrived on loopback. Allowed: no `Origin` (every client that
- * is not a browser), the gateway's own name, pages on this machine
- * (localhost, *.localhost, an address) and browser extensions.
+ * is not a browser), the gateway's own name, pages on this machine or a
+ * network it is on (localhost, *.localhost, a private, shared, link-local or
+ * unique local address, or one of this machine's) and browser extensions.
  */
-export function crossSiteRefusal(req: IncomingMessage): boolean {
+export function crossSiteRefusal(
+  req: IncomingMessage,
+  own = ownAddresses,
+): boolean {
   const { origin, host } = req.headers
   if (origin === undefined || !onLoopback(req)) return false
   if (extension.test(origin)) return false
   const from = hostnameOf(origin)
   if (from === undefined) return true
-  return !localName(from) && from !== hostnameOf(host)
+  return !nearbyHost(from, own) && from !== hostnameOf(host)
 }
 
 export const FORBIDDEN_HOST = FORBIDDEN('host not allowed')

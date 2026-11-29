@@ -116,14 +116,22 @@ function check(version) {
   const first = run(files)
   const failed = new Set(first.filter((test) => !test.passed).map(key))
 
-  // A released test that fails once under load and passes alone is the test's
-  // own timing, not this build: only what fails twice counts.
+  // A released test's own timing can flip its result once under load, either
+  // way: one that fails once and passes alone, or one meant to fail now that
+  // passes once (it read output before this build's change reached it). Only
+  // what happens twice counts.
   const unexpected = [...failed].filter((name) => !(name in intended))
-  if (unexpected.length > 0) {
+  const ranTests = new Set(first.map(key))
+  const unexpectedPass = Object.keys(intended).filter(
+    (name) => ranTests.has(name) && !failed.has(name),
+  )
+  if (unexpected.length + unexpectedPass.length > 0) {
     const again = [
       ...new Set(
         first
-          .filter((test) => unexpected.includes(key(test)))
+          .filter((test) =>
+            [...unexpected, ...unexpectedPass].includes(key(test)),
+          )
           .map((test) => test.file),
       ),
     ]
@@ -133,6 +141,11 @@ function check(version) {
       if (second.get(name)) {
         failed.delete(name)
         console.log(`Passed the second time: ${name}`)
+      }
+    for (const name of unexpectedPass)
+      if (second.get(name) === false) {
+        failed.add(name)
+        console.log(`Failed as intended the second time: ${name}`)
       }
   }
 

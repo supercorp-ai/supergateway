@@ -11,7 +11,7 @@ import { getVersion } from './getVersion.js'
 import { CancellableRequests } from './cancellableRequests.js'
 import { errorResponse, resultResponse } from './bridgeResponses.js'
 import { relayClientMessage } from './relayClientMessage.js'
-import type { ToolNames } from './toolNames.js'
+import { wholeList, type ToolNames } from './toolNames.js'
 
 // The stdio side of the bridges (--sse, --streamableHttp), which both used to
 // write out in full. Nothing here imports the SDK's classes, only their types:
@@ -148,7 +148,10 @@ export function bridgeStdioMessages<Attempt extends object>(
       const response = resultResponse(
         req,
         toolNames && req.method === 'tools/list'
-          ? toolNames.listed(result as Record<string, unknown>)
+          ? toolNames.listed(
+              result as Record<string, unknown>,
+              wholeList(req, result),
+            )
           : (result as object),
       )
       logger.info('Response:', response)

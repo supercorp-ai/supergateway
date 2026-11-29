@@ -880,3 +880,59 @@ test(
     assert.equal(response.headers.get('x-team'), 'core')
   },
 )
+
+test(
+  'toolNames on a remote entry: listed and called by the new name only',
+  options,
+  async (t) => {
+    const upstreamPort = await unusedPort()
+    const upstream = launchGateway(t, [
+      '--stdio',
+      peerCommand,
+      '--outputTransport',
+      'streamableHttp',
+      '--port',
+      String(upstreamPort),
+    ])
+    await upstream.ready()
+    const file = writeConfig(t, {
+      mcpServers: {
+        remote: {
+          url: `http://127.0.0.1:${upstreamPort}/mcp`,
+          type: 'streamable-http',
+          toolNames: { add: 'sum' },
+        },
+      },
+    })
+    const gateway = launchGateway(t, ['--config', file])
+    await gateway.ready()
+    await stdioRpc(gateway, initialize())
+    const listed = await stdioRpc(gateway, {
+      jsonrpc: '2.0',
+      id: 'list',
+      method: 'tools/list',
+      params: {},
+    })
+    const names = listed.result.tools.map((tool: { name: string }) => tool.name)
+    assert.ok(names.includes('sum'), names.join())
+    assert.ok(!names.includes('add'), names.join())
+    const summed = await stdioRpc(gateway, {
+      jsonrpc: '2.0',
+      id: 'sum',
+      method: 'tools/call',
+      params: { name: 'sum', arguments: { a: 2, b: 3 } },
+    })
+    assert.equal(summed.result.content[0].text, 'The sum of 2 and 3 is 5.')
+    const old = await stdioRpc(gateway, {
+      jsonrpc: '2.0',
+      id: 'old',
+      method: 'tools/call',
+      params: { name: 'add', arguments: { a: 2, b: 3 } },
+    })
+    assert.equal(old.error.message, 'Unknown tool: add')
+    assert.ok(
+      logLines(gateway.errors()).includes('  - toolNames: add → sum'),
+      gateway.errors(),
+    )
+  },
+)

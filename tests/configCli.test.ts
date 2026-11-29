@@ -1036,3 +1036,53 @@ test('cliForEntry: top-level credentials stay off local responses only when the 
     oauth2Bearer: undefined,
   })
 })
+
+test('cliForEntry: toolNames rides beside the command line, as no flag carries it', () => {
+  const config = loaded({
+    toolNames: { search: 'find' },
+    mcpServers: {
+      a: { stdio: 'srv', toolNames: { doctor: 'check' } },
+      b: { stdio: 'srv' },
+      c: {
+        mcpServers: { x: { stdio: 'x', toolNames: { add: 'x_add' } } },
+      },
+    },
+  })
+  const of = (name: string) =>
+    cliForEntry(config, entryOf(config, name), [], [])
+  assert.deepEqual(of('a').toolNames, { doctor: 'check' })
+  assert.deepEqual(of('b').toolNames, { search: 'find' })
+  assert.deepEqual(of('c').members?.[0].toolNames, { add: 'x_add' })
+  assert.ok(!of('a').args.some((arg) => arg.includes('toolNames')))
+  assert.equal(
+    'toolNames' in
+      cliForEntry(
+        loaded({ mcpServers: { a: { stdio: 's' } } }),
+        entryOf(loaded({ mcpServers: { a: { stdio: 's' } } })),
+        [],
+        [],
+      ),
+    false,
+  )
+})
+
+test('printableConfig: toolNames as the file wrote it', () => {
+  const config = loaded({
+    toolNames: { search: 'find' },
+    mcpServers: {
+      a: { stdio: 'srv', toolNames: { doctor: 'check' } },
+      c: {
+        mcpServers: { x: { stdio: 'x', toolNames: { add: 'x_add' } } },
+      },
+    },
+  })
+  const printed = printableConfig(config) as {
+    toolNames: unknown
+    mcpServers: Record<string, any>
+  }
+  assert.deepEqual(printed.toolNames, { search: 'find' })
+  assert.deepEqual(printed.mcpServers.a.toolNames, { doctor: 'check' })
+  assert.deepEqual(printed.mcpServers.c.mcpServers.x.toolNames, {
+    add: 'x_add',
+  })
+})

@@ -213,6 +213,21 @@ function readCombined(
     .filter((member): member is InnerServer => member !== undefined)
   if (members.length === 0)
     fail([...path, 'mcpServers'], 'There is no enabled server to combine')
+  // Two servers combined here can't both give a tool the same new name.
+  // There is at least one server, so not a `for` loop with a zero-iteration
+  // case.
+  const named = new Map<string, string>()
+  members.forEach((member) => {
+    for (const [own, name] of Object.entries(member.toolNames ?? {})) {
+      const other = named.get(name)
+      if (other !== undefined)
+        fail(
+          [...path, 'mcpServers', member.name, 'toolNames', own],
+          `"${other}" already gives a tool the name "${name}"; two tools can't share a name`,
+        )
+      named.set(name, member.name)
+    }
+  })
   return { members }
 }
 

@@ -54,7 +54,10 @@ const GATEWAY_FROM_CLI: FromCli<GatewaySettings> = {
 }
 
 // `--healthEndpoint` is the gateway's own, so it is read above.
-const ENDPOINT_FROM_CLI: FromCli<Omit<EndpointOptions, 'healthEndpoint'>> = {
+// `toolNames` has no flag: only a file renames tools.
+const ENDPOINT_FROM_CLI: FromCli<
+  Omit<EndpointOptions, 'healthEndpoint' | 'toolNames'>
+> = {
   outputTransport: (argv) => argv.outputTransport as Entry['outputTransport'],
   baseUrl: (argv) => argv.baseUrl,
   ssePath: (argv) => argv.ssePath,

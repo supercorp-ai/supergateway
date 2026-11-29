@@ -718,3 +718,37 @@ test(
     assert.equal(await gone(lingering), true, 'the gateway stopped it')
   },
 )
+
+test(
+  "toolNames keeps both of two servers' tools of one name, each called on its own server",
+  options,
+  async (t) => {
+    const far = await remote(t)
+    const { gateway, base } = await serve(t, {
+      mcpServers: {
+        all: {
+          outputTransport: 'streamableHttp',
+          mcpServers: {
+            near: mock,
+            far: { ...far, toolNames: { add: 'far_add' } },
+          },
+        },
+      },
+    })
+    const client = await http(t, base, '/all')
+    const names = await toolNames(client)
+    assert.ok(names.includes('add') && names.includes('far_add'), names.join())
+    assert.equal(
+      await text(client, 'add', { a: 2, b: 3 }),
+      'The sum of 2 and 3 is 5.',
+    )
+    assert.equal(await text(client, 'far_add', { a: 2, b: 3 }), '5')
+    assert.equal(logged(gateway, /offered by/).length, 0)
+    assert.ok(
+      logged(gateway, /toolNames/).includes(
+        '  - far: toolNames: add → far_add',
+      ),
+      JSON.stringify(logged(gateway, /toolNames|combines/)),
+    )
+  },
+)

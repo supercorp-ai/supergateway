@@ -21,7 +21,12 @@ export function cliForEntry(
   extraKeys: string[],
   extraKeyFiles: string[],
   shared = false,
-): { args: string[]; command?: ChildCommand; members?: MemberServer[] } {
+): {
+  args: string[]
+  command?: ChildCommand
+  members?: MemberServer[]
+  toolNames?: Record<string, string>
+} {
   const { gateway, defaults } = config
   const pick = <K extends keyof EndpointOptions>(key: K) =>
     entry[key] ?? defaults[key]
@@ -86,9 +91,15 @@ export function cliForEntry(
   if (pick('stateful')) args.push('--stateful')
   flag('sessionTimeout', pick('sessionTimeout'))
   flag('protocolVersion', pick('protocolVersion'))
-  return 'members' in server
-    ? { args, members: server.members.map(memberServer) }
-    : { args, command: childCommand(server) }
+  // Only a file renames tools: there is no flag to carry it.
+  const toolNames = pick('toolNames')
+  return {
+    args,
+    ...('members' in server
+      ? { members: server.members.map(memberServer) }
+      : { command: childCommand(server) }),
+    ...(toolNames ? { toolNames } : {}),
+  }
 }
 
 // A remote entry sends its `headers` and `oauth2Bearer` to its server. A
@@ -144,6 +155,7 @@ export interface MemberServer {
   }
   toolPrefix?: string
   tools?: string[]
+  toolNames?: Record<string, string>
 }
 
 const memberServer = (member: InnerServer): MemberServer => ({
@@ -164,6 +176,7 @@ const memberServer = (member: InnerServer): MemberServer => ({
       : undefined,
   toolPrefix: member.toolPrefix,
   tools: member.tools,
+  ...(member.toolNames ? { toolNames: member.toolNames } : {}),
 })
 
 // How to start a local server: a command and its arguments, or a shell

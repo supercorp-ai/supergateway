@@ -500,6 +500,7 @@ In stdio→SSE mode only the path of `--baseUrl` reaches clients: `--baseUrl htt
 
 ## Contributors
 
+- [@allthatjazzleo](https://github.com/allthatjazzleo)
 - [@thaisingle](https://github.com/thaisingle)
 - [@iamarica](https://github.com/iamarica)
 - [@orshih6](https://github.com/orshih6)

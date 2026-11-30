@@ -121,9 +121,8 @@ export class ToolNames {
       !this.renamed.has(name.slice(this.prefix.length))
         ? name.slice(this.prefix.length)
         : undefined)
-    return own !== undefined && (!this.allowed || this.allowed.has(own))
-      ? own
-      : undefined
+    // No name is in the list either.
+    return this.allowed && !this.allowed.has(own!) ? undefined : own
   }
 
   /**

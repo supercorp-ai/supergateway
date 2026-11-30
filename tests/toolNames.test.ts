@@ -150,9 +150,9 @@ test('a list shows the allowed tools, prefixed, and keeps everything else', () =
 test('without a filter, every tool is listed; one without a name as it is', () => {
   const gh = names({ toolPrefix: 'gh_' })
   assert.deepEqual(
-    gh.listed({ tools: [{ name: 'a' }, { title: 'x' }, null] }),
+    gh.listed({ tools: [{ name: 'a' }, { title: 'x' }, null, { name: 42 }] }),
     {
-      tools: [{ name: 'gh_a' }, { title: 'x' }, null],
+      tools: [{ name: 'gh_a' }, { title: 'x' }, null, { name: 42 }],
     },
   )
 })
@@ -169,14 +169,16 @@ test('a prefixed name too long for clients is warned about once', () => {
   const { errors, logger } = logs()
   const gh = ToolNames.of({ toolPrefix: 'gh_' }, logger)!
   const long = 'x'.repeat(126)
-  const list = { tools: [{ name: long }, { name: 'short' }] }
+  const list = { tools: [{ name: long }, { name: 'short' }, { name: 'a b' }] }
   assert.deepEqual(gh.listed(list).tools, [
     { name: `gh_${long}` },
     { name: 'gh_short' },
+    { name: 'gh_a b' },
   ])
   gh.listed(list)
   assert.deepEqual(errors, [
     `Tool "gh_${long}" is not a valid tool name (letters, digits, "_", "-" and ".", at most 128); a client may refuse it`,
+    'Tool "gh_a b" is not a valid tool name (letters, digits, "_", "-" and ".", at most 128); a client may refuse it',
   ])
   // A filter alone adds nothing to a name, so warns about none.
   const filter = logs()
@@ -513,12 +515,18 @@ test('two tools can swap names', () => {
 
 test("a tool whose name is another's new name is left out, once warned; the name calls the renamed one", () => {
   const { errors, logger } = logs()
-  const tools = ToolNames.of({ toolNames: { old: 'search' } }, logger)!
-  assert.deepEqual(listedNames(tools, ['old', 'search']), ['search=d-old'])
-  listedNames(tools, ['old', 'search'])
+  const tools = ToolNames.of(
+    { toolNames: { old: 'search', former: 'get' } },
+    logger,
+  )!
+  const list = ['old', 'search', 'former', 'get']
+  assert.deepEqual(listedNames(tools, list), ['search=d-old', 'get=d-former'])
+  listedNames(tools, list)
   assert.equal(sentName(tools, 'search'), 'old')
+  // Once for each name.
   assert.deepEqual(errors, [
     'Tool "search" is left out: toolNames gives its name, "search", to "old"',
+    'Tool "get" is left out: toolNames gives its name, "get", to "former"',
   ])
   // Prefixed, it is the prefixed name that clashes.
   const prefixed = names({ toolPrefix: 'p_', toolNames: { old: 'p_search' } })
@@ -554,16 +562,26 @@ test("tools filters by the server's own names, renamed or not", () => {
 test('a rename of a tool the server lacks is told once, and only from a whole list', () => {
   const { errors, logger } = logs()
   const tools = ToolNames.of(
-    { tools: ['a', 'typo'], toolNames: { typo: 't', hidden: 'h', a: 'x' } },
+    {
+      tools: ['a', 'typo', 'typo2'],
+      toolNames: { typo: 't', typo2: 't2', hidden: 'h', a: 'x' },
+    },
     logger,
   )!
   errors.length = 0
   listedNames(tools, ['a'])
-  assert.deepEqual(errors, [], 'one page may not have it')
+  tools.listed({ tools: [{ name: 'a' }] })
+  assert.deepEqual(
+    errors,
+    [],
+    'one page may not have it, and a list is one page unless told',
+  )
   listedNames(tools, ['a'], true)
   listedNames(tools, ['a'], true)
+  // Once for each name.
   assert.deepEqual(errors, [
     'toolNames renames "typo", but the server has no tool by that name',
+    'toolNames renames "typo2", but the server has no tool by that name',
   ])
 })
 

@@ -3,9 +3,12 @@ import assert from 'node:assert/strict'
 import { spawn, ChildProcess } from 'child_process'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { listening } from './helpers/gateway-process.js'
+import { listening, unusedPort } from './helpers/gateway-process.js'
 
-const PORT = 11004
+// A port of its own: a fixed one is shared by every copy of this file that runs
+// at once (a mutation pass runs several), and one copy's client then talks to
+// another's gateway.
+const PORT = await unusedPort()
 const MCP_URL = `http://localhost:${PORT}/mcp`
 
 let gatewayProc: ChildProcess

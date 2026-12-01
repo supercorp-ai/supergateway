@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.4.0
+
+Upgrading from 4.3.1. Tools can be renamed one by one; two narrower defaults for web pages and config files; Docker images on Node 24. Nothing changes for clients unless they use a renamed tool, a page on a public address, or a config file with a remote server. No defaults change otherwise.
+
+- **Rename individual tools.** `--toolName own=new` on the command line, or `"toolNames": { "own": "new" }` in a config file (on an entry, a combined server, or at the top level). Clients see and call a renamed tool by exactly its new name; `toolPrefix` applies to the other tools only, and the old name is refused like an unknown tool. `tools` keeps the server's own names. A tool whose name is another's new name is left out, logged once. An invalid new name, or two tools given the same one, stops startup (and `--checkConfig`). Prompts and resources are not renamed (#389 by @majokr; #400; @mangeshraut712).
+- **WebSocket page check.** Without a key, a page served from an IP address no longer counts as this machine just because its origin is an address. Pages on loopback, a private network, `100.64.0.0/10`, link-local, unique local, or one of this machine's own addresses still connect without `--cors`, as do `localhost`, `*.localhost` and browser extensions. A page on any other address gets `403`, with the `--cors` that allows it in the log (#399; reported by @hugosmoreira).
+- **Inherited credentials in a config file.** In a file that also has a remote server, a top-level `oauth2Bearer` or credential-named header (`Authorization`, `*-Token`, `*-Key`, ...) belongs to that remote server: a local or combined entry that only inherits it no longer puts it on its responses. An entry's own credentials, other headers, and files without a remote server are unchanged (#399; reported by @Priestess-OriginiumProject).
+- **Docker images on Node 24** (`node:24-alpine3.23`), with npm 10.9.11. Official `@modelcontextprotocol/server-*` packages now need Node 24, so on Node 20 images `npx -y` picked up their old releases (#394 by @tannisroot; #398 by @mangeshraut712).
+
 ## 4.4.0-rc.1
 
 Upgrading from 4.3.1. Tools can be renamed one by one; two narrower defaults for web pages and config files; Docker images on Node 24. Nothing changes for clients unless they use a renamed tool, a page on a public address, or a config file with a remote server. No defaults change otherwise.

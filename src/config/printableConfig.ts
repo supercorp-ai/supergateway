@@ -23,6 +23,7 @@ export function printableConfig(config: Config): unknown {
     if (s.oauth2Bearer) out.oauth2Bearer = '<redacted>'
     if (s.toolPrefix) out.toolPrefix = s.toolPrefix
     if (s.tools) out.tools = s.tools
+    if (s.toolNames) out.toolNames = s.toolNames
     return out
   }
   const entries = Object.fromEntries(

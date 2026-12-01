@@ -6,6 +6,7 @@ import {
   crossSiteRefusal,
   hostnameOf,
   localName,
+  nearbyHost,
   onLoopback,
   rebindingLog,
   rebindingRefusal,
@@ -58,6 +59,44 @@ test('names only this machine answers to: localhost, *.localhost and addresses',
     'mymac.local',
   ])
     assert.equal(localName(name), false, name)
+})
+
+test('pages on this machine or a network it is on are nearby; public addresses are not', () => {
+  const none = () => []
+  for (const name of [
+    'localhost',
+    'app.localhost',
+    '127.0.0.2',
+    '0.0.0.0',
+    '10.1.2.3',
+    '172.20.0.5',
+    '192.168.1.5',
+    '169.254.1.1',
+    '100.101.102.103',
+    '[::1]',
+    '[::]',
+    '[fd7a:115c:a1e0::1]',
+    '[fe80::1]',
+    '[::ffff:c0a8:105]',
+  ])
+    assert.equal(nearbyHost(name, none), true, name)
+  for (const name of [
+    'evil.example',
+    '203.0.113.5',
+    '8.8.8.8',
+    '172.32.0.1',
+    '100.128.0.1',
+    '[2001:db8::1]',
+    '[::ffff:cb00:7105]',
+  ])
+    assert.equal(nearbyHost(name, none), false, name)
+  // This machine's own public addresses, as its interfaces list them.
+  const own = () => ['203.0.113.5', '2001:db8::1']
+  assert.equal(nearbyHost('203.0.113.5', own), true)
+  assert.equal(nearbyHost('[2001:db8::1]', own), true)
+  assert.equal(nearbyHost('198.51.100.7', own), false)
+  // Read from the interfaces when not given: loopback is always among them.
+  assert.equal(nearbyHost('198.51.100.7'), false)
 })
 
 test('the host name of a Host header or an origin', () => {
@@ -258,6 +297,31 @@ test('WebSocket from another site, on loopback, is refused; every other kind pas
   ])
     assert.equal(refused(origin), false, origin)
   assert.equal(refused('https://mcp.example', 'mcp.example'), false)
+  // Pages served from an address: refused only from a public one that is not
+  // this machine's, unless it is the gateway's own name.
+  for (const origin of [
+    'http://203.0.113.5',
+    'http://198.51.100.10:8080',
+    'http://[2001:db8::1]',
+    'http://[::ffff:203.0.113.5]',
+  ])
+    assert.equal(refused(origin), true, origin)
+  for (const origin of [
+    'http://127.0.0.2:3000',
+    'http://192.168.1.20:3000',
+    'http://10.0.0.7',
+    'http://100.101.102.103:5173',
+    'http://[fd7a:115c:a1e0::5]:3000',
+  ])
+    assert.equal(refused(origin), false, origin)
+  assert.equal(refused('http://203.0.113.5', '203.0.113.5:8000'), false)
+  assert.equal(
+    crossSiteRefusal(
+      request({ host: '127.0.0.1:8000', origin: 'http://203.0.113.5' }),
+      () => ['203.0.113.5'],
+    ),
+    false,
+  )
   // Not loopback: a gateway other machines use.
   assert.equal(
     refused('https://evil.example', '192.168.1.5:8000', '192.168.1.5'),

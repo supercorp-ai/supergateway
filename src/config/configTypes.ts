@@ -16,6 +16,8 @@ export interface EndpointOptions {
   healthCheck?: HealthCheck
   toolPrefix?: string
   tools?: string[]
+  /** A tool's new name, by the server's own name. Only in a config file. */
+  toolNames?: Record<string, string>
   headers?: Record<string, string>
   oauth2Bearer?: string
   apiKey?: string[]
@@ -41,6 +43,7 @@ export interface InnerServer {
   /** A combined server's own tool settings; an entry's are its options. */
   toolPrefix?: string
   tools?: string[]
+  toolNames?: Record<string, string>
 }
 
 export interface Entry extends EndpointOptions {

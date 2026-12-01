@@ -399,6 +399,9 @@ test("a name two servers offer is the first listed one's, warned about once for 
       'tools: tool "search" is offered by "first" and "second"; clients get the one of "first", listed first. Set "toolPrefix" on one of them to keep both',
     ],
     [
+      'tools: to keep both, rename it on "second": "toolNames": { "search": "<new name>" }',
+    ],
+    [
       'tools: prompt "hi" is offered by "second" and "third"; clients get the one of "second", listed first',
     ],
   ])
@@ -435,6 +438,9 @@ test('a server whose list fails, repeats a cursor or is no list leaves the other
     ['tools: tools/list of server "dies" failed: dies died'],
     [
       'tools: tool "again" is offered by "loops" and "loops"; clients get the one of "loops", listed first. Set "toolPrefix" on one of them to keep both',
+    ],
+    [
+      'tools: to keep both, rename it on "loops": "toolNames": { "again": "<new name>" }',
     ],
   ])
 })

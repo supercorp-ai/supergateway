@@ -273,6 +273,18 @@ test(
     assert.equal(await upgrade(port, {}), 101)
     assert.equal(await upgrade(port, { origin: 'http://localhost:3000' }), 101)
     assert.equal(await upgrade(port, { origin: 'chrome-extension://abc' }), 101)
+    // A page served from a public address that is not this machine's is
+    // another site too; one from a private or shared address is not.
+    assert.equal(await upgrade(port, { origin: 'http://203.0.113.5' }), 403)
+    assert.equal(await upgrade(port, { origin: 'http://[2001:db8::1]' }), 403)
+    assert.equal(
+      await upgrade(port, { origin: 'http://192.168.1.20:3000' }),
+      101,
+    )
+    assert.equal(
+      await upgrade(port, { origin: 'http://100.101.102.103:5173' }),
+      101,
+    )
     // Rebinding, on the upgrade itself.
     assert.equal(
       await upgrade(port, {

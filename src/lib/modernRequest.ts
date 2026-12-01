@@ -25,7 +25,7 @@ import {
 import type { ModernChild } from './upstreamModernChild.js'
 import type { RetainedChildren } from './retainedChildren.js'
 import type { OwnedChildProcesses } from './ownedChildProcesses.js'
-import type { ToolNames } from './toolNames.js'
+import { wholeList, type ToolNames } from './toolNames.js'
 import type { Logger } from '../types.js'
 import { drained } from './outputBackpressure.js'
 export { type Reused } from './modernRequestRules.js'
@@ -187,7 +187,13 @@ export class ModernRequest {
   private listed(message: Extract<JSONRPCMessage, { result: unknown }>) {
     const { toolNames } = this.at
     if (!toolNames || this.message.method !== 'tools/list') return message
-    return { ...message, result: toolNames.listed(message.result) }
+    return {
+      ...message,
+      result: toolNames.listed(
+        message.result,
+        wholeList(this.message, message.result),
+      ),
+    }
   }
 
   // A result asking for input keeps this request's child for the client's

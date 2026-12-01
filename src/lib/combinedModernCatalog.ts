@@ -1,3 +1,4 @@
+import { clashHint } from './toolNames.js'
 import type {
   CombinedModernEntry,
   ModernMember,
@@ -110,7 +111,7 @@ export class CombinedModernCatalog {
       // A server's own tool settings, as its sessions see them.
       const shown =
         method === 'tools/list' && member.toolNames
-          ? (member.toolNames.listed({ tools: own }).tools as unknown[])
+          ? (member.toolNames.listed({ tools: own }, true).tools as unknown[])
           : own
       return shown.filter((item) => {
         const id = (item as Params | null)?.[list.id]
@@ -142,6 +143,8 @@ export class CombinedModernCatalog {
     this.logger.error(
       `${this.entry.name}: ${what} "${id}" is offered by "${first.name}" and "${other.name}"; clients get the one of "${first.name}", listed first${what === 'tool' ? '. Set "toolPrefix" on one of them to keep both' : ''}`,
     )
+    if (what === 'tool')
+      this.logger.error(clashHint(this.entry.name, id, other))
   }
 
   // Who has what a request names: from the entry's table, or from a list

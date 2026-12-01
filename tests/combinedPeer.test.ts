@@ -271,6 +271,7 @@ test("a name two servers offer is the first listed one's, with one warning", asy
   await client.request('prompts/list')
   assert.deepEqual(errors, [
     'tools: tool "search" is offered by "first" and "second"; clients get the one of "first", listed first. Set "toolPrefix" on one of them to keep both',
+    'tools: to keep both, rename it on "second": "toolNames": { "search": "<new name>" }',
     'tools: prompt "hello" is offered by "first" and "second"; clients get the one of "first", listed first',
   ])
   const called = await result(
@@ -319,6 +320,7 @@ test('a server whose list fails, repeats a cursor or is no list still leaves the
   assert.deepEqual(errors, [
     'tools: tools/list of server "broken" failed: boom',
     'tools: tool "again" is offered by "loops" and "loops"; clients get the one of "loops", listed first. Set "toolPrefix" on one of them to keep both',
+    'tools: to keep both, rename it on "loops": "toolNames": { "again": "<new name>" }',
   ])
 })
 

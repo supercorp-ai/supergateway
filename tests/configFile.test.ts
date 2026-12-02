@@ -336,15 +336,12 @@ const topError = (key: string, value: unknown, message: string) => {
   )
 }
 
-test('"port" is a whole number from 0 to 65535', () => {
+test('"port" is a whole number of at least 0', () => {
   assert.equal(configOf(file({ a: local }, { port: 0 })).gateway.port, 0)
-  assert.equal(
-    configOf(file({ a: local }, { port: 65535 })).gateway.port,
-    65535,
-  )
-  topError('port', 65536, 'Expected a port no greater than 65535')
-  for (const value of ['8000', 80.5, -1])
-    topError('port', value, 'Expected a whole number of at least 0')
+  // Each condition on its own: not a number, not whole, below the minimum.
+  topError('port', '8000', 'Expected a whole number of at least 0')
+  topError('port', 80.5, 'Expected a whole number of at least 0')
+  topError('port', -1, 'Expected a whole number of at least 0')
 })
 
 test('"exitWithProcess" is a whole number of at least 2', () => {

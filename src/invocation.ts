@@ -22,7 +22,7 @@ import {
 import { readFileSync } from 'node:fs'
 import { routeConflict } from './lib/serve.js'
 import { apiKeysOf } from './lib/apiKey.js'
-import { announceHost, LISTENER_PORT } from './lib/listenHost.js'
+import { announceHost, isListenerPort } from './lib/listenHost.js'
 
 // The URLs each listening output answers, beside its health endpoints.
 const outputRoutes: Record<string, (argv: Cli) => string[]> = {
@@ -52,6 +52,22 @@ function besideHint(flag: string, file: string) {
   if (flag === 'sse' || flag === 'streamableHttp')
     return `Put the server under "mcpServers" in ${file}, with "url" and "type": "${flag}"`
   return `Set "${settingOf(flag)}" in ${file}, on a server or at the top level`
+}
+
+// Why the port can't be listened on, if it can't. A port nothing listens
+// on (a file serving one remote server on stdio) is left unused, as before.
+function unusablePort(
+  port: number | undefined,
+  served: Served[],
+  given: Set<string>,
+  file: string,
+) {
+  if (port === undefined || isListenerPort(port)) return undefined
+  if (served.every(({ argv }) => argv.outputTransport === 'stdio'))
+    return undefined
+  return given.has('port')
+    ? 'Error: --port must be a whole number from 0 to 65535'
+    : `Error: ${file}: port: Expected a whole number from 0 to 65535`
 }
 
 // One entry of several served on one port: its command line, as cliForEntry
@@ -160,16 +176,13 @@ export function invocation(
       logger,
       `Error: --${beside} can't be combined with --config. ${besideHint(beside, file)}`,
     )
-  if (!LISTENER_PORT.safeParse(cli.port).success)
-    exitWithError(
-      logger,
-      'Error: --port must be a whole number from 0 to 65535',
-    )
   const overridden = overrideFromCli(readConfigFile(file, logger), cli, given)
   const { config, notes } = overridden
   if (cli.printConfig) printAndExit(printableConfig(config))
   const several = config.entries.length > 1
   const served = servedEntries(overridden, several)
+  const portError = unusablePort(config.gateway.port, served, given, file)
+  if (portError) exitWithError(logger, portError)
   const healthEndpoints = config.gateway.healthEndpoint ?? []
   const conflict = several && sharedPortConflict(served, healthEndpoints)
   if (conflict) exitWithError(logger, `Error: ${file}: ${conflict}`)

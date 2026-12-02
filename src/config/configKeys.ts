@@ -14,6 +14,7 @@ import {
   pathText,
 } from './configValues.js'
 import { paths, routePath } from './configPaths.js'
+import { LISTENER_PORT } from '../lib/listenHost.js'
 import { VALID_NAME } from '../lib/toolNames.js'
 import type { HealthCheck } from '../lib/serverHealth.js'
 
@@ -23,7 +24,12 @@ type Readers<T> = { [K in keyof T]-?: Reader<T[K]> }
 
 // Settings are read, and so checked and printed, in the order listed here.
 export const GATEWAY_READERS: Readers<GatewaySettings> = {
-  port: (value, path, fail) => integer(value, path, fail, 0),
+  port: (value, path, fail) => {
+    const port = integer(value, path, fail, 0)
+    if (!LISTENER_PORT.safeParse(port).success)
+      fail(path, 'Expected a port no greater than 65535')
+    return port
+  },
   host: text,
   logLevel: (value, path, fail) =>
     oneOf(

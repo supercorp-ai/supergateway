@@ -1,7 +1,11 @@
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { Logger } from '../types.js'
+import { z } from 'zod'
 import { isLoopback } from './unauthenticatedWarning.js'
+
+/** Validates TCP listener ports, including 0 to let the OS choose. */
+export const LISTENER_PORT = z.number().int().min(0).max(65535)
 
 /**
  * The address `--host` names, as `listen` takes it. URLs write an IPv6

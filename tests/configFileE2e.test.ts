@@ -221,6 +221,38 @@ test(
 )
 
 test(
+  '--checkConfig rejects a port above the TCP range in a file',
+  options,
+  async (t) => {
+    const file = writeConfig(t, { port: 65536, mcpServers: { tools: mock } })
+    const result = await outcome(
+      launchGateway(t, ['--config', file, '--checkConfig']),
+    )
+    assert.deepEqual(result, {
+      code: 1,
+      stdout: '',
+      stderr: `${prefix}Error: ${file}:2:3: port: Expected a port no greater than 65535\n`,
+    })
+  },
+)
+
+test(
+  '--checkConfig rejects a port override above the TCP range',
+  options,
+  async (t) => {
+    const file = writeConfig(t, { port: 0, mcpServers: { tools: mock } })
+    const result = await outcome(
+      launchGateway(t, ['--config', file, '--port', '65536', '--checkConfig']),
+    )
+    assert.deepEqual(result, {
+      code: 1,
+      stdout: '',
+      stderr: `${prefix}Error: --port must be a whole number from 0 to 65535\n`,
+    })
+  },
+)
+
+test(
   'an invalid file stops the gateway before it starts',
   options,
   async (t) => {

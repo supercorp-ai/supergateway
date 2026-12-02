@@ -22,7 +22,7 @@ import {
 import { readFileSync } from 'node:fs'
 import { routeConflict } from './lib/serve.js'
 import { apiKeysOf } from './lib/apiKey.js'
-import { announceHost } from './lib/listenHost.js'
+import { announceHost, LISTENER_PORT } from './lib/listenHost.js'
 
 // The URLs each listening output answers, beside its health endpoints.
 const outputRoutes: Record<string, (argv: Cli) => string[]> = {
@@ -159,6 +159,11 @@ export function invocation(
     exitWithError(
       logger,
       `Error: --${beside} can't be combined with --config. ${besideHint(beside, file)}`,
+    )
+  if (!LISTENER_PORT.safeParse(cli.port).success)
+    exitWithError(
+      logger,
+      'Error: --port must be a whole number from 0 to 65535',
     )
   const overridden = overrideFromCli(readConfigFile(file, logger), cli, given)
   const { config, notes } = overridden

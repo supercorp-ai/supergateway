@@ -8,8 +8,8 @@ const version = process.env.SOAK_PACKAGE_VERSION
 const digest = process.env.SOAK_PACKAGE_SHA256
 assert.equal(
   version,
-  '4.3.1',
-  'Select the 4.3.1 release explicitly',
+  '4.4.0',
+  'Select the 4.4.0 release explicitly',
 )
 assert.match(
   digest ?? '',

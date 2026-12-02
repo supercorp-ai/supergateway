@@ -60,25 +60,30 @@ export const serverOf = (argv: Cli, logger: Logger): ServerSource => {
 
 // One of a combined entry's servers: local or remote, with its own tools.
 const memberSource = (
-  { name, command, upstream, toolPrefix, tools }: MemberServer,
+  { name, command, upstream, toolPrefix, tools, toolNames }: MemberServer,
   logger: Logger,
 ): ServerSource & { name: string } => {
-  const toolNames = ToolNames.of({ toolPrefix, tools }, logger)
+  const names = ToolNames.of({ toolPrefix, tools, toolNames }, logger)
   return upstream
     ? {
         name,
         upstream: { ...upstream, url: parseUpstreamUrl(upstream.url) },
-        toolNames,
+        toolNames: names,
       }
     : // The loader gives a server a command or a url.
-      { name, stdioCmd: command!, toolNames }
+      { name, stdioCmd: command!, toolNames: names }
 }
 
-// The tools a client sees of the server: none rewritten unless --toolPrefix
-// or --tools is given.
+// The tools a client sees of the server: none rewritten unless --toolPrefix,
+// --tools or a file's toolNames is given.
 export const toolNamesOf = (argv: Cli, logger: Logger) =>
   ToolNames.of(
-    { toolPrefix: argv.toolPrefix, tools: argv.tools as string[] | undefined },
+    {
+      toolPrefix: argv.toolPrefix,
+      tools: argv.tools as string[] | undefined,
+      // --toolName's, or a config file's.
+      toolNames: argv.toolNames as Record<string, string> | undefined,
+    },
     logger,
   )
 

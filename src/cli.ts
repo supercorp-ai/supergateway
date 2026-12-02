@@ -1,5 +1,6 @@
 import { cli } from './cliOptions.js'
 import { normalizeHost } from './lib/listenHost.js'
+import { VALID_NAME } from './lib/toolNames.js'
 export { givenOptions, unknownArguments } from './cliArguments.js'
 
 export type InputTransport = 'stdio' | 'sse' | 'streamableHttp'
@@ -111,4 +112,37 @@ export function hostOf(
   if (host === '')
     return { error: 'Error: --host needs an address, e.g. 127.0.0.1 or ::1' }
   return { host }
+}
+
+/**
+ * The renames `--toolName own=new` gives, or why one can't be used. The new
+ * name is a valid tool name, so it has no "=": everything before the last
+ * one is the server's own name, whatever it is.
+ */
+export function toolRenamesOf(
+  argv: Cli,
+): { toolNames?: Record<string, string> } | { error: string } {
+  if (argv.toolName === undefined) return {}
+  const given = new Map<string, string>()
+  for (const value of argv.toolName) {
+    const at = value.lastIndexOf('=')
+    if (at < 1)
+      return {
+        error: `Error: --toolName "${value}" needs the tool's own name, "=", and its new name, e.g. --toolName search=github_search`,
+      }
+    const [own, name] = [value.slice(0, at), value.slice(at + 1)]
+    if (!VALID_NAME.test(name))
+      return {
+        error: `Error: --toolName "${value}": a tool name is 1 to 128 letters, digits, "_", "-" and "."`,
+      }
+    if (given.has(own))
+      return { error: `Error: --toolName renames "${own}" twice` }
+    const other = [...given].find(([, taken]) => taken === name)
+    if (other)
+      return {
+        error: `Error: --toolName: "${other[0]}" is already renamed "${name}"; two tools can't share a name`,
+      }
+    given.set(own, name)
+  }
+  return { toolNames: Object.fromEntries(given) }
 }

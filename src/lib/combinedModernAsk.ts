@@ -28,15 +28,16 @@ export const detach = (child: ModernChild) => {
   child.onclose = undefined
 }
 
-// A server's own name for what the client calls `id`: a tool's, without the
-// server's prefix.
+// A server's own name for what the client calls `id`: a tool's, as its
+// tool settings name it. Only for an id from the server's own list, which
+// those settings let the client see.
 export const ownName = (
   member: ModernMember,
   method: ListMethod,
   id: string,
 ) =>
   method === 'tools/list' && member.toolNames
-    ? id.slice(member.toolNames.prefix.length)
+    ? member.toolNames.serverName(id)!
     : id
 
 // Every page of one server's list. One that has no such list has none.

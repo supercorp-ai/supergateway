@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { givenOptions, parseCli } from '../src/cli.js'
+import { givenOptions, parseCli, toolRenamesOf } from '../src/cli.js'
 import {
   GATEWAY_FLAGS,
   cliForEntry,
@@ -198,6 +198,10 @@ test('configFromCli: every flag given is carried, and only those', () => {
       'search',
       '--tools',
       'get',
+      '--toolName',
+      'search=find',
+      '--toolName',
+      'a=b=c',
     ]),
     {
       gateway: {
@@ -222,6 +226,7 @@ test('configFromCli: every flag given is carried, and only those', () => {
           healthCheck: 'server',
           toolPrefix: 'gh_',
           tools: ['search', 'get'],
+          toolNames: { search: 'find', 'a=b': 'c' },
           headers: { 'x-team': 'core', Authorization: 'Bearer a:b' },
           oauth2Bearer: 'tok',
           apiKey: ['k1', 'k2'],
@@ -957,4 +962,164 @@ test("apiKeysOf: --apiKeyFile may be repeated, a config file's and the flag's", 
         'Error: --apiKeyFile is set but empty; give it a value or leave it out',
     },
   )
+})
+
+test('cliForEntry: top-level credentials stay off local responses only when the file has a remote server', () => {
+  const headersOf = (config: Config, name: string) => {
+    const argv = parseCli(
+      cliForEntry(config, entryOf(config, name), [], []).args,
+    )
+    return { header: argv.header, oauth2Bearer: argv.oauth2Bearer }
+  }
+  const top = {
+    oauth2Bearer: 'top-token',
+    headers: { 'X-Upstream-Token': 's', 'x-team': 'core' },
+  }
+  // Only local servers: a top-level credential has nowhere to go but the
+  // responses, as before.
+  const local = loaded({ ...top, mcpServers: { a: { stdio: 'srv' } } })
+  assert.deepEqual(headersOf(local, 'a'), {
+    header: ['X-Upstream-Token: s', 'x-team: core'],
+    oauth2Bearer: 'top-token',
+  })
+  // Beside a remote entry, it is that entry's: still sent to it ...
+  const mixed = loaded({
+    ...top,
+    mcpServers: {
+      a: { stdio: 'srv' },
+      r: { url: 'http://h/mcp', type: 'http' },
+      c: {
+        mcpServers: { x: { stdio: 'x' }, y: { stdio: 'y' } },
+      },
+    },
+  })
+  assert.deepEqual(headersOf(mixed, 'r'), {
+    header: ['X-Upstream-Token: s', 'x-team: core'],
+    oauth2Bearer: 'top-token',
+  })
+  // ... and local and combined entries keep only the headers that are not
+  // credentials.
+  for (const name of ['a', 'c'])
+    assert.deepEqual(
+      headersOf(mixed, name),
+      { header: ['x-team: core'], oauth2Bearer: undefined },
+      name,
+    )
+  // A remote server combined on an entry counts too; the combined entry
+  // never sends them anywhere, so leaves them off as well. An entry's own
+  // are always its own.
+  const member = loaded({
+    ...top,
+    mcpServers: {
+      a: { stdio: 'srv', oauth2Bearer: 'own', headers: { 'x-key': 'k' } },
+      c: {
+        mcpServers: {
+          x: { stdio: 'x' },
+          y: { url: 'http://h/mcp', type: 'http' },
+        },
+      },
+    },
+  })
+  assert.deepEqual(headersOf(member, 'a'), {
+    header: ['x-key: k'],
+    oauth2Bearer: 'own',
+  })
+  assert.deepEqual(headersOf(member, 'c'), {
+    header: ['x-team: core'],
+    oauth2Bearer: undefined,
+  })
+  // No top-level headers at all.
+  const bare = loaded({
+    oauth2Bearer: 'top-token',
+    mcpServers: {
+      a: { stdio: 'srv' },
+      r: { url: 'http://h/sse', type: 'sse' },
+    },
+  })
+  assert.deepEqual(headersOf(bare, 'a'), {
+    header: [],
+    oauth2Bearer: undefined,
+  })
+})
+
+test('cliForEntry: toolNames rides beside the command line, as no flag carries it', () => {
+  const config = loaded({
+    toolNames: { search: 'find' },
+    mcpServers: {
+      a: { stdio: 'srv', toolNames: { doctor: 'check' } },
+      b: { stdio: 'srv' },
+      c: {
+        mcpServers: { x: { stdio: 'x', toolNames: { add: 'x_add' } } },
+      },
+    },
+  })
+  const of = (name: string) =>
+    cliForEntry(config, entryOf(config, name), [], [])
+  assert.deepEqual(of('a').toolNames, { doctor: 'check' })
+  assert.deepEqual(of('b').toolNames, { search: 'find' })
+  assert.deepEqual(of('c').members?.[0].toolNames, { add: 'x_add' })
+  assert.ok(!of('a').args.some((arg) => arg.includes('toolNames')))
+  assert.equal(
+    'toolNames' in
+      cliForEntry(
+        loaded({ mcpServers: { a: { stdio: 's' } } }),
+        entryOf(loaded({ mcpServers: { a: { stdio: 's' } } })),
+        [],
+        [],
+      ),
+    false,
+  )
+})
+
+test('printableConfig: toolNames as the file wrote it', () => {
+  const config = loaded({
+    toolNames: { search: 'find' },
+    mcpServers: {
+      a: { stdio: 'srv', toolNames: { doctor: 'check' } },
+      c: {
+        mcpServers: { x: { stdio: 'x', toolNames: { add: 'x_add' } } },
+      },
+    },
+  })
+  const printed = printableConfig(config) as {
+    toolNames: unknown
+    mcpServers: Record<string, any>
+  }
+  assert.deepEqual(printed.toolNames, { search: 'find' })
+  assert.deepEqual(printed.mcpServers.a.toolNames, { doctor: 'check' })
+  assert.deepEqual(printed.mcpServers.c.mcpServers.x.toolNames, {
+    add: 'x_add',
+  })
+})
+
+test('toolRenamesOf: --toolName own=new, split at the last "="', () => {
+  const of = (...values: string[]) =>
+    toolRenamesOf(parseCli(values.flatMap((v) => ['--toolName', v])))
+  assert.deepEqual(toolRenamesOf(parseCli(['--stdio', 'x'])), {})
+  assert.deepEqual(toolRenamesOf(parseCli(['--toolName'])), { toolNames: {} })
+  assert.deepEqual(of('add=sum', 'sum=add', 'ns:a=b=c', '__proto__=x'), {
+    toolNames: Object.fromEntries([
+      ['add', 'sum'],
+      ['sum', 'add'],
+      ['ns:a=b', 'c'],
+      ['__proto__', 'x'],
+    ]),
+  })
+  const usage =
+    'needs the tool\'s own name, "=", and its new name, e.g. --toolName search=github_search'
+  for (const value of ['add', '=sum', ''])
+    assert.deepEqual(of(value), {
+      error: `Error: --toolName "${value}" ${usage}`,
+    })
+  for (const value of ['add=', 'add=a b', `add=${'x'.repeat(129)}`])
+    assert.deepEqual(of(value), {
+      error: `Error: --toolName "${value}": a tool name is 1 to 128 letters, digits, "_", "-" and "."`,
+    })
+  assert.deepEqual(of('a=x', 'a=y'), {
+    error: 'Error: --toolName renames "a" twice',
+  })
+  assert.deepEqual(of('a=x', 'b=y', 'c=x'), {
+    error:
+      'Error: --toolName: "a" is already renamed "x"; two tools can\'t share a name',
+  })
 })

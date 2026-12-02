@@ -382,3 +382,57 @@ test(
     ])
   },
 )
+
+test(
+  'toolNames on a combined server, over 2026-07-28: both tools of one name, each on its own server',
+  options,
+  async (t) => {
+    const remotePort = await unusedPort()
+    const remote = launchGateway(
+      t,
+      [
+        '--stdio',
+        'node tests/helpers/modern-bridge-peer.mjs',
+        '--outputTransport',
+        'streamableHttp',
+        '--port',
+        String(remotePort),
+      ],
+      { MODERN_WIRE: '1' },
+    )
+    await remote.ready()
+    const { base } = await serve(t, {
+      all: {
+        mcpServers: {
+          near: paged,
+          far: {
+            url: `http://127.0.0.1:${remotePort}/mcp`,
+            type: 'streamableHttp',
+            tools: ['identity'],
+            toolNames: { identity: 'far_identity' },
+          },
+        },
+      },
+    })
+    const url = `${base}/all/mcp`
+    const listed = await post(url, 'tools/list')
+    const names = listed.message.result.tools.map(
+      (tool: { name: string }) => tool.name,
+    )
+    assert.ok(names.includes('identity'), names.join())
+    assert.equal(names.at(-1), 'far_identity')
+    const pid = async (name: string) =>
+      JSON.parse(
+        (await post(url, 'tools/call', { name, arguments: {} })).message.result
+          .content[0].text,
+      ).pid
+    assert.notEqual(await pid('identity'), await pid('far_identity'))
+    const echoed = await post(
+      url,
+      'tools/call',
+      { name: 'echo', arguments: { value: 'near' } },
+      { 'mcp-param-value': 'near' },
+    )
+    assert.deepEqual(echoed.message.result.structuredContent, { value: 'near' })
+  },
+)

@@ -14,6 +14,7 @@ import {
   pathText,
 } from './configValues.js'
 import { paths, routePath } from './configPaths.js'
+import { VALID_NAME } from '../lib/toolNames.js'
 import type { HealthCheck } from '../lib/serverHealth.js'
 
 // How one setting's value is read and checked.
@@ -55,6 +56,7 @@ export const ENDPOINT_READERS: Readers<EndpointOptions> = {
   // An empty list is a real choice: none of the server's tools.
   tools: (value, path, fail) =>
     strings(value, path, fail, 'a list of tool names'),
+  toolNames,
   // An empty list would lock nothing, as an empty --apiKey or key file would.
   apiKey: (value, path, fail) => {
     if (typeof value === 'string') return [text(value, path, fail)]
@@ -72,6 +74,29 @@ export const ENDPOINT_READERS: Readers<EndpointOptions> = {
   protocolVersion: text,
   headers: stringMap,
   oauth2Bearer: text,
+}
+
+// `toolNames`: each of the server's tools to rename, by its own name, and
+// the name clients see. A new name is a valid tool name, and no two tools
+// get the same one.
+function toolNames(value: unknown, path: (string | number)[], fail: Fail) {
+  const names = stringMap(value, path, fail)
+  const given = new Map<string, string>()
+  for (const [own, name] of Object.entries(names)) {
+    if (!VALID_NAME.test(name))
+      fail(
+        [...path, own],
+        'A tool name is 1 to 128 letters, digits, "_", "-" and "."',
+      )
+    const other = given.get(name)
+    if (other !== undefined)
+      fail(
+        [...path, own],
+        `"${other}" is already renamed "${name}"; two tools can't share a name`,
+      )
+    given.set(name, own)
+  }
+  return names
 }
 
 // The keys a file may set are the ones there is a reader for.
@@ -127,6 +152,7 @@ export const INNER_KEYS = new Set<string>([
   'oauth2Bearer',
   'toolPrefix',
   'tools',
+  'toolNames',
 ])
 // Settings for the URL an entry is served at, which a combined server, served
 // at its entry's URL, can't have.

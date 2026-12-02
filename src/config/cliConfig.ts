@@ -1,4 +1,4 @@
-import type { Cli } from '../cli.js'
+import { type Cli, toolRenamesOf } from '../cli.js'
 import type {
   GatewaySettings,
   EndpointOptions,
@@ -64,6 +64,9 @@ const ENDPOINT_FROM_CLI: FromCli<Omit<EndpointOptions, 'healthEndpoint'>> = {
   // `--toolPrefix ""` is no prefix, which is also the default.
   toolPrefix: (argv) => argv.toolPrefix || undefined,
   tools: (argv) => argv.tools as string[],
+  // Checked before a config is made of the command line.
+  toolNames: (argv) =>
+    (toolRenamesOf(argv) as { toolNames: Record<string, string> }).toolNames,
   cors: (argv) => {
     // Given, it is a list: empty for a bare --cors.
     const origins = (argv.cors as unknown[]).map(String)
@@ -78,9 +81,14 @@ const ENDPOINT_FROM_CLI: FromCli<Omit<EndpointOptions, 'healthEndpoint'>> = {
   protocolVersion: (argv) => argv.protocolVersion,
 }
 
-// Each setting has the name of its flag, but for `headers`, which the command
-// line gives one `--header` at a time.
-const flagOf = (setting: string) => (setting === 'headers' ? 'header' : setting)
+// Each setting has the name of its flag, but for `headers` and `toolNames`,
+// which the command line gives one `--header` or `--toolName` at a time.
+const flagOf = (setting: string) =>
+  setting === 'headers'
+    ? 'header'
+    : setting === 'toolNames'
+      ? 'toolName'
+      : setting
 
 // The settings whose flags were given, as the command line set them.
 function settingsFromCli<T>(

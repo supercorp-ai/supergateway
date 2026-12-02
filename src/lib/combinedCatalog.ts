@@ -1,3 +1,4 @@
+import { clashHint } from './toolNames.js'
 import type { Logger } from '../types.js'
 import type { Backend } from './combinedBackend.js'
 import {
@@ -105,6 +106,8 @@ export class CombinedCatalog {
     this.logger.error(
       `${this.entry}: ${what} "${id}" is offered by "${first.name}" and "${other.name}"; clients get the one of "${first.name}", listed first${what === 'tool' ? '. Set "toolPrefix" on one of them to keep both' : ''}`,
     )
+    if (what === 'tool')
+      this.logger.error(clashHint(this.entry, id, other.member))
   }
 
   // Who has what, from the last list; fetched if there has been none, or

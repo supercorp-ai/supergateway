@@ -1,3 +1,4 @@
+import type { ToolNames } from './toolNames.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import type { Peer, StartPeer } from './childHandoff.js'
 import {
@@ -11,6 +12,8 @@ import {
 export interface CombinedMember {
   name: string
   start: () => StartPeer
+  /** Its tool settings, to name its tools in a warning. */
+  toolNames?: ToolNames
 }
 
 export type Id = string | number

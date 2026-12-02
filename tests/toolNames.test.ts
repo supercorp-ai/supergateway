@@ -2,7 +2,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import type { ChildOwner, StartPeer } from '../src/lib/childHandoff.js'
-import { ToolNames, toolNamesPeer } from '../src/lib/toolNames.js'
+import {
+  clashHint,
+  ToolNames,
+  toolNamesPeer,
+  wholeList,
+} from '../src/lib/toolNames.js'
 
 // --toolPrefix and --tools: what a client sees of a server's tools, and what
 // the server is sent.
@@ -15,8 +20,11 @@ const logs = () => {
   }
 }
 
-const names = (options: { toolPrefix?: string; tools?: string[] }) =>
-  ToolNames.of(options, logs().logger)!
+const names = (options: {
+  toolPrefix?: string
+  tools?: string[]
+  toolNames?: Record<string, string>
+}) => ToolNames.of(options, logs().logger)!
 
 const call = (name: unknown, id: string | number = 1): JSONRPCMessage =>
   ({
@@ -142,9 +150,9 @@ test('a list shows the allowed tools, prefixed, and keeps everything else', () =
 test('without a filter, every tool is listed; one without a name as it is', () => {
   const gh = names({ toolPrefix: 'gh_' })
   assert.deepEqual(
-    gh.listed({ tools: [{ name: 'a' }, { title: 'x' }, null] }),
+    gh.listed({ tools: [{ name: 'a' }, { title: 'x' }, null, { name: 42 }] }),
     {
-      tools: [{ name: 'gh_a' }, { title: 'x' }, null],
+      tools: [{ name: 'gh_a' }, { title: 'x' }, null, { name: 42 }],
     },
   )
 })
@@ -161,14 +169,16 @@ test('a prefixed name too long for clients is warned about once', () => {
   const { errors, logger } = logs()
   const gh = ToolNames.of({ toolPrefix: 'gh_' }, logger)!
   const long = 'x'.repeat(126)
-  const list = { tools: [{ name: long }, { name: 'short' }] }
+  const list = { tools: [{ name: long }, { name: 'short' }, { name: 'a b' }] }
   assert.deepEqual(gh.listed(list).tools, [
     { name: `gh_${long}` },
     { name: 'gh_short' },
+    { name: 'gh_a b' },
   ])
   gh.listed(list)
   assert.deepEqual(errors, [
     `Tool "gh_${long}" is not a valid tool name (letters, digits, "_", "-" and ".", at most 128); a client may refuse it`,
+    'Tool "gh_a b" is not a valid tool name (letters, digits, "_", "-" and ".", at most 128); a client may refuse it',
   ])
   // A filter alone adds nothing to a name, so warns about none.
   const filter = logs()
@@ -439,5 +449,200 @@ test('a batch of refused calls sends the server nothing', async () => {
   assert.deepEqual(
     fake.said.map(([message]) => (message as { id: number }).id),
     [1, 2],
+  )
+})
+
+// --- A config file's toolNames ---
+
+const listedNames = (tools: ToolNames, list: string[], complete = false) =>
+  (
+    tools.listed(
+      { tools: list.map((name) => ({ name, description: `d-${name}` })) },
+      complete,
+    ).tools as { name: string; description: string }[]
+  ).map(({ name, description }) => `${name}=${description}`)
+
+const sentName = (tools: ToolNames, name: string) => {
+  const sent = tools.inbound(call(name))
+  return 'forward' in sent
+    ? (sent.forward as { params: { name: string } }).params.name
+    : undefined
+}
+
+test('an empty toolNames renames nothing at all', () => {
+  assert.equal(ToolNames.of({ toolNames: {} }, logs().logger), undefined)
+})
+
+test('a renamed tool is listed and called by its new name only; the rest are as they were', () => {
+  const tools = names({ toolNames: { doctor: 'environment_check' } })
+  assert.deepEqual(tools.describe(), ['toolNames: doctor → environment_check'])
+  assert.deepEqual(listedNames(tools, ['doctor', 'search']), [
+    'environment_check=d-doctor',
+    'search=d-search',
+  ])
+  assert.equal(sentName(tools, 'environment_check'), 'doctor')
+  assert.equal(sentName(tools, 'search'), 'search')
+  assert.equal(sentName(tools, 'doctor'), undefined, 'not by its old name')
+})
+
+test('a new name is used exactly as given: the prefix goes on the other tools only', () => {
+  const tools = names({
+    toolPrefix: 'gh_',
+    toolNames: { doctor: 'environment_check', keep: 'keep' },
+  })
+  assert.deepEqual(tools.describe(), [
+    'toolPrefix: gh_',
+    'toolNames: doctor → environment_check, keep → keep',
+  ])
+  assert.deepEqual(listedNames(tools, ['doctor', 'search', 'keep']), [
+    'environment_check=d-doctor',
+    'gh_search=d-search',
+    'keep=d-keep',
+  ])
+  assert.equal(sentName(tools, 'environment_check'), 'doctor')
+  assert.equal(sentName(tools, 'gh_search'), 'search')
+  assert.equal(sentName(tools, 'keep'), 'keep')
+  for (const name of ['gh_doctor', 'doctor', 'gh_keep', 'search'])
+    assert.equal(sentName(tools, name), undefined, name)
+})
+
+test('two tools can swap names', () => {
+  const tools = names({ toolNames: { a: 'b', b: 'a' } })
+  assert.deepEqual(listedNames(tools, ['a', 'b']), ['b=d-a', 'a=d-b'])
+  assert.equal(sentName(tools, 'a'), 'b')
+  assert.equal(sentName(tools, 'b'), 'a')
+})
+
+test("a tool whose name is another's new name is left out, once warned; the name calls the renamed one", () => {
+  const { errors, logger } = logs()
+  const tools = ToolNames.of(
+    { toolNames: { old: 'search', former: 'get' } },
+    logger,
+  )!
+  const list = ['old', 'search', 'former', 'get']
+  assert.deepEqual(listedNames(tools, list), ['search=d-old', 'get=d-former'])
+  listedNames(tools, list)
+  assert.equal(sentName(tools, 'search'), 'old')
+  // Once for each name.
+  assert.deepEqual(errors, [
+    'Tool "search" is left out: toolNames gives its name, "search", to "old"',
+    'Tool "get" is left out: toolNames gives its name, "get", to "former"',
+  ])
+  // Prefixed, it is the prefixed name that clashes.
+  const prefixed = names({ toolPrefix: 'p_', toolNames: { old: 'p_search' } })
+  assert.deepEqual(listedNames(prefixed, ['old', 'search']), ['p_search=d-old'])
+})
+
+test("tools filters by the server's own names, renamed or not", () => {
+  const { errors, logger } = logs()
+  const tools = ToolNames.of(
+    {
+      tools: ['doctor', 'environment_check', 'search'],
+      toolNames: { doctor: 'environment_check', gone: 'g' },
+    },
+    logger,
+  )!
+  assert.deepEqual(listedNames(tools, ['doctor', 'gone', 'other']), [
+    'environment_check=d-doctor',
+  ])
+  assert.equal(sentName(tools, 'g'), undefined, 'renamed, but not shown')
+  assert.deepEqual(errors, [
+    'toolNames renames "gone", which "tools" leaves out, so clients don\'t see it',
+    '"tools" lists "environment_check", a new name from toolNames; "tools" takes the server\'s own names',
+  ])
+  // A new name that is also a tool's own name is a real choice in "tools".
+  const quiet = logs()
+  ToolNames.of(
+    { tools: ['a', 'b'], toolNames: { a: 'b', b: 'a' } },
+    quiet.logger,
+  )
+  assert.deepEqual(quiet.errors, [])
+})
+
+test('a rename of a tool the server lacks is told once, and only from a whole list', () => {
+  const { errors, logger } = logs()
+  const tools = ToolNames.of(
+    {
+      tools: ['a', 'typo', 'typo2'],
+      toolNames: { typo: 't', typo2: 't2', hidden: 'h', a: 'x' },
+    },
+    logger,
+  )!
+  errors.length = 0
+  listedNames(tools, ['a'])
+  tools.listed({ tools: [{ name: 'a' }] })
+  assert.deepEqual(
+    errors,
+    [],
+    'one page may not have it, and a list is one page unless told',
+  )
+  listedNames(tools, ['a'], true)
+  listedNames(tools, ['a'], true)
+  // Once for each name.
+  assert.deepEqual(errors, [
+    'toolNames renames "typo", but the server has no tool by that name',
+    'toolNames renames "typo2", but the server has no tool by that name',
+  ])
+})
+
+test('names that are also Object properties are only names', () => {
+  const tools = names({ toolNames: { constructor: 'ctor' } })
+  assert.deepEqual(listedNames(tools, ['constructor', 'toString']), [
+    'ctor=d-constructor',
+    'toString=d-toString',
+  ])
+  assert.equal(sentName(tools, 'ctor'), 'constructor')
+  assert.equal(sentName(tools, 'toString'), 'toString')
+  assert.equal(sentName(tools, 'constructor'), undefined)
+  assert.equal(sentName(tools, 'hasOwnProperty'), 'hasOwnProperty')
+  assert.equal(tools.serverName(7), undefined)
+})
+
+test('a whole list is the first page with no next one', () => {
+  const list = (params?: object) =>
+    ({ jsonrpc: '2.0', id: 1, method: 'tools/list', params }) as JSONRPCMessage
+  assert.equal(wholeList(list(), { tools: [] }), true)
+  assert.equal(wholeList(list({}), { tools: [], nextCursor: '' }), true)
+  assert.equal(wholeList(list(), { tools: [], nextCursor: 'n' }), false)
+  assert.equal(wholeList(list({ cursor: 'c' }), { tools: [] }), false)
+})
+
+test('a peer tells a missing rename from a whole list only', () => {
+  const { errors, logger } = logs()
+  const fake = fakePeer()
+  const peer = toolNamesPeer(
+    fake.start,
+    ToolNames.of({ toolNames: { typo: 't' } }, logger)!,
+  )(fake.owner)
+  const answer = (id: string, result: object) =>
+    fake.server().message({ jsonrpc: '2.0', id, result } as JSONRPCMessage, '')
+  peer.write({ jsonrpc: '2.0', id: 'p1', method: 'tools/list', params: {} })
+  answer('p1', { tools: [{ name: 'a' }], nextCursor: 'n' })
+  peer.write({
+    jsonrpc: '2.0',
+    id: 'p2',
+    method: 'tools/list',
+    params: { cursor: 'n' },
+  })
+  answer('p2', { tools: [{ name: 'b' }] })
+  assert.deepEqual(errors, [])
+  peer.write({ jsonrpc: '2.0', id: 'w', method: 'tools/list', params: {} })
+  answer('w', { tools: [{ name: 'a' }] })
+  assert.deepEqual(errors, [
+    'toolNames renames "typo", but the server has no tool by that name',
+  ])
+})
+
+test("a clash names the hidden server's own name for the tool", () => {
+  assert.equal(
+    clashHint('all', 'add', { name: 'far' }),
+    'all: to keep both, rename it on "far": "toolNames": { "add": "<new name>" }',
+  )
+  assert.equal(
+    clashHint('all', 'p_add', {
+      name: 'far',
+      toolNames: names({ toolPrefix: 'p_' }),
+    }),
+    'all: to keep both, rename it on "far": "toolNames": { "add": "<new name>" }',
   )
 })

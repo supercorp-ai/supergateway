@@ -97,6 +97,13 @@ export const cli = (args: string[]) =>
         "Expose only these tools, by the server's own names, e.g. --tools search --tools get_issue. Other tools are left out of the list, and a call to one gets the error a server gives for a tool it doesn't have",
       coerce: (names: unknown[]) => names.map(String),
     })
+    .option('toolName', {
+      type: 'array',
+      string: true,
+      description:
+        'Give one tool another name: its own name, "=", and the name clients see, e.g. --toolName search=github_search. Repeat for several tools. The new name is used exactly as given (--toolPrefix applies to the other tools); a call by the old name gets the error a server gives for a tool it doesn\'t have',
+      coerce: (names: unknown[]) => names.map(String),
+    })
     .option('healthCheck', {
       choices: ['gateway', 'server'] as const,
       default: 'gateway',

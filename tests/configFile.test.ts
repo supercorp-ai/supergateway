@@ -1289,3 +1289,85 @@ test('names are never expanded, nor comments', () => {
     env: { '${A}': '1' },
   })
 })
+
+test("toolNames: on an entry, a combined server or the top level, by the server's own names", () => {
+  const text = file(
+    {
+      a: { ...local, toolNames: { doctor: 'environment_check' } },
+      b: {
+        mcpServers: {
+          one: local,
+          two: { ...local, toolNames: { doctor: 'two_doctor', x: 'x' } },
+        },
+      },
+      c: local,
+    },
+    { toolNames: { search: 'find' } },
+  )
+  const config = configOf(text)
+  assert.deepEqual(config.defaults.toolNames, { search: 'find' })
+  assert.deepEqual(entryOf(text, 'a').toolNames, {
+    doctor: 'environment_check',
+  })
+  assert.deepEqual(
+    (
+      entryOf(text, 'b').server as { members: { toolNames?: unknown }[] }
+    ).members.map(({ toolNames }) => toolNames),
+    [undefined, { doctor: 'two_doctor', x: 'x' }],
+  )
+  assert.equal(entryOf(text, 'c').toolNames, undefined)
+  // An empty map is valid: nothing renamed.
+  assert.deepEqual(
+    entryOf(file({ a: { ...local, toolNames: {} } })).toolNames,
+    {},
+  )
+})
+
+test('toolNames: a new name must be a tool name, and two tools cannot share one', () => {
+  const invalid = file({ a: { ...local, toolNames: { doctor: 'env check' } } })
+  assert.equal(
+    errorOf(invalid),
+    `Error: ${at(invalid, '"doctor"')}: mcpServers.a.toolNames.doctor: A tool name is 1 to 128 letters, digits, "_", "-" and "."`,
+  )
+  const long = file({ a: { ...local, toolNames: { d: 'x'.repeat(129) } } })
+  assert.match(errorOf(long), /A tool name is 1 to 128/)
+  assert.match(
+    errorOf(file({ a: { ...local, toolNames: { d: '' } } })),
+    /A tool name is 1 to 128/,
+  )
+  const shared = file({
+    a: {
+      mcpServers: {
+        b: { ...local, toolNames: { one: 'same', two: 'same' } },
+      },
+    },
+  })
+  assert.equal(
+    errorOf(shared),
+    `Error: ${at(shared, '"two"')}: mcpServers.a.mcpServers.b.toolNames.two: "one" is already renamed "same"; two tools can't share a name`,
+  )
+  assert.match(
+    errorOf(file({ a: { ...local, toolNames: ['a'] } })),
+    /toolNames: Expected an object/,
+  )
+  assert.match(
+    errorOf(file({ a: { ...local, toolNames: { a: 1 } } })),
+    /toolNames\.a: Expected a string value/,
+  )
+})
+
+test('toolNames: two combined servers cannot give tools the same new name', () => {
+  const text = file({
+    a: {
+      mcpServers: {
+        b: { ...local, toolNames: { add: 'sum' } },
+        c: local,
+        d: { ...local, toolNames: { plus: 'sum' } },
+      },
+    },
+  })
+  assert.equal(
+    errorOf(text),
+    `Error: ${at(text, '"plus"')}: mcpServers.a.mcpServers.d.toolNames.plus: "b" already gives a tool the name "sum"; two tools can't share a name`,
+  )
+})

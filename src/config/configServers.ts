@@ -49,6 +49,12 @@ export function readServer(
     )
   if (inner && 'tools' in raw)
     server.tools = ENDPOINT_READERS.tools(raw.tools, [...path, 'tools'], fail)
+  if (inner && 'toolNames' in raw)
+    server.toolNames = ENDPOINT_READERS.toolNames(
+      raw.toolNames,
+      [...path, 'toolNames'],
+      fail,
+    )
   return server
 }
 

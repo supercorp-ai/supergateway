@@ -83,6 +83,7 @@ function serverPeer(
       // Each is started when the session initializes, not before.
       source.combined.members.map((member) => ({
         name: member.name,
+        toolNames: member.toolNames,
         start: () =>
           startServer(
             spawn,

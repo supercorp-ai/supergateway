@@ -135,6 +135,28 @@ test('DNS rebinding: a same-origin browser request for a name of its own, on loo
     ),
     'evil.example',
   )
+  // Or by `Origin: null`, as WebKit sends with no referrer, and no
+  // Sec-Fetch-Site over plain http. --cors for another page allows nothing.
+  const opaque = request({ host: 'evil.example:8000', origin: 'null' })
+  for (const cors of [false, ['https://mcp.example']])
+    assert.equal(rebindingRefusal(opaque, { cors }), 'evil.example')
+})
+
+test('DNS rebinding: a page at its own name sending Origin null is allowed as before', () => {
+  const page = request({ host: 'mcp.example:8000', origin: 'null' })
+  // By the page's origin at Host, by "null" itself, by any, or --baseUrl.
+  const allowing: Parameters<typeof rebindingRefusal>[1]['cors'][] = [
+    ['http://mcp.example:8000'],
+    ['https://mcp.example:8000'],
+    ['null'],
+    '*',
+  ]
+  for (const cors of allowing)
+    assert.equal(rebindingRefusal(page, { cors }), undefined, String(cors))
+  assert.equal(
+    rebindingRefusal(page, { cors: false, baseUrl: 'https://mcp.example' }),
+    undefined,
+  )
 })
 
 test('DNS rebinding: everything that only looks similar passes', () => {

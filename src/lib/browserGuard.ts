@@ -114,7 +114,8 @@ const FORBIDDEN = (message: string) =>
  * machine, asking it same-origin. Its browser sends that name as `Host`.
  *
  * Refused: a browser request on a loopback connection that is same-origin
- * (`Sec-Fetch-Site: same-origin`, or an `Origin` with the `Host`'s name),
+ * (`Sec-Fetch-Site: same-origin`, or an `Origin` with the `Host`'s name or
+ * `null`),
  * where `Host` is not a name of this machine nor `--baseUrl`'s, and `--cors`
  * does not allow its origin. A page legitimately served on that same name
  * through a tunnel or proxy here is allowed with `--baseUrl` or `--cors`.
@@ -128,12 +129,17 @@ export function rebindingRefusal(
   const { host, origin } = req.headers
   const name = hostnameOf(host)
   if (name === undefined || localName(name)) return undefined
+  // A page's request can carry `Origin: null`, as WebKit sends for a
+  // same-origin request with no referrer. It is taken as the page at Host.
+  const opaque = origin === 'null'
   const sameOrigin =
     req.headers['sec-fetch-site'] === 'same-origin' ||
-    (origin !== undefined && hostnameOf(origin) === name)
+    (origin !== undefined && (opaque || hostnameOf(origin) === name))
   if (!sameOrigin) return undefined
   if (baseUrl !== undefined && hostnameOf(baseUrl) === name) return undefined
-  const origins = origin ? [origin] : [`http://${host}`, `https://${host}`]
+  const atHost = [`http://${host}`, `https://${host}`]
+  // `--cors` allows it by the page's origin at Host, or by "null" itself.
+  const origins = !origin ? atHost : opaque ? [origin, ...atHost] : [origin]
   if (origins.some((each) => corsAllows(cors, each))) return undefined
   return name
 }

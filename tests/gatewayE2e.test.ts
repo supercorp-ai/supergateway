@@ -115,6 +115,29 @@ for (const [name, args, error] of [
     ],
     /must be a positive number/,
   ],
+  // Each used to stop the gateway with Node's own stack trace.
+  [
+    'a port above 65535',
+    ['--stdio', peerCommand, '--port', '65536'],
+    /^\[supergateway\] Error: --port must be a whole number from 0 to 65535\n$/,
+  ],
+  [
+    'a negative port',
+    ['--stdio', peerCommand, '--outputTransport', 'ws', '--port', '-1'],
+    /--port must be a whole number from 0 to 65535/,
+  ],
+  [
+    'a port that is not a number',
+    [
+      '--stdio',
+      peerCommand,
+      '--outputTransport',
+      'streamableHttp',
+      '--port',
+      'abc',
+    ],
+    /--port must be a whole number from 0 to 65535/,
+  ],
   ['invalid upstream URL', ['--streamableHttp', 'not-a-url'], /Fatal error/],
 ] as const) {
   test(`CLI rejects ${name}`, { timeout: gatewayTimeout(10000) }, async (t) => {

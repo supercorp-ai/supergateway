@@ -1,5 +1,5 @@
 import { cli } from './cliOptions.js'
-import { normalizeHost } from './lib/listenHost.js'
+import { isListenerPort, normalizeHost } from './lib/listenHost.js'
 import { VALID_NAME } from './lib/toolNames.js'
 export { givenOptions, unknownArguments } from './cliArguments.js'
 
@@ -112,6 +112,16 @@ export function hostOf(
   if (host === '')
     return { error: 'Error: --host needs an address, e.g. 127.0.0.1 or ::1' }
   return { host }
+}
+
+/**
+ * Why `--port` can't be listened on, if it can't. Out of range, or not a whole
+ * number (`--port abc`), it used to stop the gateway with Node's own stack
+ * trace. A bridge listens on nothing, so there it is unused, as before.
+ */
+export function portOf(argv: Cli): object | { error: string } {
+  if (argv.outputTransport === 'stdio' || isListenerPort(argv.port)) return {}
+  return { error: 'Error: --port must be a whole number from 0 to 65535' }
 }
 
 /**

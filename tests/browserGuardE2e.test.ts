@@ -126,6 +126,12 @@ for (const [name, output] of Object.entries(outputs)) {
         ).status,
         403,
       )
+      // And by `Origin: null`, as WebKit sends with no referrer.
+      assert.equal(
+        (await ask(port, output, { host: `evil.test:${port}`, origin: 'null' }))
+          .status,
+        403,
+      )
       // A client that is not a browser, through a tunnel that forwards its Host.
       assert.equal(
         (await ask(port, output, { host: `abc.ngrok-free.app` })).status,

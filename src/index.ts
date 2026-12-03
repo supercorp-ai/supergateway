@@ -23,7 +23,13 @@
 import './lib/webCrypto.js'
 import type { AddressInfo } from 'node:net'
 import { hideBin } from 'yargs/helpers'
-import { parseCli, unknownArguments, inputTransportOf, hostOf } from './cli.js'
+import {
+  parseCli,
+  unknownArguments,
+  inputTransportOf,
+  hostOf,
+  portOf,
+} from './cli.js'
 import { getLogger } from './lib/getLogger.js'
 import { invocation, keyedServers, announceStart } from './invocation.js'
 import { isOnStdio, serveSeveral } from './startSeveral.js'
@@ -65,6 +71,7 @@ async function main() {
   for (const note of run.notes) logger.info(note)
   const { input } = orExit(logger, inputTransportOf(argv))
   const { host } = orExit(logger, hostOf(argv))
+  orExit(logger, portOf(argv))
   const servers = keyedServers(run, argv, logger, loggerFor)
   const { pid } = orExit(logger, exitWithProcessOf(argv))
   announceStart(logger, run, argv, host, pid)

@@ -221,6 +221,67 @@ test(
 )
 
 test(
+  '--checkConfig rejects a port above 65535 that a server listens on',
+  options,
+  async (t) => {
+    const file = writeConfig(t, { port: 65536, mcpServers: { tools: mock } })
+    const result = await outcome(
+      launchGateway(t, ['--config', file, '--checkConfig']),
+    )
+    assert.deepEqual(result, {
+      code: 1,
+      stdout: '',
+      stderr: `${prefix}Error: ${file}: port: Expected a whole number from 0 to 65535\n`,
+    })
+  },
+)
+
+test(
+  '--checkConfig rejects a --port above 65535 that a server listens on',
+  options,
+  async (t) => {
+    const file = writeConfig(t, { port: 0, mcpServers: { tools: mock } })
+    const result = await outcome(
+      launchGateway(t, ['--config', file, '--port', '65536', '--checkConfig']),
+    )
+    assert.deepEqual(result, {
+      code: 1,
+      stdout: '',
+      stderr: `${prefix}Error: --port must be a whole number from 0 to 65535\n`,
+    })
+  },
+)
+
+// As in 4.4.0: a port nothing listens on, or one --port replaces, is unused.
+test(
+  'a port above 65535 that nothing listens on is still accepted',
+  options,
+  async (t) => {
+    const remote = {
+      type: 'streamableHttp',
+      url: 'http://127.0.0.1:1/mcp',
+      outputTransport: 'stdio',
+    }
+    const onStdio = writeConfig(t, { port: 70000, mcpServers: { remote } })
+    for (const args of [[], ['--port', '70000']]) {
+      const result = await outcome(
+        launchGateway(t, ['--config', onStdio, ...args, '--checkConfig']),
+      )
+      assert.equal(result.code, 0, result.stderr)
+    }
+    const replaced = writeConfig(
+      t,
+      { port: 70000, mcpServers: { tools: mock } },
+      'replaced.json',
+    )
+    const result = await outcome(
+      launchGateway(t, ['--config', replaced, '--port', '0', '--checkConfig']),
+    )
+    assert.equal(result.code, 0, result.stderr)
+  },
+)
+
+test(
   'an invalid file stops the gateway before it starts',
   options,
   async (t) => {

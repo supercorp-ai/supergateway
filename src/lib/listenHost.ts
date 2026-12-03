@@ -3,6 +3,10 @@ import type { AddressInfo } from 'node:net'
 import type { Logger } from '../types.js'
 import { isLoopback } from './unauthenticatedWarning.js'
 
+/** A port a server can listen on: 0 lets the system choose one. */
+export const isListenerPort = (port: unknown) =>
+  Number.isInteger(port) && (port as number) >= 0 && (port as number) <= 65535
+
 /**
  * The address `--host` names, as `listen` takes it. URLs write an IPv6
  * address in brackets, and `listen` cannot resolve that form, so `[::1]` and

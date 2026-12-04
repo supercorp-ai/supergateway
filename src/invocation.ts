@@ -33,7 +33,7 @@ const outputRoutes: Record<string, (argv: Cli) => string[]> = {
 
 // The URLs a server answers, as its command line sets them: none for one on
 // stdio, which listens on nothing.
-const routesOf = (argv: Cli) =>
+export const routesOf = (argv: Cli) =>
   argv.outputTransport === 'stdio'
     ? []
     : [
@@ -56,7 +56,7 @@ function besideHint(flag: string, file: string) {
 
 // Why the port can't be listened on, if it can't. A port nothing listens
 // on (a file serving one remote server on stdio) is left unused, as before.
-function unusablePort(
+export function unusablePort(
   port: number | undefined,
   served: Served[],
   given: Set<string>,
@@ -72,7 +72,7 @@ function unusablePort(
 
 // One entry of several served on one port: its command line, as cliForEntry
 // gives it, and where its requests start.
-type Served = { name: string; path: string; argv: Cli }
+export type Served = { name: string; path: string; argv: Cli }
 
 type Invocation =
   | { argv: Cli; notes: string[] }
@@ -116,7 +116,7 @@ function readConfigFile(file: string, logger: Logger): Config {
 
 // The command line each entry is equivalent to. A combined entry's selects
 // the mode and its settings; its servers ride along, as a command does.
-function servedEntries(
+export function servedEntries(
   { config, extraKeys, extraKeyFiles }: ReturnType<typeof overrideFromCli>,
   several: boolean,
 ) {
@@ -146,7 +146,10 @@ function reportValid(file: string, config: Config): never {
 }
 
 // Why several entries can't share the port as configured, if they can't.
-const sharedPortConflict = (served: Served[], healthEndpoints: string[]) =>
+export const sharedPortConflict = (
+  served: Served[],
+  healthEndpoints: string[],
+) =>
   routeConflict(
     served.map(({ name, path, argv }) => ({
       name,

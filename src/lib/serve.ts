@@ -70,18 +70,13 @@ export function serve({
   healthEndpoints,
   stdio,
   ...listener
-}: ListenerOptions & {
-  logger: Logger
-  mounts: Mount[]
-  /** The gateway's own health endpoints. */
-  healthEndpoints: string[]
+}: ServeOptions & {
   /**
    * The entry served on stdio beside the mounts, if one is: what stops it.
    * It reads stdin itself, so the gateway leaves stdin to it.
    */
   stdio?: { close: () => Promise<void> }
 }): Server {
-  const { host } = listener
   onSignals({
     logger,
     cleanup: async () => {
@@ -92,13 +87,37 @@ export function serve({
     },
     drainStdin: !stdio,
   })
+  return serveMounts({ logger, mounts, healthEndpoints, ...listener })
+}
 
+export type ServeOptions = ListenerOptions & {
+  logger: Logger
+  mounts: Mount[]
+  /** The gateway's own health endpoints. */
+  healthEndpoints: string[]
+  /** Told where the port opened, after the mounts have logged it. */
+  onListening?: (bound: AddressInfo) => void
+}
+
+/**
+ * What `serve` does, without the process's signals and stdin: the listener
+ * alone, for a gateway started from code, which its caller stops.
+ */
+export function serveMounts({
+  logger,
+  mounts,
+  healthEndpoints,
+  onListening: told,
+  ...listener
+}: ServeOptions): Server {
+  const { host } = listener
   const handler = shared(mounts, healthEndpoints)
 
-  const onListening = ({ port }: AddressInfo) => {
-    logger.info(`Listening on port ${port}`)
-    // Never empty: `serve` is for several servers.
-    mounts.forEach((mount) => mount.listening(host, port))
+  const onListening = (bound: AddressInfo) => {
+    logger.info(`Listening on port ${bound.port}`)
+    // Never empty: a gateway serves at least one server.
+    mounts.forEach((mount) => mount.listening(host, bound.port))
+    told?.(bound)
   }
 
   const sockets = mounts.filter((mount) => mount.upgrade !== undefined)

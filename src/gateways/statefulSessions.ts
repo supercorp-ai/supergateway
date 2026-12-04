@@ -4,7 +4,7 @@ import type express from 'express'
 import { SessionAccessCounter } from '../lib/sessionAccessCounter.js'
 import { type ServerSource, startServer } from '../lib/serverSource.js'
 import {
-  admitRequest,
+  admitSession,
   localSupply,
   refuseSession,
   type Admission,
@@ -170,8 +170,7 @@ export class StatefulSessions {
     this.opening++
     try {
       const supply = localSupply(this.source, this.children, this.logger)
-      const admission =
-        supply && (await admitRequest(supply, 'legacy', res, false))
+      const admission = supply && admitSession(supply, res)
       if (supply && !admission) return undefined
       return await this.open(res, admission)
     } finally {

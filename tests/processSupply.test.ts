@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { OwnedChildProcesses } from '../src/lib/ownedChildProcesses.js'
 import {
   admitOrRefuse,
+  admitSession,
   admitRequest,
   localSupply,
   pooledHealth,
@@ -444,26 +445,21 @@ test('a client turned away is told why, if it is still there', async (t) => {
   const { supply } = setup(t, { maxProcesses: 1 }, { queueTimeout: 50 })
   const held = await supply.admit('legacy')
   const busy = response()
-  assert.equal(
-    await admitOrRefuse(supply, 'legacy', busy, undefined, false),
-    undefined,
-  )
+  assert.equal(admitSession(supply, busy), undefined)
   assert.equal(busy.statusCode, 503)
   assert.equal(busy.headers['Retry-After'], '1')
   // Gone already: nobody to tell.
   const gone = response()
   gone.destroyed = true
-  assert.equal(
-    await admitOrRefuse(supply, 'legacy', gone, undefined, false),
-    undefined,
-  )
+  assert.equal(admitSession(supply, gone), undefined)
   assert.equal(gone.statusCode, undefined)
   const answered = response()
   answered.headersSent = true
-  assert.equal(
-    await admitOrRefuse(supply, 'legacy', answered, undefined, false),
-    undefined,
-  )
+  assert.equal(admitSession(supply, answered), undefined)
+  // A request waits, and past the wait is refused, with when to retry.
+  const late = response()
+  assert.equal(await admitOrRefuse(supply, 'legacy', late), undefined)
+  assert.equal(late.headers['Retry-After'], '1')
   // A client that leaves while it waits: refused without a Retry-After.
   const leaving = response()
   const waiting = admitRequest(supply, 'legacy', leaving)
@@ -590,7 +586,7 @@ test('admissions given up: a reservation, or a place on a shared process', async
   supply.abandon(admission)
   const exclusive = setup(t, { maxProcesses: 1 }).supply
   exclusive.abandon(await exclusive.admit('legacy'))
-  assert.ok(await exclusive.admit('legacy', undefined, false))
+  assert.ok(exclusive.admitNow('legacy'))
 })
 
 test('all: a shared process with only 2026-07-28 requests is restarted, or lost, quietly', async (t) => {

@@ -559,3 +559,24 @@ test('an idle process that ends frees no room: it never held any', async () => {
   await pool.close()
   await assert.rejects(waiting, PoolAborted)
 })
+
+test('room now, or why not: a session waits for no one', async () => {
+  const { pool } = poolOf({ max: 1 })
+  const first = pool.tryReserve()
+  assert.throws(
+    () => pool.tryReserve(),
+    (error) => {
+      assert.ok(error instanceof PoolBusy)
+      assert.equal(error.retryAfter, 1)
+      assert.match(
+        error.message,
+        /every server process is busy \(maxProcesses 1\)/,
+      )
+      return true
+    },
+  )
+  first.cancel()
+  pool.tryReserve().cancel()
+  await pool.close()
+  assert.throws(() => pool.tryReserve(), PoolAborted)
+})

@@ -1,4 +1,5 @@
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
+import type { Response } from 'express'
 import type { Logger } from '../types.js'
 import type { ProcessOptions } from '../config/configTypes.js'
 import type { ChildCommand } from './childCommand.js'
@@ -133,9 +134,15 @@ export class ProcessSupply {
    * process: a legacy one has made a handshake that a 2026-07-28 request
    * knows nothing of.
    */
-  async admit(era: Era, signal?: AbortSignal, wait = true): Promise<Admission> {
+  async admit(era: Era, signal?: AbortSignal): Promise<Admission> {
     if (this.sharing === 'all') return { lease: this.pool.share(era) }
-    return { reservation: await this.pool.reserve(signal, wait) }
+    return { reservation: await this.pool.reserve(signal) }
+  }
+
+  /** A session let in now, or why not: it waits for no one. */
+  admitNow(era: Era): Admission {
+    if (this.sharing === 'all') return { lease: this.pool.share(era) }
+    return { reservation: this.pool.tryReserve() }
   }
 
   /**
@@ -149,7 +156,7 @@ export class ProcessSupply {
     if (this.sharing === 'all') return probeServer(this.peer(undefined))
     let admission: Admission
     try {
-      admission = await this.admit('legacy', undefined, false)
+      admission = this.admitNow('legacy')
     } catch {
       return { ok: true }
     }
@@ -536,22 +543,40 @@ export function supplyOf(
 export async function admitOrRefuse(
   supply: ProcessSupply,
   era: Era,
-  res: import('express').Response,
+  res: Response,
   signal?: AbortSignal,
-  wait = true,
 ): Promise<Admission | undefined> {
   try {
-    return await supply.admit(era, signal, wait)
+    return await supply.admit(era, signal)
   } catch (error) {
-    if (!res.headersSent && !res.destroyed) {
-      if (error instanceof PoolBusy)
-        res.setHeader('Retry-After', String(error.retryAfter))
-      res.status(503).json({
-        jsonrpc: '2.0',
-        error: { code: -32000, message: (error as Error).message },
-        id: null,
-      })
-    }
+    refuse(res, error as Error)
+    return undefined
+  }
+}
+
+// A client turned away, told why if it is still there: 503, with
+// `Retry-After` when processes are busy (not when it left, or the gateway
+// is stopping).
+function refuse(res: Response, error: Error) {
+  if (res.headersSent || res.destroyed) return
+  if (error instanceof PoolBusy)
+    res.setHeader('Retry-After', String(error.retryAfter))
+  res.status(503).json({
+    jsonrpc: '2.0',
+    error: { code: -32000, message: error.message },
+    id: null,
+  })
+}
+
+/** A session let in now, or refused with a 503: it waits for no one. */
+export function admitSession(
+  supply: ProcessSupply,
+  res: Response,
+): Admission | undefined {
+  try {
+    return supply.admitNow('legacy')
+  } catch (error) {
+    refuse(res, error as Error)
     return undefined
   }
 }
@@ -560,15 +585,13 @@ export async function admitOrRefuse(
 export async function admitRequest(
   supply: ProcessSupply,
   era: Era,
-  res: import('express').Response,
-  /** Whether it may wait for room; a session never does. */
-  wait = true,
+  res: Response,
 ) {
   const leaving = new AbortController()
   const left = () => leaving.abort()
   res.once('close', left)
   try {
-    return await admitOrRefuse(supply, era, res, leaving.signal, wait)
+    return await admitOrRefuse(supply, era, res, leaving.signal)
   } finally {
     res.off('close', left)
   }
@@ -614,10 +637,7 @@ export function prepareSupplies(
  * Refuses a session past `maxSessions`, with a 503 a client can retry: the
  * gateway serves as many as it was told to.
  */
-export function refuseSession(
-  res: import('express').Response,
-  maxSessions: number,
-) {
+export function refuseSession(res: Response, maxSessions: number) {
   res.setHeader('Retry-After', '1')
   res.status(503).json({
     jsonrpc: '2.0',

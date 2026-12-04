@@ -17,7 +17,7 @@ import type { Mount } from '../lib/serve.js'
 import { announceGateway } from '../lib/gatewayListing.js'
 import { OwnedChildProcesses } from '../lib/ownedChildProcesses.js'
 import {
-  admitRequest,
+  admitSession,
   localSupply,
   pooledHealth,
   prepareSupplies,
@@ -221,8 +221,7 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
     // Under its settings: a session waits for no one, so past the cap it is
     // refused with a 503 at once.
     const supply = localSupply(args, children, logger)
-    const admission =
-      supply && (await admitRequest(supply, 'legacy', res, false))
+    const admission = supply && admitSession(supply, res)
     if (supply && !admission) return
 
     const opened = await openSseTransport(res)

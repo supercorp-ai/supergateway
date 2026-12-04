@@ -26,10 +26,6 @@ export class WsConnections {
   // handlers, and calls none of them before it starts.
   transport!: WebSocketServerTransport
 
-  // Connections waiting to be let in under the process settings, and what
-  // their clients sent meanwhile.
-  private readonly waiting = new Map<string, JSONRPCMessage[]>()
-
   constructor(
     private readonly source: ServerSource,
     private readonly children: OwnedChildProcesses,
@@ -45,10 +41,7 @@ export class WsConnections {
   open(clientId: string) {
     this.logger.info(`New WebSocket connection: ${clientId}`)
     const { maxSessions } = this.limits
-    if (
-      maxSessions !== undefined &&
-      this.connections.size + this.waiting.size >= maxSessions
-    ) {
+    if (maxSessions !== undefined && this.connections.size >= maxSessions) {
       this.transport.disconnect(
         clientId,
         `The gateway already serves ${maxSessions} sessions (maxSessions)`,
@@ -57,28 +50,14 @@ export class WsConnections {
       return
     }
     const supply = localSupply(this.source, this.children, this.logger)
-    if (!supply) {
-      this.start(clientId)
+    let admission: Admission | undefined
+    try {
+      admission = supply?.admitNow('legacy')
+    } catch (error) {
+      this.transport.disconnect(clientId, (error as Error).message, 1013)
       return
     }
-    this.waiting.set(clientId, [])
-    supply.admit('legacy', undefined, false).then(
-      (admission) => {
-        const held = this.waiting.get(clientId)
-        this.waiting.delete(clientId)
-        // The client left while it waited.
-        if (!held) {
-          supply.abandon(admission)
-          return
-        }
-        this.start(clientId, admission)
-        held.forEach((message) => this.fromClient(message, clientId))
-      },
-      (error: Error) => {
-        this.waiting.delete(clientId)
-        this.transport.disconnect(clientId, error.message, 1013)
-      },
-    )
+    this.start(clientId, admission)
   }
 
   /**
@@ -156,11 +135,6 @@ export class WsConnections {
 
   /** A message from a client, for its child. */
   fromClient(message: JSONRPCMessage, clientId: string) {
-    const held = this.waiting.get(clientId)
-    if (held) {
-      held.push(message)
-      return
-    }
     const line = JSON.stringify(message)
     const connection = this.connections.get(clientId)
     // A frame can still arrive after the child ended, while the socket `end`
@@ -179,8 +153,6 @@ export class WsConnections {
    * leaving can hand the child on instead.
    */
   end(clientId: string, reason: string, clientLeft = false) {
-    // Waiting to be let in: its admission, once it comes, is given back.
-    this.waiting.delete(clientId)
     const connection = this.connections.get(clientId)
     if (!connection) return
     this.connections.delete(clientId)

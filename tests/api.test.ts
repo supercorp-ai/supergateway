@@ -7,9 +7,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 // By the package's own name, as a dependent imports it.
 import {
-  startGateway,
-  type Gateway,
-  type GatewayConfig,
+  startSupergateway,
+  type Supergateway,
+  type SupergatewayConfig,
   type Logger,
 } from 'supergateway'
 import { initialize, rpc } from './helpers/gateway-process.js'
@@ -35,12 +35,12 @@ const recording = () => {
 
 const started = async (
   t: { after: (fn: () => Promise<void>) => void },
-  config: GatewayConfig,
-  ...rest: Parameters<typeof startGateway> extends [unknown, ...infer R]
+  config: SupergatewayConfig,
+  ...rest: Parameters<typeof startSupergateway> extends [unknown, ...infer R]
     ? R
     : never
 ) => {
-  const gateway = await startGateway(config, ...rest)
+  const gateway = await startSupergateway(config, ...rest)
   t.after(() => gateway.close())
   return gateway
 }
@@ -154,7 +154,7 @@ test(
   'close stops listening and every child, once however often it is called',
   options,
   async () => {
-    const gateway = await startGateway({
+    const gateway = await startSupergateway({
       port: 0,
       host: '127.0.0.1',
       mcpServers: {
@@ -262,7 +262,7 @@ test(
 
 test('refuses what the command line refuses, before starting anything', async () => {
   const refused = async (config: unknown, message: RegExp, env = {}) => {
-    const outcome = startGateway(config as GatewayConfig, { env })
+    const outcome = startSupergateway(config as SupergatewayConfig, { env })
     // Stopped if it started after all, so a failure doesn't hold the test open.
     outcome.then(
       (gateway) => gateway.close(),
@@ -296,7 +296,7 @@ test('refuses what the command line refuses, before starting anything', async ()
         },
       },
     } as unknown,
-    /"a" is served on stdio\. startGateway serves over HTTP/,
+    /"a" is served on stdio\. startSupergateway serves over HTTP/,
   )
   await refused(
     { mcpServers: { a: { ...mock, outputTransport: 'sse' } } },
@@ -317,7 +317,7 @@ test(
       mcpServers: { a: { ...mock, outputTransport: 'sse' } },
     })
     await assert.rejects(
-      startGateway({
+      startSupergateway({
         port: first.port,
         host: '127.0.0.1',
         mcpServers: { a: { ...mock, outputTransport: 'sse' } },
@@ -337,7 +337,7 @@ for (const [kind, output] of [
       `the ${kind} bridge serves a remote server on stdio${key ? ', with headers' : ''}`,
       options,
       async (t) => {
-        const upstream: Gateway = await started(t, {
+        const upstream: Supergateway = await started(t, {
           port: 0,
           host: '127.0.0.1',
           mcpServers: {

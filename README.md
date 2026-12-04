@@ -282,12 +282,12 @@ A client of `http://localhost:8000/dev/mcp` sees the tools, prompts and resource
 
 ## From code
 
-Start a gateway inside your own Node program instead of spawning the command. `startGateway` takes the same config as a [config file](#several-servers-from-a-config-file), as an object, and resolves once it listens:
+Start a gateway inside your own Node program instead of spawning the command. `startSupergateway` takes the same config as a [config file](#several-servers-from-a-config-file), as an object, and resolves once it listens:
 
 ```js
-import { startGateway } from 'supergateway'
+import { startSupergateway } from 'supergateway'
 
-const gateway = await startGateway({
+const gateway = await startSupergateway({
   port: 0, // the system picks a free port
   host: '127.0.0.1',
   outputTransport: 'streamableHttp',
@@ -308,7 +308,7 @@ await gateway.close() // stops listening, every session and every server process
 - **Options**, both optional, as a second argument:
   - `logger`: `{ info, error }`, which receives the lines the command line would log, warnings included. Without it, nothing is logged.
   - `env`: where `${VAR}` in the config and `SUPERGATEWAY_API_KEY` / `SUPERGATEWAY_API_KEY_FILE` are read from. Defaults to `process.env`.
-- **Types:** `GatewayConfig`, `Gateway` and `GatewayOptions` are exported.
+- **Types:** `SupergatewayConfig`, `Supergateway` and `SupergatewayOptions` are exported.
 
 To serve a remote server to a client on stdio, as `--streamableHttp <url>` and `--sse <url>` do, use the bridges. They take over the process's stdin and stdout, and exit when the client goes away:
 

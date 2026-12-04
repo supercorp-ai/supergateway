@@ -1,4 +1,4 @@
-// supergateway as a library: `import { startGateway } from 'supergateway'`.
+// supergateway as a library: `import { startSupergateway } from 'supergateway'`.
 //
 // Everything here is public API and follows semver, as the command line does.
 // The modules under dist/ are not: they can change in any release.
@@ -29,7 +29,7 @@ import type { Logger } from './types.js'
 export type { Logger }
 
 /** How a server's tools are served, and to whom. Any may be set at the top level. */
-export interface GatewayEndpointConfig {
+export interface SupergatewayEndpointConfig {
   outputTransport?: 'sse' | 'ws' | 'streamableHttp'
   baseUrl?: string
   ssePath?: string
@@ -51,7 +51,7 @@ export interface GatewayEndpointConfig {
 }
 
 /** What a server runs, or where it is. */
-export interface GatewayServerSource {
+export interface SupergatewayServerSource {
   command?: string
   args?: string[]
   stdio?: string
@@ -64,14 +64,14 @@ export interface GatewayServerSource {
 }
 
 /** One entry of `mcpServers`: a server, or several combined on one URL. */
-export interface GatewayServerConfig
-  extends GatewayServerSource, GatewayEndpointConfig {
+export interface SupergatewayServerConfig
+  extends SupergatewayServerSource, SupergatewayEndpointConfig {
   path?: string
   mcpServers?: Record<
     string,
-    GatewayServerSource &
+    SupergatewayServerSource &
       Pick<
-        GatewayEndpointConfig,
+        SupergatewayEndpointConfig,
         'headers' | 'oauth2Bearer' | 'toolPrefix' | 'tools' | 'toolNames'
       >
   >
@@ -81,15 +81,15 @@ export interface GatewayServerConfig
  * A config, exactly as a `--config` file holds it (see the README's
  * "Config file"). `${VAR}` in a value is read from `env`.
  */
-export interface GatewayConfig extends GatewayEndpointConfig {
+export interface SupergatewayConfig extends SupergatewayEndpointConfig {
   $schema?: string
   port?: number
   host?: string
-  mcpServers: Record<string, GatewayServerConfig>
+  mcpServers: Record<string, SupergatewayServerConfig>
   [clientOnlyKey: string]: unknown
 }
 
-export interface GatewayOptions {
+export interface SupergatewayOptions {
   /**
    * Where `${VAR}` in the config, `SUPERGATEWAY_API_KEY` and
    * `SUPERGATEWAY_API_KEY_FILE` are read from, as the command line reads them.
@@ -104,7 +104,7 @@ export interface GatewayOptions {
 }
 
 /** A server the gateway serves, and where. */
-export interface GatewayServer {
+export interface SupergatewayServer {
   name: string
   /** The path its URLs start with, `/<name>` unless the config sets `path`. */
   path: string
@@ -113,10 +113,10 @@ export interface GatewayServer {
   url: string
 }
 
-export interface Gateway {
+export interface Supergateway {
   /** The port it listens on: the one in the config, or the system's choice for 0. */
   port: number
-  servers: GatewayServer[]
+  servers: SupergatewayServer[]
   /** Stops listening and stops every server's sessions and children. */
   close(): Promise<void>
 }
@@ -137,10 +137,10 @@ const failure = (message: string) => new Error(message.replace(/^Error: /, ''))
  * Unlike the command line, it leaves the process to its caller: no signal
  * handlers, no exit, stdin untouched. Call `close()` to stop it.
  */
-export async function startGateway(
-  config: GatewayConfig,
-  { env = process.env, logger = silent }: GatewayOptions = {},
-): Promise<Gateway> {
+export async function startSupergateway(
+  config: SupergatewayConfig,
+  { env = process.env, logger = silent }: SupergatewayOptions = {},
+): Promise<Supergateway> {
   const text = JSON.stringify(config, null, 2)
   // Undefined for what JSON can't hold, such as a function.
   if (text === undefined) throw failure('The config must be an object')
@@ -155,7 +155,7 @@ export async function startGateway(
   const onStdio = served.find(({ argv }) => argv.outputTransport === 'stdio')
   if (onStdio)
     throw failure(
-      `"${onStdio.name}" is served on stdio. startGateway serves over HTTP; use streamableHttpToStdio or sseToStdio for stdio`,
+      `"${onStdio.name}" is served on stdio. startSupergateway serves over HTTP; use streamableHttpToStdio or sseToStdio for stdio`,
     )
   const healthEndpoints = read.gateway.healthEndpoint ?? []
   const badPort = unusablePort(
@@ -233,7 +233,8 @@ export async function startGateway(
   return {
     port: bound.port,
     servers: servers.map(({ name, path, argv }) => {
-      const output = argv.outputTransport as GatewayServer['outputTransport']
+      const output =
+        argv.outputTransport as SupergatewayServer['outputTransport']
       const scheme = output === 'ws' ? 'ws' : 'http'
       return {
         name,

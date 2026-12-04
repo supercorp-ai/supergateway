@@ -28,7 +28,11 @@ const stdioCommand = (argv: Cli) => argv.stdio! as ChildCommand
 
 // What a stdio server's gateway takes beyond the port, in either form: alone
 // on the port, or mounted at `path` beside others.
-type ServerOptions = Listening & { path?: string }
+type ServerOptions = Listening & {
+  path?: string
+  /** Announced with the server's settings when it has the port to itself. */
+  port?: number
+}
 
 // The server a listening gateway serves: the --stdio command, or the --sse
 // or --streamableHttp server, with --header and --oauth2Bearer as what the
@@ -165,19 +169,23 @@ export const streamableHttpArgs = (
   }
 }
 
-/** A stdio server mounted at its path, to share the port with others. */
+/**
+ * A stdio server mounted at its path, to share the port with others, or at
+ * `/` with the port to itself.
+ */
 export function mountOf(
   argv: Cli,
   logger: Logger,
   options: ServerOptions,
 ): Mount {
+  const { port } = options
   if (argv.outputTransport === 'sse')
-    return stdioToSseMount(sseArgs(argv, logger, options))
+    return stdioToSseMount({ ...sseArgs(argv, logger, options), port })
   if (argv.outputTransport === 'ws')
-    return stdioToWsMount(wsArgs(argv, logger, options))
+    return stdioToWsMount({ ...wsArgs(argv, logger, options), port })
   // The loader gives every entry here a listening output.
   const { stateful, args } = streamableHttpArgs(argv, logger, options)
   return stateful
-    ? stdioToStatefulStreamableHttpMount(args)
-    : stdioToStatelessStreamableHttpMount(args)
+    ? stdioToStatefulStreamableHttpMount({ ...args, port })
+    : stdioToStatelessStreamableHttpMount({ ...args, port })
 }

@@ -59,13 +59,13 @@ export type StdioToSseMountArgs = ServerSource &
   }
 
 export async function stdioToSse(args: StdioToSseArgs) {
-  const { port, host, logger } = args
+  const { host, logger } = args
   const mount = stdioToSseMount(args)
   onSignals({ logger, cleanup: mount.close, drainStdin: true })
   keepConnectionsAlive(
-    listenOn(mount.app, args, () => {
-      logger.info(`Listening on port ${port}`)
-      mount.listening(host, port)
+    listenOn(mount.app, args, (bound) => {
+      logger.info(`Listening on port ${bound.port}`)
+      mount.listening(host, bound.port)
     }),
   )
 }

@@ -65,15 +65,16 @@ export interface ListenerOptions {
 export const listenOn = (
   target: Listenable,
   { port, host, warnUnauthenticated, warnBrowsers }: ListenerOptions,
-  onListening: () => void,
+  onListening: (bound: AddressInfo) => void,
 ) => {
   const ready = () => {
-    onListening()
-    if (warnUnauthenticated !== undefined) {
-      // `listen(port, …)` binds an IP socket, so address() is an AddressInfo.
-      const bound = server.address() as AddressInfo
-      if (!isLoopback(bound.address)) warnUnauthenticated(bound)
-    }
+    // `listen(port, …)` binds an IP socket, so address() is an AddressInfo.
+    // Its port is the one clients reach: the one given, or the system's
+    // choice for 0.
+    const bound = server.address() as AddressInfo
+    onListening(bound)
+    if (warnUnauthenticated !== undefined && !isLoopback(bound.address))
+      warnUnauthenticated(bound)
     warnBrowsers?.()
   }
   const server =

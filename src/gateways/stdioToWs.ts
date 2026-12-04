@@ -53,7 +53,7 @@ export type StdioToWsMountArgs = ServerSource &
   }
 
 export async function stdioToWs(args: StdioToWsArgs) {
-  const { port, host, logger } = args
+  const { host, logger } = args
   const mount = stdioToWsMount(args)
   // @types/express declares RequestHandler as returning `void | Promise<void>`,
   // and Application extends it, so the rule sees a possibly-async handler.
@@ -65,9 +65,9 @@ export async function stdioToWs(args: StdioToWsArgs) {
   const httpServer = keepConnectionsAlive(createServer(mount.app))
   httpServer.on('upgrade', mount.upgrade.handle)
   onSignals({ logger, cleanup: mount.close, drainStdin: true })
-  listenOn(httpServer, args, () => {
-    logger.info(`Listening on port ${port}`)
-    mount.listening(host, port)
+  listenOn(httpServer, args, (bound) => {
+    logger.info(`Listening on port ${bound.port}`)
+    mount.listening(host, bound.port)
   })
 }
 

@@ -38,13 +38,13 @@ export type StdioToStreamableHttpArgs = ServerSource &
 export async function stdioToStatelessStreamableHttp(
   args: StdioToStreamableHttpArgs,
 ) {
-  const { port, host, logger } = args
+  const { host, logger } = args
   const mount = stdioToStatelessStreamableHttpMount(args)
   onSignals({ logger, cleanup: mount.close, drainStdin: true })
   keepConnectionsAlive(
-    listenOn(mount.app, args, () => {
-      logger.info(`Listening on port ${port}`)
-      mount.listening(host, port)
+    listenOn(mount.app, args, (bound) => {
+      logger.info(`Listening on port ${bound.port}`)
+      mount.listening(host, bound.port)
     }),
   )
 }

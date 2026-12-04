@@ -65,20 +65,29 @@ export interface ListenerOptions {
 export const listenOn = (
   target: Listenable,
   { port, host, warnUnauthenticated, warnBrowsers }: ListenerOptions,
-  onListening: () => void,
+  onListening: (bound: AddressInfo) => void,
 ) => {
+  // Set once `listen` returns. A real server calls back later, once bound.
+  let server: Partial<Pick<Server, 'address'>> | undefined
   const ready = () => {
-    onListening()
-    if (warnUnauthenticated !== undefined) {
-      // `listen(port, …)` binds an IP socket, so address() is an AddressInfo.
-      const bound = server.address() as AddressInfo
-      if (!isLoopback(bound.address)) warnUnauthenticated(bound)
+    // `listen(port, …)` binds an IP socket, so address() is an AddressInfo.
+    // Its port is the one clients reach: the one given, or the system's
+    // choice for 0. A stand-in that calls back at once, or can't say where
+    // it bound, is taken at its word.
+    const bound = (server?.address?.() as AddressInfo | null | undefined) ?? {
+      port,
+      address: host ?? '',
+      family: '',
     }
+    onListening(bound)
+    if (warnUnauthenticated !== undefined && !isLoopback(bound.address))
+      warnUnauthenticated(bound)
     warnBrowsers?.()
   }
-  const server =
+  const listening =
     host === undefined
       ? target.listen(port, ready)
       : target.listen(port, host, ready)
-  return server
+  server = listening
+  return listening
 }

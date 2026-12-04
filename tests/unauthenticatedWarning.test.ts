@@ -196,17 +196,53 @@ test('listenOn resolves a hostname before deciding', async (t) => {
   assert.deepEqual(seen, [])
 })
 
-test('listenOn with every server keyed never asks where it bound', async (t) => {
+test('listenOn takes a stand-in that cannot say where it bound at its word', async () => {
+  const told: AddressInfo[] = []
+  // Calls back at once, before listen has returned it.
+  const atOnce = {
+    listen: (_port: number, ...rest: unknown[]) => {
+      ;(rest.pop() as () => void)()
+      return {} as Server
+    },
+  }
+  listenOn(atOnce, { port: 8123 }, (bound) => told.push(bound))
+  listenOn(atOnce, { port: 8124, host: '127.0.0.1' }, (bound) =>
+    told.push(bound),
+  )
+  // Calls back later, and has no address() to ask.
+  await new Promise<void>((resolve) =>
+    listenOn(
+      {
+        listen: (_port: number, ...rest: unknown[]) => {
+          setImmediate(rest.pop() as () => void)
+          return {} as Server
+        },
+      },
+      { port: 8125 },
+      (bound) => {
+        told.push(bound)
+        resolve()
+      },
+    ),
+  )
+  assert.deepEqual(
+    told.map(({ port, address }) => ({ port, address })),
+    [
+      { port: 8123, address: '' },
+      { port: 8124, address: '127.0.0.1' },
+      { port: 8125, address: '' },
+    ],
+  )
+})
+
+test('listenOn tells where it bound, and warns nobody when every server is keyed', async (t) => {
   const track = closeAfter(t)
   const target = createServer()
-  let asked = 0
-  const address = target.address.bind(target)
-  target.address = () => {
-    asked++
-    return address()
-  }
-  await new Promise<void>((resolve) =>
+  const bound = await new Promise<AddressInfo>((resolve) =>
     track(listenOn(target, { port: 0, host: '0.0.0.0' }, resolve)),
   )
-  assert.equal(asked, 0)
+  // The port the system chose for 0, as clients reach it.
+  assert.ok(bound.port > 0)
+  assert.equal(bound.port, (target.address() as AddressInfo).port)
+  assert.equal(bound.address, '0.0.0.0')
 })

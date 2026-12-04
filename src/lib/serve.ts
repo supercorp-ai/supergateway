@@ -1,5 +1,6 @@
 import type { IncomingMessage, Server } from 'http'
 import type { Duplex } from 'node:stream'
+import type { AddressInfo } from 'node:net'
 import { createServer } from 'http'
 import express from 'express'
 import type { Logger } from '../types.js'
@@ -80,7 +81,7 @@ export function serve({
    */
   stdio?: { close: () => Promise<void> }
 }): Server {
-  const { port, host } = listener
+  const { host } = listener
   onSignals({
     logger,
     cleanup: async () => {
@@ -94,7 +95,7 @@ export function serve({
 
   const handler = shared(mounts, healthEndpoints)
 
-  const onListening = () => {
+  const onListening = ({ port }: AddressInfo) => {
     logger.info(`Listening on port ${port}`)
     // Never empty: `serve` is for several servers.
     mounts.forEach((mount) => mount.listening(host, port))

@@ -16,8 +16,8 @@ permissions:
   actions: write
 
 # A newer run for the same pull request replaces the older one: the older would
-# report on a commit nobody is going to merge, and holds the macOS runners
-# (five at a time, eight wanted by one run) while the newer waits. A run on
+# report on a commit nobody is going to merge, and holds runners while the
+# newer waits. A run on
 # main is never replaced: publishing looks for the run of the exact commit it
 # publishes.
 concurrency:
@@ -33,10 +33,7 @@ jobs:
   # showed what leaving it out hid: every `--stdio` server there runs under
   # cmd.exe, and stopping the shell had never stopped the server.
   #
-  # Whole, it takes about 20 minutes, so it runs in parts at once. macOS gets
-  # two, not more: the account runs five macOS jobs at a time, and a run
-  # wants more than that already, so more parts there would wait, not speed
-  # anything up.
+  # Whole, it takes about 20 minutes, so it runs in parts at once.
   test:
     name: Suite on Node ${{ matrix.node }} / ${{ matrix.os }}${{ matrix.shards > 1 && format(' ({0}/{1})', matrix.shard, matrix.shards) || '' }}
     runs-on: ${{ matrix.os }}
@@ -48,8 +45,9 @@ jobs:
           - { os: ubuntu-latest, node: 24, shard: 1, shards: 3 }
           - { os: ubuntu-latest, node: 24, shard: 2, shards: 3 }
           - { os: ubuntu-latest, node: 24, shard: 3, shards: 3 }
-          - { os: macos-latest, node: 24, shard: 1, shards: 2 }
-          - { os: macos-latest, node: 24, shard: 2, shards: 2 }
+          - { os: macos-latest, node: 24, shard: 1, shards: 3 }
+          - { os: macos-latest, node: 24, shard: 2, shards: 3 }
+          - { os: macos-latest, node: 24, shard: 3, shards: 3 }
           - { os: windows-latest, node: 24, shard: 1, shards: 4 }
           - { os: windows-latest, node: 24, shard: 2, shards: 4 }
           - { os: windows-latest, node: 24, shard: 3, shards: 4 }
@@ -565,8 +563,8 @@ jobs:
   # including every end-to-end test that spawns the compiled CLI - which is the
   # part that catches platform differences, as GW-015 showed.
   #
-  # In parts at once, as the suite is: two on Linux, three on Windows, where
-  # it is slowest. Whole on macOS, whose five runners are already all taken.
+  # In parts at once, as the suite is: two on Linux and macOS, three on
+  # Windows, where it is slowest.
   compat:
     name: Compatible suite on Node ${{ matrix.node }} / ${{ matrix.os }}${{ matrix.shards > 1 && format(' ({0}/{1})', matrix.shard, matrix.shards) || '' }}
     runs-on: ${{ matrix.os }}
@@ -579,11 +577,10 @@ jobs:
         shard: [1, 2, 3]
         include:
           - { os: ubuntu-latest, shards: 2 }
-          - { os: macos-latest, shards: 1 }
+          - { os: macos-latest, shards: 2 }
           - { os: windows-latest, shards: 3 }
         exclude:
           - { os: ubuntu-latest, shard: 3 }
-          - { os: macos-latest, shard: 2 }
           - { os: macos-latest, shard: 3 }
     steps:
       - name: Checkout

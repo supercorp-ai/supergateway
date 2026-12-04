@@ -34,7 +34,7 @@ export class WebSocketServerTransport {
       verifyClient: VerifyClientCallbackAsync
     },
     private readonly handlers: {
-      onconnection: (clientId: string) => void
+      onconnection: (clientId: string, request: IncomingMessage) => void
       onmessage: (message: JSONRPCMessage, clientId: string) => void
       ondisconnection: (clientId: string) => void
       onerror: (err: Error) => void
@@ -57,10 +57,10 @@ export class WebSocketServerTransport {
   }
 
   start(): void {
-    this.wss.on('connection', (ws: WebSocket) => {
+    this.wss.on('connection', (ws: WebSocket, request: IncomingMessage) => {
       const clientId = uuidv4()
       this.clients.set(clientId, ws)
-      this.handlers.onconnection(clientId)
+      this.handlers.onconnection(clientId, request)
 
       ws.on('message', (data: Buffer) => {
         try {

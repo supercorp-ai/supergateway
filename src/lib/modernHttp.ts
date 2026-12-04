@@ -3,7 +3,7 @@ import type { OwnedChildProcesses } from './ownedChildProcesses.js'
 import type { Logger } from '../types.js'
 import type { ProcessOptions } from '../config/configTypes.js'
 import { TimedModernChild } from './requestTimeout.js'
-import { type ServerHooks, HookedModernChild } from './hooks.js'
+import { type ServerHooks, HookedModernChild, forClient } from './hooks.js'
 import {
   admitOrRefuse,
   supplyOf,
@@ -41,6 +41,13 @@ import { PerRequestHTTPServerTransport } from './modernSdk.js'
 import { type Reused, ModernRequest } from './modernRequest.js'
 import type { ServerSource } from './serverSource.js'
 
+/** A local server as one request's client gets it. */
+type Local = {
+  stdioCmd: ChildCommand
+  processes?: ProcessOptions
+  supply?: ProcessSupply
+}
+
 export function createModernHttp(
   args: {
     /** The tools a client sees of the server, if not all as they are. */
@@ -57,6 +64,11 @@ export function createModernHttp(
         processes?: ProcessOptions
         /** Its processes' pool, when its settings keep, share or limit them. */
         supply?: ProcessSupply
+        /**
+         * The server as one request's client gets it, when the library's
+         * serverProcess hook may choose: its own command and pool.
+         */
+        local?: (req: Request) => Local
         upstream?: undefined
         combined?: undefined
       }
@@ -78,8 +90,16 @@ export function createModernHttp(
         : new TimedModernChild(child, requestTimeout)
     return hook ? new HookedModernChild(clocked, hook) : clocked
   }
-  // A local server's pool, when its settings keep, share or limit processes.
-  const supply = args.stdioCmd !== undefined ? args.supply : undefined
+  // A local server as a request's client gets it: its command, settings and
+  // pool, which the library's serverProcess hook may choose per client.
+  const localFor = (req: Request): Local | undefined =>
+    args.stdioCmd === undefined
+      ? undefined
+      : (args.local?.(req) ?? {
+          stdioCmd: args.stdioCmd,
+          processes: args.processes,
+          supply: args.supply,
+        })
   // A local server is sent whatever its client sends. A remote one, or
   // several combined, are asked first whether they speak the version at all.
   const speaks = args.combined
@@ -89,11 +109,15 @@ export function createModernHttp(
       : () => true
   // The server one request is for: a process started for it, the remote
   // server, or the servers combined, told what the client's request declared.
-  const childFor = (req: Request, admitted?: Admission): ModernChild => {
-    if (args.stdioCmd !== undefined)
+  const childFor = (
+    req: Request,
+    local: Local | undefined,
+    admitted?: Admission,
+  ): ModernChild => {
+    if (local)
       return admitted
-        ? supply!.modernChild(admitted)
-        : localTransport(args.stdioCmd, children, logger, args.processes)
+        ? local.supply!.modernChild(admitted)
+        : localTransport(local.stdioCmd, children, logger, local.processes)
     const declared = {
       version: headerValue(req)('mcp-protocol-version'),
       params: paramHeaders(req),
@@ -143,6 +167,8 @@ export function createModernHttp(
       // A new request's process, under its settings: refused with a 503
       // when every one is busy past the wait.
       let admitted: Admission | undefined
+      const local = localFor(req)
+      const supply = local?.supply
       if (!reused && supply) {
         const client = whileConnected(res)
         admitted = await admitOrRefuse(supply, 'modern', res, client.signal)
@@ -159,7 +185,7 @@ export function createModernHttp(
         value,
         transport,
         reused,
-        child: reused?.child ?? timed(childFor(req, admitted)),
+        child: reused?.child ?? timed(childFor(req, local, admitted)),
         retained,
         active,
         children,
@@ -192,6 +218,17 @@ export function modernRelayFor(
       stdioCmd: source.stdioCmd,
       processes: source.processes,
       supply: supplyOf(source, children, logger, source.queue),
+      // Only the library's serverProcess hook chooses per client.
+      ...(source.hooks?.serverProcess && {
+        local: (req: Request) => {
+          const own = forClient(source, req)
+          return {
+            stdioCmd: own.stdioCmd!,
+            processes: own.processes,
+            supply: supplyOf(own as typeof source, children, logger, own.queue),
+          }
+        },
+      }),
       ...common,
     })
   if (source.combined)

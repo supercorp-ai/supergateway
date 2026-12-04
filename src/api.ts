@@ -212,6 +212,29 @@ export interface SupergatewayHooks {
     healthy: boolean
     error?: string
   }): void
+  /**
+   * What a server process started for this request's client gets, for
+   * credentials per user or per tenant: `env` is added to its environment,
+   * and `key` says which processes it may share or reuse. Clients with
+   * different keys never share or reuse a process; with no key, the env is
+   * the key, so clients given different env never do either. Clients with
+   * the same key should get the same env: a process already running for the
+   * key keeps the env it started with.
+   *
+   * Asked for every request to a server's routes and every WebSocket
+   * upgrade, before it is served, and synchronously: what it needs from
+   * elsewhere, fetch in `onRequest`. Nothing returned, or `{}`, starts the
+   * process as without the hook. One that throws refuses the request with
+   * 500. A remote server has no process: what it returns there is unused.
+   * Not asked for a server on stdio output, or a health check's process.
+   */
+  serverProcess?(request: {
+    server: string
+    method: string
+    path: string
+    headers: Record<string, string | string[] | undefined>
+    remoteAddress: string | undefined
+  }): { env?: Record<string, string>; key?: string } | void
 }
 
 export interface SupergatewayOptions extends SupergatewayHooks {
@@ -301,7 +324,8 @@ function hooksOf(
   server: string,
   logger: Logger,
 ): ServerHooks {
-  const { onRequest, onMessage, onProcessExit, onHealthChange } = hooks
+  const { onRequest, onMessage, onProcessExit, onHealthChange, serverProcess } =
+    hooks
   // A hook's error is the caller's to see, in its logger; a client is told
   // only that it was refused, never the error, which could hold a secret.
   const refusing = async (
@@ -352,6 +376,16 @@ function hooksOf(
         signal: string | null
       }) =>
         observing('onProcessExit', () => onProcessExit({ server, ...exit })),
+    }),
+    ...(serverProcess && {
+      serverProcess: (request: HookRequest) => {
+        try {
+          return serverProcess({ server, ...request }) ?? undefined
+        } catch (error) {
+          logger.error('The serverProcess hook failed:', error)
+          throw error
+        }
+      },
     }),
     ...(onHealthChange && {
       healthChange: (health: { healthy: boolean; error?: string }) =>

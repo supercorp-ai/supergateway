@@ -1,4 +1,5 @@
 import type { Logger } from '../types.js'
+import { forClient } from '../lib/hooks.js'
 import { serverStatus } from '../lib/serverStatus.js'
 import cors, { type CorsOptions } from 'cors'
 import { type HealthCheck, serverHealthOf } from '../lib/serverHealth.js'
@@ -124,12 +125,14 @@ export function stdioToStatelessStreamableHttpMount(
     // to ensure complete isolation. A single instance would cause request ID collisions
     // when multiple clients connect concurrently.
     // Under its settings: refused with a 503 when every process is busy.
-    const supply = localSupply(args, children, logger)
+    // Its client's server: as the library's serverProcess hook chose.
+    const source = forClient(args, req)
+    const supply = localSupply(source, children, logger)
     const admission = supply && (await admitRequest(supply, 'legacy', res))
     if (supply && !admission) return
     try {
       await StatelessRequest.serve(
-        args,
+        source,
         children,
         logger,
         protocolVersion,

@@ -5,6 +5,8 @@ import express from 'express'
 import type { StartPeer } from './peer.js'
 import type { ModernChild } from './upstreamModernChild.js'
 import type { Mount } from './serve.js'
+import type { ServerSource } from './serverSource.js'
+import type { ChildCommand } from './childCommand.js'
 
 /**
  * The library's hooks, as one server sees them: bound to its name, with the
@@ -27,6 +29,80 @@ export interface ServerHooks {
   }) => void
   /** The health check found the server healthy or unhealthy, as it was not. */
   healthChange?: (health: { healthy: boolean; error?: string }) => void
+  /**
+   * What a process started for this request's client gets: env added to
+   * its environment, and the key of the processes it may share or reuse.
+   * Throws when the hook failed, and the request is refused.
+   */
+  serverProcess?: (request: HookRequest) => ProcessChoice | undefined
+}
+
+/** The library's `serverProcess` answer for one client. */
+export interface ProcessChoice {
+  env?: Record<string, string>
+  key?: string
+}
+
+// Each request's answer, for whatever starts a process for its client.
+const choices = new WeakMap<object, ProcessChoice>()
+// Each server's sources by key: one per key, so processes, and the pools
+// that keep them, are never shared between keys.
+const keyed = new WeakMap<object, Map<string, ServerSource>>()
+
+// The key a choice's processes go by: its own, or its env, so clients given
+// different environments never share a process unless told they may.
+const keyOf = ({ env = {}, key }: ProcessChoice) =>
+  key ??
+  JSON.stringify(Object.entries(env).sort(([a], [b]) => (a < b ? -1 : 1)))
+
+// A command with env added over its own.
+const withEnv = (
+  command: ChildCommand,
+  env: Record<string, string>,
+): ChildCommand =>
+  typeof command === 'string'
+    ? { stdio: command, env }
+    : { ...command, env: { ...command.env, ...env } }
+
+// A server's processes started with env: its own, or each combined local one.
+const sourceWith = (
+  source: ServerSource,
+  env: Record<string, string>,
+): ServerSource => {
+  if (source.stdioCmd !== undefined)
+    return { ...source, stdioCmd: withEnv(source.stdioCmd, env) }
+  if (source.combined)
+    return {
+      ...source,
+      combined: {
+        ...source.combined,
+        members: source.combined.members.map((member) =>
+          sourceWith(member, env),
+        ) as typeof source.combined.members,
+      },
+    }
+  // A remote server has no process to give it to.
+  return source
+}
+
+/**
+ * The server as a process for this request's client starts it: `source`
+ * itself unless the library's `serverProcess` hook chose otherwise, else one
+ * source per key, the first client's env in it.
+ */
+export function forClient<S extends ServerSource>(
+  source: S,
+  request: object | undefined,
+): S {
+  const choice = request && choices.get(request)
+  if (!choice || (choice.env === undefined && choice.key === undefined))
+    return source
+  let byKey = keyed.get(source)
+  if (!byKey) keyed.set(source, (byKey = new Map()))
+  const key = keyOf(choice)
+  let derived = byKey.get(key)
+  if (!derived) byKey.set(key, (derived = sourceWith(source, choice.env ?? {})))
+  return derived as S
 }
 
 export interface HookRequest {
@@ -169,11 +245,28 @@ const refusalBody = (refusal: Refusal) =>
  */
 export function hookedMount(
   mount: Mount,
-  hook: NonNullable<ServerHooks['request']>,
+  { request = async () => undefined, serverProcess }: ServerHooks,
 ): Mount {
+  // Whether the request goes on: refused by the request hook, or by a
+  // serverProcess hook that failed; otherwise its answer is kept for it.
+  const check = async (req: IncomingMessage) => {
+    const asked = requestOf(req)
+    const refusal = await request(asked)
+    if (refusal || !serverProcess) return refusal
+    try {
+      const choice = serverProcess(asked)
+      if (choice) choices.set(req, choice)
+      return undefined
+    } catch {
+      return {
+        status: 500,
+        message: 'The server process could not be prepared',
+      }
+    }
+  }
   const app = express()
   app.use((req, res, next) => {
-    void hook(requestOf(req)).then((refusal) => {
+    void check(req).then((refusal) => {
       if (refusal === undefined) {
         // See the createServer note in serve.ts.
         void mount.app(req, res, next)
@@ -193,7 +286,7 @@ export function hookedMount(
       upgrade: {
         path: upgrade.path,
         handle: (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-          void hook(requestOf(req)).then((refusal) => {
+          void check(req).then((refusal) => {
             if (refusal === undefined) {
               upgrade.handle(req, socket, head)
               return

@@ -148,8 +148,10 @@ export async function launch(
 
   // A mount whose requests pass the library's request hook, if it has one.
   const hooked = (server: KeyedServer, mount: Mount) => {
-    const request = host.hooksFor?.(server.name).request
-    return request ? hookedMount(mount, request) : mount
+    const hooks = host.hooksFor?.(server.name)
+    return hooks?.request || hooks?.serverProcess
+      ? hookedMount(mount, hooks)
+      : mount
   }
   let stopBridge: (() => Promise<void>) | undefined
   // A bridge's own server processes: a combined one's; none for a remote.

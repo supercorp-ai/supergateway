@@ -1,4 +1,5 @@
 import type { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import { forClient } from '../lib/hooks.js'
 import type { SessionLivenessProbe } from '../lib/sessionLivenessProbe.js'
 import type express from 'express'
 import { SessionAccessCounter } from '../lib/sessionAccessCounter.js'
@@ -136,6 +137,7 @@ export class StatefulSessions {
   private async open(
     res: express.Response,
     admission: Admission | undefined,
+    source: ServerSource,
   ): Promise<StreamableHTTPServerTransport> {
     const session = await StatefulSession.open(
       this,
@@ -146,7 +148,7 @@ export class StatefulSessions {
         this.openResponses.set(transport, responses)
         return startServer(
           spawn,
-          this.source,
+          source,
           this.children,
           this.logger,
           'Session',
@@ -163,7 +165,7 @@ export class StatefulSessions {
 
   // A new session, if the limits let one in: past `maxSessions`, or past
   // the processes its settings allow, refused with a 503 at once.
-  private async admit(res: express.Response) {
+  private async admit(req: express.Request, res: express.Response) {
     const { maxSessions } = this.limits
     if (
       maxSessions !== undefined &&
@@ -174,10 +176,12 @@ export class StatefulSessions {
     }
     this.opening++
     try {
-      const supply = localSupply(this.source, this.children, this.logger)
+      // Its client's server: as the library's serverProcess hook chose.
+      const source = forClient(this.source, req)
+      const supply = localSupply(source, this.children, this.logger)
       const admission = supply && admitSession(supply, res)
       if (supply && !admission) return undefined
-      return await this.open(res, admission)
+      return await this.open(res, admission, source)
     } finally {
       this.opening--
     }
@@ -196,7 +200,7 @@ export class StatefulSessions {
       // Increment session access count
       this.counter?.inc(sessionId, 'POST request for existing session')
     } else if (!sessionId && isInitializeRequest(req.body)) {
-      const opened = await this.admit(res)
+      const opened = await this.admit(req, res)
       if (!opened) return
       transport = opened
     } else {

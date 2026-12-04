@@ -139,7 +139,7 @@ export function stdioToWsMount(args: StdioToWsMountArgs): Required<Mount> {
       verifyClient: verifyWebSocket(corsOrigin, apiKeys, logger),
     },
     {
-      onconnection: (clientId) => connections.open(clientId),
+      onconnection: (clientId, request) => connections.open(clientId, request),
       onmessage: (message, clientId) =>
         connections.fromClient(message, clientId),
       ondisconnection: (clientId) => {

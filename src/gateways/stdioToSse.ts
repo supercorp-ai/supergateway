@@ -1,4 +1,5 @@
 import type { Logger } from '../types.js'
+import { forClient } from '../lib/hooks.js'
 import { serverStatus } from '../lib/serverStatus.js'
 import cors, { type CorsOptions } from 'cors'
 import {
@@ -222,7 +223,9 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
     }
     // Under its settings: a session waits for no one, so past the cap it is
     // refused with a 503 at once.
-    const supply = localSupply(args, children, logger)
+    // Its client's server: as the library's serverProcess hook chose.
+    const source = forClient(args, req)
+    const supply = localSupply(source, children, logger)
     const admission = supply && admitSession(supply, res)
     if (supply && !admission) return
 
@@ -240,7 +243,7 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
       res,
       startServer(
         spawn,
-        args,
+        source,
         children,
         logger,
         `Session ${sseTransport.sessionId}`,

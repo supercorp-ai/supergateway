@@ -1,4 +1,5 @@
 import { ConnectionChild } from '../lib/connectionChild.js'
+import { forClient } from '../lib/hooks.js'
 import type { WebSocketServerTransport } from '../server/websocket.js'
 import { type ServerSource, startServer } from '../lib/serverSource.js'
 import { localSupply, type Admission } from '../lib/processSupply.js'
@@ -43,7 +44,7 @@ export class WsConnections {
    * A new connection: past `maxSessions`, or past the processes its settings
    * allow, closed with 1013 (try again later); otherwise given its child.
    */
-  open(clientId: string) {
+  open(clientId: string, request?: object) {
     this.logger.info(`New WebSocket connection: ${clientId}`)
     const { maxSessions } = this.limits
     if (maxSessions !== undefined && this.connections.size >= maxSessions) {
@@ -54,7 +55,9 @@ export class WsConnections {
       )
       return
     }
-    const supply = localSupply(this.source, this.children, this.logger)
+    // Its client's server: as the library's serverProcess hook chose.
+    const source = forClient(this.source, request)
+    const supply = localSupply(source, this.children, this.logger)
     let admission: Admission | undefined
     try {
       admission = supply?.admitNow('legacy')
@@ -62,19 +65,23 @@ export class WsConnections {
       this.transport.disconnect(clientId, (error as Error).message, 1013)
       return
     }
-    this.start(clientId, admission)
+    this.start(clientId, admission, source)
   }
 
   /**
    * A connection's own child, spawned and recorded under its client; or,
    * when the spawn throws, the client disconnected instead.
    */
-  private start(clientId: string, admission?: Admission) {
+  private start(
+    clientId: string,
+    admission: Admission | undefined,
+    source: ServerSource,
+  ) {
     let server: StartPeer
     try {
       server = startServer(
         spawn,
-        this.source,
+        source,
         this.children,
         this.logger,
         `Client ${clientId}`,

@@ -126,6 +126,8 @@ function servedEntries(
     if (run.command) argv.stdio = run.command as string
     if (run.members) argv.combined = run.members
     if (run.toolNames) argv.toolNames = run.toolNames
+    if (run.processes) argv.processes = run.processes
+    if (run.limits) argv.limits = run.limits
     return { name: entry.name, path: entry.path, argv }
   })
 }

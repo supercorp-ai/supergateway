@@ -7,6 +7,9 @@ import {
 } from './configFile.js'
 import type { ChildCommand } from '../lib/childCommand.js'
 import { isSensitiveHeader } from '../lib/headers.js'
+import type { ProcessOptions } from './configTypes.js'
+import { PROCESS_KEYS } from './configKeys.js'
+import { processSettings, URL_SETTINGS } from './configProcesses.js'
 
 /**
  * The command line one entry is equivalent to, and how to start its server.
@@ -26,6 +29,10 @@ export function cliForEntry(
   command?: ChildCommand
   members?: MemberServer[]
   toolNames?: Record<string, string>
+  /** How its server's processes run: only a file gives these. */
+  processes?: ProcessOptions
+  /** Its URL's limits: only a file gives these. */
+  limits?: UrlLimits
 } {
   const { gateway, defaults } = config
   const pick = <K extends keyof EndpointOptions>(key: K) =>
@@ -93,14 +100,52 @@ export function cliForEntry(
   flag('protocolVersion', pick('protocolVersion'))
   // Only a file renames tools: there is no flag to carry it.
   const toolNames = pick('toolNames')
+  const top = processOptions(defaults)
+  const limits = urlLimits(entry, defaults)
   return {
     args,
     ...('members' in server
-      ? { members: server.members.map(memberServer) }
-      : { command: childCommand(server) }),
+      ? {
+          members: server.members.map((member) =>
+            memberServer(member, top, processOptions(entry)),
+          ),
+        }
+      : {
+          command: childCommand(server),
+          // A remote server has no process of its own to run.
+          ...(server.source.kind === 'url'
+            ? {}
+            : nonEmpty(
+                'processes',
+                processSettings(top, processOptions(entry)),
+              )),
+        }),
     ...(toolNames ? { toolNames } : {}),
+    ...nonEmpty('limits', limits),
   }
 }
+
+/** An entry's URL limits, its own or the top level's. */
+export type UrlLimits = Partial<Record<(typeof URL_SETTINGS)[number], number>>
+
+const urlLimits = (entry: Entry, defaults: EndpointOptions): UrlLimits =>
+  Object.fromEntries(
+    URL_SETTINGS.map((key) => [key, entry[key] ?? defaults[key]]).filter(
+      ([, value]) => value !== undefined,
+    ),
+  )
+
+const processOptions = (options: ProcessOptions): ProcessOptions =>
+  Object.fromEntries(
+    PROCESS_KEYS.map((key) => [key, options[key]]).filter(
+      ([, value]) => value !== undefined,
+    ),
+  )
+
+// A setting only when it has something in it: a file without these
+// settings runs exactly as before they existed.
+const nonEmpty = <K extends string, V extends object>(key: K, value: V) =>
+  (Object.keys(value).length ? { [key]: value } : {}) as Partial<Record<K, V>>
 
 // A remote entry sends its `headers` and `oauth2Bearer` to its server. A
 // combined one never does: each of its remote servers has its own.
@@ -156,9 +201,20 @@ export interface MemberServer {
   toolPrefix?: string
   tools?: string[]
   toolNames?: Record<string, string>
+  processes?: ProcessOptions
 }
 
-const memberServer = (member: InnerServer): MemberServer => ({
+const memberServer = (
+  member: InnerServer,
+  top: ProcessOptions,
+  entry: ProcessOptions,
+): MemberServer => ({
+  ...(member.source.kind === 'url'
+    ? {}
+    : nonEmpty(
+        'processes',
+        processSettings(top, processOptions(member), entry),
+      )),
   name: member.name,
   command: childCommand(member),
   upstream:

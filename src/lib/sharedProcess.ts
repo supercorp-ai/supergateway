@@ -86,6 +86,8 @@ export class SharedProcess {
   // The gateway's own requests (handshake, subscriptions, log level).
   private readonly own = new Map<string, (message: Message) => void>()
   private handshake?: Promise<Message>
+  // The version the handshake asks for: the first session's.
+  private version?: string
   private initialized?: Message
   private ready = false
   private held: Message[] = []
@@ -100,7 +102,7 @@ export class SharedProcess {
     this.attach()
   }
 
-  private id(prefix: string) {
+  private nextId(prefix: string) {
     return `sg:${prefix}${++this.next}`
   }
 
@@ -129,15 +131,14 @@ export class SharedProcess {
    * version; every session's initialize is answered from it.
    */
   handshakeFor(version: string): Promise<Message> {
+    this.version ??= version
     this.handshake ??= new Promise<Message>((resolve) => {
-      const id = this.id('init')
+      const id = this.nextId('init')
       this.own.set(id, (answer) => {
         this.initialized = answer
+        this.logs = Boolean(answer.result?.capabilities?.logging)
         this.ready = true
-        void this.process.write({
-          jsonrpc: '2.0',
-          method: 'notifications/initialized',
-        } as JSONRPCMessage)
+        this.send({ jsonrpc: '2.0', method: 'notifications/initialized' })
         // Subscriptions and the log level the sessions still hold.
         this.subscribers.forEach((_sessions, uri) => this.subscribe(uri))
         if (this.level) this.setLevel(this.level)
@@ -152,7 +153,7 @@ export class SharedProcess {
           id,
           method: 'initialize',
           params: {
-            protocolVersion: version,
+            protocolVersion: this.version,
             capabilities: {},
             clientInfo: { name: 'supergateway', version: getVersion() },
           },
@@ -163,9 +164,7 @@ export class SharedProcess {
   }
 
   /** Whether the process advertised `logging`, so it takes a level. */
-  private get logs() {
-    return Boolean(this.initialized?.result?.capabilities?.logging)
-  }
+  private logs = false
 
   // A message for the process: held while it makes its handshake again.
   send(message: Message) {
@@ -178,21 +177,22 @@ export class SharedProcess {
 
   /** A session's request, renumbered for the process. */
   request(session: SharedSession, message: Message) {
-    const id = this.id('')
+    const id = this.nextId('')
     const entry: Outbound = {
       session,
       id: message.id,
       method: message.method,
     }
     let params = message.params
-    const token = params?._meta?.progressToken
+    const token = (params ?? {})._meta?.progressToken
     if (token !== undefined) {
-      const own = this.id('p')
+      const own = this.nextId('p')
       this.progress.set(own, { session, token })
       entry.progressToken = own
       params = { ...params, _meta: { ...params._meta, progressToken: own } }
     }
-    if (message.method === 'resources/subscribe') entry.subscribe = params?.uri
+    if (message.method === 'resources/subscribe')
+      entry.subscribe = (params ?? {}).uri
     this.outbound.set(id, entry)
     session.inFlight++
     this.send({ ...message, id, params })
@@ -202,7 +202,8 @@ export class SharedProcess {
   cancel(session: SharedSession, message: Message) {
     const found = [...this.outbound].find(
       ([, entry]) =>
-        entry.session === session && entry.id === message.params?.requestId,
+        entry.session === session &&
+        entry.id === (message.params ?? {}).requestId,
     )
     if (!found) return
     const [id, entry] = found
@@ -252,9 +253,9 @@ export class SharedProcess {
   }
 
   // A request of the gateway's own, whose answer only matters to it.
-  private call(method: string, params: object, then = () => {}) {
-    const id = this.id('own')
-    this.own.set(id, then)
+  private call(method: string, params: object) {
+    const id = this.nextId('own')
+    this.own.set(id, () => {})
     this.send({ jsonrpc: '2.0', id, method, params })
   }
 
@@ -267,7 +268,7 @@ export class SharedProcess {
     const levels = [...this.sessions]
       .map((session) => session.level)
       .filter((level): level is string => level !== undefined)
-    if (!levels.length) return
+    // Called once a session set a level, so there is at least one.
     const most = levels.reduce((a, b) =>
       LEVELS.indexOf(b) < LEVELS.indexOf(a) ? b : a,
     )
@@ -282,7 +283,7 @@ export class SharedProcess {
 
   /** A session gone: its requests cancelled, its subscriptions given up. */
   leave(session: SharedSession) {
-    if (!this.sessions.delete(session)) return
+    this.sessions.delete(session)
     this.outbound.forEach((entry, id) => {
       if (entry.session !== session) return
       this.outbound.delete(id)
@@ -313,6 +314,7 @@ export class SharedProcess {
 
   private fromProcess(received: Message) {
     let message = received
+    const params = message.params ?? {}
     const id = message.id === undefined ? undefined : String(message.id)
     // An answer.
     if (id !== undefined && !('method' in message)) {
@@ -366,16 +368,16 @@ export class SharedProcess {
         return
       }
       this.asked.set(id, session)
-      const elicitation = message.params?.elicitationId
+      const elicitation = params.elicitationId
       if (elicitation !== undefined)
         this.elicitations.set(String(elicitation), session)
       session.deliver(message)
       return
     }
     // A notification.
-    const { method, params } = message
+    const { method } = message
     if (method === 'notifications/progress') {
-      const entry = this.progress.get(String(params?.progressToken))
+      const entry = this.progress.get(String(params.progressToken))
       if (entry)
         entry.session.deliver({
           ...message,
@@ -385,7 +387,7 @@ export class SharedProcess {
     }
     if (method === 'notifications/resources/updated') {
       this.subscribers
-        .get(params?.uri)
+        .get(params.uri)
         ?.forEach((session) => session.deliver(message))
       return
     }
@@ -394,20 +396,20 @@ export class SharedProcess {
       return
     }
     if (method === 'notifications/elicitation/complete') {
-      this.elicitations.get(String(params?.elicitationId))?.deliver(message)
+      this.elicitations.get(String(params.elicitationId))?.deliver(message)
       return
     }
     if (method === 'notifications/cancelled') {
       // The process gave up on something it asked a client.
-      const session = this.asked.get(String(params?.requestId))
-      this.asked.delete(String(params?.requestId))
+      const session = this.asked.get(String(params.requestId))
+      this.asked.delete(String(params.requestId))
       session?.deliver(message)
       return
     }
     // A log message, or anything else: for the one session it can be for.
     const session = this.busySession()
     if (method === 'notifications/message' && session) {
-      if (session.hears(params?.level)) session.deliver(message)
+      if (session.hears(params.level)) session.deliver(message)
       return
     }
     session?.deliver(message)
@@ -441,8 +443,7 @@ export class SharedProcess {
     this.attach()
     // A process that made its handshake makes it again; one that never did
     // waits for its first session's initialize.
-    const version = this.initialized?.result?.protocolVersion
-    if (version !== undefined) void this.handshakeFor(version)
+    if (this.version !== undefined) void this.handshakeFor(this.version)
   }
 
   /** Given up on: every session ends, as its own process would. */
@@ -498,6 +499,7 @@ export class SharedSession implements Peer {
   write(message: JSONRPCMessage) {
     if (this.left) return
     const m = message as Message
+    const params = m.params ?? {}
     const isRequest = 'method' in m && m.id !== undefined
     if (!isRequest) {
       if ('method' in m) this.notification(m)
@@ -507,32 +509,35 @@ export class SharedSession implements Peer {
     switch (m.method) {
       case 'initialize':
         this.initializing = m.id
-        void this.shared
-          .handshakeFor(m.params?.protocolVersion)
-          .then((answer) => {
-            if (this.initializing !== m.id) return
-            this.deliver({ ...answer, id: m.id })
-          })
+        void this.shared.handshakeFor(params.protocolVersion).then((answer) => {
+          if (this.initializing !== m.id) return
+          this.deliver({ ...answer, id: m.id })
+        })
         return
       case 'logging/setLevel':
-        this.level = m.params?.level
+        // A level the protocol doesn't have is refused, as a server would.
+        if (!LEVELS.includes(params.level)) {
+          this.refuse(m.id, `Invalid log level: ${params.level}`)
+          return
+        }
+        this.level = params.level
         this.shared.levelChanged()
         this.reply(m.id, {})
         return
       case 'resources/subscribe':
-        if (this.shared.subscribed(this, m.params?.uri)) {
+        if (this.shared.subscribed(this, params.uri)) {
           this.reply(m.id, {})
           return
         }
         break
       case 'resources/unsubscribe':
-        this.shared.unsubscribed(this, m.params?.uri)
+        this.shared.unsubscribed(this, params.uri)
         this.reply(m.id, {})
         return
       case 'tasks/get':
       case 'tasks/result':
       case 'tasks/cancel':
-        if (!this.shared.owns(this, m.params?.taskId)) {
+        if (!this.shared.owns(this, params.taskId)) {
           this.refuse(m.id, 'No such task')
           return
         }

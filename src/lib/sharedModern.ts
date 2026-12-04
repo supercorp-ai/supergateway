@@ -69,7 +69,9 @@ export class SharedModernProcess {
 
   /** A request's message, renumbered for the process. */
   send(child: SharedModernChild, message: Message): Promise<void> {
-    if ('method' in message && message.id !== undefined) {
+    // A 2026-07-28 client sends requests and notifications only: the
+    // server asks it nothing, so it answers nothing.
+    if (message.id !== undefined) {
       const id = `sg:${++this.next}`
       const entry: Outbound = { child, id: message.id }
       let params = message.params
@@ -108,7 +110,7 @@ export class SharedModernProcess {
 
   /** A request over: whatever it still had in flight is cancelled. */
   leave(child: SharedModernChild) {
-    if (!this.children.delete(child)) return
+    this.children.delete(child)
     this.outbound.forEach((entry, id) => {
       if (entry.child !== child) return
       this.settle(id, entry)

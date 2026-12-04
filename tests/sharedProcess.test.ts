@@ -576,3 +576,262 @@ test('an initialize answered after a newer one is not delivered twice', async ()
   assert.equal(a.answer(1), undefined)
   assert.ok(a.answer(2))
 })
+
+test('a handshake the process refuses is the answer every session gets', async () => {
+  const process = new FakeProcess()
+  const shared = new SharedProcess(process as unknown as ServerProcess, quiet)
+  const a = sessionOf(shared)
+  a.send(initialize(1))
+  process.say({
+    jsonrpc: '2.0',
+    id: process.last('initialize').id,
+    error: { code: -32602, message: 'unsupported' },
+  })
+  await delay(1)
+  assert.equal(a.answer(1).error.message, 'unsupported')
+  // It advertised nothing, so it takes no log level.
+  a.send({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'logging/setLevel',
+    params: { level: 'debug' },
+  })
+  assert.equal(
+    process.written.filter((m) => m.method === 'logging/setLevel').length,
+    0,
+  )
+})
+
+test('a write the process can no longer take is let go', async () => {
+  const process = new FakeProcess()
+  process.write = async () => {
+    throw new Error('EPIPE')
+  }
+  const shared = new SharedProcess(process as unknown as ServerProcess, quiet)
+  const a = sessionOf(shared)
+  a.send(initialize(1))
+  process.say({ jsonrpc: '2.0', id: 'sg:init1', result: { capabilities: {} } })
+  a.send({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+  await delay(1)
+})
+
+test('levels: the least verbose stays out, and one set before the handshake waits for it', async () => {
+  const process = new FakeProcess()
+  const shared = new SharedProcess(process as unknown as ServerProcess, quiet)
+  const a = sessionOf(shared)
+  const b = sessionOf(shared)
+  a.send(initialize(1))
+  a.send({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'logging/setLevel',
+    params: { level: 'debug' },
+  })
+  b.send({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'logging/setLevel',
+    params: { level: 'error' },
+  })
+  assert.equal(
+    process.written.filter((m) => m.method === 'logging/setLevel').length,
+    0,
+  )
+  process.say({
+    jsonrpc: '2.0',
+    id: process.last('initialize').id,
+    result: { capabilities: { logging: {} } },
+  })
+  assert.equal(process.last('logging/setLevel').params.level, 'debug')
+})
+
+test('one session leaving keeps what is another session’s', async () => {
+  const { process, a, b } = await ready()
+  b.send({
+    jsonrpc: '2.0',
+    id: 11,
+    method: 'tools/call',
+    params: { _meta: { progressToken: 'p' } },
+  })
+  const bCall = process.last('tools/call')
+  b.send({
+    jsonrpc: '2.0',
+    id: 12,
+    method: 'resources/subscribe',
+    params: { uri: 'u' },
+  })
+  process.say({
+    jsonrpc: '2.0',
+    id: process.last('resources/subscribe').id,
+    result: {},
+  })
+  // b is the only one in flight: the process asks it.
+  process.say({ jsonrpc: '2.0', id: 70, method: 'roots/list' })
+  await a.peer.stop()
+  assert.equal(
+    process.written.filter((m) => m.method === 'notifications/cancelled')
+      .length,
+    0,
+  )
+  assert.equal(
+    process.written.filter((m) => m.method === 'resources/unsubscribe').length,
+    0,
+  )
+  process.say({
+    jsonrpc: '2.0',
+    method: 'notifications/progress',
+    params: { progressToken: bCall.params._meta.progressToken },
+  })
+  assert.equal(
+    b.received.filter((m) => m.method === 'notifications/progress').length,
+    1,
+  )
+  // The process takes back what it asked: b hears.
+  process.say({
+    jsonrpc: '2.0',
+    method: 'notifications/cancelled',
+    params: { requestId: 70 },
+  })
+  assert.equal(
+    b.received.filter((m) => m.method === 'notifications/cancelled').length,
+    1,
+  )
+  // A left session sends nothing more.
+  a.send({ jsonrpc: '2.0', id: 13, method: 'tools/list' })
+  assert.equal(
+    process.written.filter((m) => m.method === 'tools/list').length,
+    0,
+  )
+})
+
+test('two sessions subscribing at once are both counted', async () => {
+  const { process, a, b } = await ready()
+  a.send({
+    jsonrpc: '2.0',
+    id: 11,
+    method: 'resources/subscribe',
+    params: { uri: 'u' },
+  })
+  b.send({
+    jsonrpc: '2.0',
+    id: 11,
+    method: 'resources/subscribe',
+    params: { uri: 'u' },
+  })
+  const [first, second] = process.written.filter(
+    (m) => m.method === 'resources/subscribe',
+  )
+  process.say({ jsonrpc: '2.0', id: first.id, result: {} })
+  process.say({ jsonrpc: '2.0', id: second.id, result: {} })
+  process.say({
+    jsonrpc: '2.0',
+    method: 'notifications/resources/updated',
+    params: { uri: 'u' },
+  })
+  for (const s of [a, b])
+    assert.equal(
+      s.received.filter((m) => m.method === 'notifications/resources/updated')
+        .length,
+      1,
+    )
+})
+
+test('every task method checks whose task it is, and a list with no tasks passes', async () => {
+  const { process, a, b } = await ready()
+  for (const method of ['tasks/result', 'tasks/cancel']) {
+    b.send({ jsonrpc: '2.0', id: 21, method, params: { taskId: 'nope' } })
+    await delay(1)
+    assert.equal(b.received.filter((m) => m.id === 21).length > 0, true)
+  }
+  a.send({ jsonrpc: '2.0', id: 22, method: 'tasks/list' })
+  process.say({ jsonrpc: '2.0', id: process.last('tasks/list').id, result: {} })
+  assert.deepEqual(a.answer(22).result, {})
+})
+
+test('messages without params, from either side', async () => {
+  const { process, a } = await ready()
+  // From a session: a request without params or _meta, a cancel and a
+  // subscription without params, a task check without params.
+  a.send({ jsonrpc: '2.0', id: 31, method: 'ping' })
+  a.send({
+    jsonrpc: '2.0',
+    id: 32,
+    method: 'tools/call',
+    params: { name: 'x' },
+  })
+  a.send({ jsonrpc: '2.0', method: 'notifications/cancelled' })
+  a.send({ jsonrpc: '2.0', id: 33, method: 'resources/subscribe' })
+  a.send({ jsonrpc: '2.0', id: 34, method: 'resources/unsubscribe' })
+  a.send({ jsonrpc: '2.0', id: 35, method: 'tasks/get' })
+  a.send({ jsonrpc: '2.0', id: 36, method: 'logging/setLevel' })
+  a.send({ jsonrpc: '2.0', id: 37, method: 'initialize' })
+  assert.equal(process.last('ping').params, undefined)
+  // From the process: notifications without params go nowhere harmful.
+  for (const method of [
+    'notifications/progress',
+    'notifications/resources/updated',
+    'notifications/elicitation/complete',
+    'notifications/cancelled',
+    'notifications/message',
+  ])
+    process.say({ jsonrpc: '2.0', method })
+  // An elicitation for no one, and a request without params.
+  process.say({
+    jsonrpc: '2.0',
+    method: 'notifications/elicitation/complete',
+    params: { elicitationId: 'nobody' },
+  })
+  process.say({ jsonrpc: '2.0', id: 80, method: 'sampling/createMessage' })
+})
+
+test('answers to the gateway own requests, a refused task list, and a server with no capabilities', async () => {
+  const { process, a } = await ready()
+  a.send({
+    jsonrpc: '2.0',
+    id: 41,
+    method: 'logging/setLevel',
+    params: { level: 'info' },
+  })
+  process.say({
+    jsonrpc: '2.0',
+    id: process.last('logging/setLevel').id,
+    result: {},
+  })
+  a.send({ jsonrpc: '2.0', id: 42, method: 'tasks/list' })
+  process.say({
+    jsonrpc: '2.0',
+    id: process.last('tasks/list').id,
+    error: { code: -32601, message: 'no tasks' },
+  })
+  assert.equal(a.answer(42).error.message, 'no tasks')
+  // A handshake answer without capabilities: no logging.
+  const bare = new FakeProcess()
+  const shared = new SharedProcess(bare as unknown as ServerProcess, quiet)
+  const s = sessionOf(shared)
+  s.send(initialize(1))
+  bare.say({ jsonrpc: '2.0', id: bare.last('initialize').id, result: {} })
+  s.send({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'logging/setLevel',
+    params: { level: 'info' },
+  })
+  assert.equal(
+    bare.written.filter((m) => m.method === 'logging/setLevel').length,
+    0,
+  )
+})
+
+test('an answer the gateway gives a session that has just left goes nowhere', async () => {
+  const { a } = await ready()
+  const before = a.received.length
+  a.send({
+    jsonrpc: '2.0',
+    id: 43,
+    method: 'logging/setLevel',
+    params: { level: 'info' },
+  })
+  await a.peer.stop()
+  await delay(1)
+  assert.equal(a.received.length, before)
+})

@@ -87,7 +87,8 @@ export interface SupergatewayFlags {
 }
 
 /** How a server's tools are served, and to whom. Any may be set at the top level. */
-export interface SupergatewayEndpointConfig {
+export interface SupergatewayEndpointConfig
+  extends SupergatewayProcessConfig, SupergatewayLimitConfig {
   outputTransport?: 'sse' | 'ws' | 'streamableHttp'
   baseUrl?: string
   ssePath?: string
@@ -108,8 +109,30 @@ export interface SupergatewayEndpointConfig {
   protocolVersion?: string
 }
 
+/** How a server's processes run: see the README's "Server processes". */
+export interface SupergatewayProcessConfig {
+  processSharing?: 'none' | 'sequential' | 'all'
+  maxProcesses?: number
+  minProcesses?: number
+  processIdleTimeout?: number
+  processMaxRequests?: number
+  processMaxAge?: number
+  processMaxMemory?: number
+  processRestart?: 'onFailure' | 'never'
+  processStartTimeout?: number
+  processStopTimeout?: number
+}
+
+/** Limits on a server's URL: see the README's "Server processes". */
+export interface SupergatewayLimitConfig {
+  maxSessions?: number
+  maxQueuedRequests?: number
+  queueTimeout?: number
+  requestTimeout?: number
+}
+
 /** What a server runs, or where it is. */
-export interface SupergatewayServerSource {
+export interface SupergatewayServerSource extends SupergatewayProcessConfig {
   command?: string
   args?: string[]
   stdio?: string

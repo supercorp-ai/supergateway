@@ -849,3 +849,18 @@ test('the deep imports dependents use stay where they are', async () => {
   )
   assert.match(stdout, /^\d+\.\d+\.\d+/)
 })
+
+test(
+  'the older Streamable HTTP bridge exits 1 when its server is never reached',
+  options,
+  async () => {
+    const bridge = spawn(
+      process.execPath,
+      ['tests/helpers/api-bridge.mjs', 'http', 'http://127.0.0.1:1/mcp'],
+      { stdio: ['pipe', 'ignore', 'ignore'] },
+    )
+    bridge.stdin.write(`${JSON.stringify(initialize())}\n`)
+    const code = await new Promise((resolve) => bridge.once('exit', resolve))
+    assert.equal(code, 1)
+  },
+)

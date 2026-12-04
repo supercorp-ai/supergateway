@@ -549,7 +549,11 @@ test('what a kept or 2026-07-28 process says beside its messages is logged', asy
   await child.start()
   await child.send(call(3, 'noisy') as never)
   await child.send({ jsonrpc: '2.0', method: 'notifications/x' } as never)
-  await delay(50)
+  // As long as it takes under load: a fixed wait failed under a full run.
+  for (let i = 0; i < 200; i++) {
+    if (heard.some((m) => m.method === 'notifications/message')) break
+    await delay(25)
+  }
   assert.ok(heard.some((m) => m.method === 'notifications/message'))
   ;(supply.pool as any).held.forEach((slot: any) => {
     slot.process.child.emit('error', new Error('one'))

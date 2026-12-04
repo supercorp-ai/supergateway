@@ -322,3 +322,55 @@ test(
     )
   },
 )
+
+test(
+  'a key alone shares by key, {} changes nothing, and env in any order is one key',
+  options,
+  async (t) => {
+    const sharing = (serverProcess: SupergatewayOptions['serverProcess']) =>
+      started(
+        t,
+        {
+          ...local,
+          config: {
+            mcpServers: {
+              a: {
+                ...whoami,
+                outputTransport: 'streamableHttp',
+                processSharing: 'all',
+              },
+            },
+          },
+        },
+        { serverProcess },
+      )
+    // A key, no env: the processes are the key's, started as without the hook.
+    const byKey = (
+      await sharing(({ headers }) => ({ key: headers['x-user'] as string }))
+    ).servers[0].url!
+    const [ann, bob] = [
+      await initializedBy(byKey, 'ann'),
+      await initializedBy(byKey, 'bob'),
+    ]
+    assert.notEqual(ann.pid, bob.pid)
+    assert.equal(ann.value, null)
+    // {}: as without the hook, one shared process for everyone.
+    const nothing = (await sharing(() => ({}))).servers[0].url!
+    assert.equal(
+      (await initializedBy(nothing, 'ann')).pid,
+      (await initializedBy(nothing, 'bob')).pid,
+    )
+    // The same env, written in another order: the same key.
+    const ordered = (
+      await sharing(({ headers }) =>
+        headers['x-user'] === 'ann'
+          ? { env: { Z_VAR: '1', ENV_PEER_VALUE: 't', A_VAR: '2' } }
+          : { env: { A_VAR: '2', Z_VAR: '1', ENV_PEER_VALUE: 't' } },
+      )
+    ).servers[0].url!
+    assert.equal(
+      (await initializedBy(ordered, 'ann')).pid,
+      (await initializedBy(ordered, 'bob')).pid,
+    )
+  },
+)

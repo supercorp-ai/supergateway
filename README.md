@@ -393,6 +393,63 @@ await gateway.close() // stops listening, every session and every server process
   - `env`: where `${VAR}` in a config and `SUPERGATEWAY_API_KEY` / `SUPERGATEWAY_API_KEY_FILE` are read from. Defaults to `process.env`.
 - **Types:** `SupergatewayFlags`, `SupergatewayConfig`, `SupergatewayOptions` and `Supergateway` are exported.
 
+### Status
+
+`gateway.status()` says what the gateway is doing now, as plain JSON. It starts and probes nothing, and holds no env, arguments, headers or keys:
+
+```js
+gateway.status()
+// {
+//   state: 'running', // then 'closing', 'closed'
+//   port: 53124, host: '127.0.0.1',
+//   servers: [{
+//     name: 'default', path: '/', outputTransport: 'streamableHttp', url: 'http://127.0.0.1:53124/mcp',
+//     connections: 2, // open SSE and WebSocket connections, stateful sessions
+//     health: { state: 'healthy', checkedAt: '2026-12-05T10:00:00.000Z' }, // or 'unknown', 'unhealthy' with error
+//     processes: { running: 2, idle: 1, queued: 0, restarts: 0, lastExit: { code: 0, signal: null, at: '…' } },
+//   }],
+// }
+```
+
+`health` is the last health check's result (`healthCheck: 'server'`), or `unhealthy` once a server's processes keep stopping; `unknown` until something has told. `idle`, `queued` and `restarts` count the processes [kept or shared](#server-processes).
+
+### Hooks
+
+Functions given with the options, called as the gateway serves. None is a command-line flag. Each is told which server it is about.
+
+```js
+await startSupergateway(flags, {
+  // Every HTTP request and WebSocket upgrade, before it is served.
+  onRequest: ({ server, method, path, headers, remoteAddress }) => {
+    if (!isAllowed(headers))
+      return { refuse: { status: 401, message: 'Sign in first' } }
+  },
+  // Every JSON-RPC message, both ways. A request to the server can be refused:
+  // the client gets an error under its id.
+  onMessage: async ({ server, direction, message }) => {
+    if (
+      direction === 'toServer' &&
+      message.method === 'tools/call' &&
+      !(await hasCredit())
+    )
+      return { refuse: { code: -32000, message: 'Out of credit' } }
+  },
+  // A process for this request's client: env added to its environment, and the
+  // key of the processes it may share or reuse.
+  serverProcess: ({ headers }) => ({
+    env: { GITHUB_TOKEN: tokenFor(headers.authorization) },
+  }),
+  onProcessExit: ({ server, pid, code, signal }) => {},
+  onHealthChange: ({ server, healthy, error }) => {},
+})
+```
+
+- **Refusing:** `onRequest` and `onMessage` return `{ refuse: { message, status?, code? } }` to refuse. A refused request gets that HTTP status (403 by default) and a JSON-RPC error body; a refused message to the server is answered with that JSON-RPC error code (-32000 by default) if it is a request, and dropped if it is a notification. A client's answer to the server is never refused.
+- **Order:** messages to the server wait for `onMessage`, one after another, so none overtakes another. Messages to the client are only shown to it and are never held or changed.
+- **Errors:** a refusing hook that throws refuses with a fixed message (500 for a request, -32603 for a message), never its own error's, which goes to your `logger`. What `onProcessExit` and `onHealthChange` throw is logged.
+- **Processes per user:** clients whose `serverProcess` returns different keys never share or reuse a process. Without a key, the env is the key, so different credentials never meet in one process. `serverProcess` is synchronous and asked for every request; fetch what it needs in `onRequest`. A remote server has no process to give the env to.
+- **Not yet:** a server on stdio output gets no message hooks, and health checks start their processes without `serverProcess`.
+
 `streamableHttpToStdio` and `sseToStdio` are still exported for programs that already use them. They take the process over and exit when the client goes away.
 
 What `supergateway` exports follows semver, as the command line does. Files under `supergateway/dist/` keep importing as they do today, and the ones dependents use are tested to stay where they are, but the rest of `dist/` is the gateway's own and can change.

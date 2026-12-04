@@ -83,6 +83,8 @@ test(
       {
         onRequest: (request) => {
           seen.push(request)
+          if (request.headers['x-team'] === 'b')
+            return { refuse: { message: 'Not your team', code: -32042 } }
           if (request.headers['x-team'] !== 'a')
             return { refuse: { status: 401, message: 'Who are you?' } }
         },
@@ -110,6 +112,17 @@ test(
       body: JSON.stringify(initialize()),
     })
     assert.equal(allowed.status, 200)
+    // 403 and the code given.
+    const other = await fetch(http.url!, {
+      method: 'POST',
+      headers: { 'x-team': 'b' },
+    })
+    assert.equal(other.status, 403)
+    assert.deepEqual(await other.json(), {
+      jsonrpc: '2.0',
+      error: { code: -32042, message: 'Not your team' },
+      id: null,
+    })
     assert.equal((await fetch(events.url!)).status, 401)
     // An upgrade is refused before it is a WebSocket.
     const answer = await upgrade(gateway.port!, '/socket/message')
@@ -123,6 +136,7 @@ test(
     assert.deepEqual(
       seen.map(({ server, method, path }) => `${server} ${method} ${path}`),
       [
+        'http POST /http/mcp',
         'http POST /http/mcp',
         'http POST /http/mcp',
         'events GET /events/sse',

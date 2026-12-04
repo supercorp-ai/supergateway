@@ -88,7 +88,11 @@ test(
     const gateway = launchGateway(t, ['--config', file])
     await gateway.ready()
     await gateway.waitFor(
-      () => /\/b\/mcp\n/.test(gateway.output() + gateway.errors()),
+      // The endpoint line, not the `streamableHttpPath:` setting before it.
+      () =>
+        /endpoint: http:\S+\/b\/mcp\n/.test(
+          gateway.output() + gateway.errors(),
+        ),
       'log both endpoints',
     )
     const log = gateway.output() + gateway.errors()

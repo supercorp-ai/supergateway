@@ -2,6 +2,12 @@ import type { ToolNames } from './toolNames.js'
 import type { OwnedChildProcesses } from './ownedChildProcesses.js'
 import type { Logger } from '../types.js'
 import type { ProcessOptions } from '../config/configTypes.js'
+import {
+  admitOrRefuse,
+  supplyOf,
+  type Admission,
+  type ProcessSupply,
+} from './processSupply.js'
 import type { ChildCommand } from './childCommand.js'
 import type { RemoteServer } from './upstreamPeer.js'
 import {
@@ -43,6 +49,8 @@ export function createModernHttp(
     | {
         stdioCmd: ChildCommand
         processes?: ProcessOptions
+        /** Its processes' pool, when its settings keep, share or limit them. */
+        supply?: ProcessSupply
         upstream?: undefined
         combined?: undefined
       }
@@ -55,6 +63,8 @@ export function createModernHttp(
   ),
 ) {
   const { toolNames, children, logger } = args
+  // A local server's pool, when its settings keep, share or limit processes.
+  const supply = args.stdioCmd !== undefined ? args.supply : undefined
   // A local server is sent whatever its client sends. A remote one, or
   // several combined, are asked first whether they speak the version at all.
   const speaks = args.combined
@@ -64,14 +74,11 @@ export function createModernHttp(
       : () => true
   // The server one request is for: a process started for it, the remote
   // server, or the servers combined, told what the client's request declared.
-  const childFor = (req: Request): ModernChild => {
+  const childFor = (req: Request, admitted?: Admission): ModernChild => {
     if (args.stdioCmd !== undefined)
-      return new OwnedStdioTransport(
-        args.stdioCmd,
-        children,
-        logger,
-        args.processes,
-      )
+      return admitted
+        ? supply!.modernChild(admitted)
+        : localTransport(args.stdioCmd, children, logger, args.processes)
     const declared = {
       version: headerValue(req)('mcp-protocol-version'),
       params: paramHeaders(req),
@@ -118,6 +125,18 @@ export function createModernHttp(
           return true
         }
       }
+      // A new request's process, under its settings: refused with a 503
+      // when every one is busy past the wait.
+      let admitted: Admission | undefined
+      if (!reused && supply) {
+        const client = whileConnected(res)
+        admitted = await admitOrRefuse(supply, 'modern', res, client.signal)
+        client.done()
+        if (!admitted) {
+          await transport.close()
+          return true
+        }
+      }
       return new ModernRequest({
         req,
         res,
@@ -125,7 +144,7 @@ export function createModernHttp(
         value,
         transport,
         reused,
-        child: reused?.child ?? childFor(req),
+        child: reused?.child ?? childFor(req, admitted),
         retained,
         active,
         children,
@@ -156,6 +175,7 @@ export function modernRelayFor(
     return createModernHttp({
       stdioCmd: source.stdioCmd,
       processes: source.processes,
+      supply: supplyOf(source, children, logger, source.queue),
       ...common,
     })
   if (source.combined)
@@ -177,6 +197,18 @@ export function modernRelayFor(
     : undefined
 }
 
+// A local server's process for one request. Its settings are passed only
+// when it has some, so without them it is started exactly as before.
+const localTransport = (
+  command: ChildCommand,
+  children: OwnedChildProcesses,
+  logger: Logger,
+  processes: ProcessOptions | undefined,
+) =>
+  processes
+    ? new OwnedStdioTransport(command, children, logger, processes)
+    : new OwnedStdioTransport(command, children, logger)
+
 // One of the servers combined, as a 2026-07-28 request reaches it.
 const modernMember = (
   member: ServerSource & { name: string },
@@ -188,8 +220,13 @@ const modernMember = (
     return {
       name,
       toolNames,
-      child: () =>
-        new OwnedStdioTransport(stdioCmd, children, logger, member.processes),
+      child: () => {
+        // A combined server's processes are let in as each starts.
+        const supply = supplyOf(member, children, logger, member.queue)
+        return supply
+          ? supply.modernChild()
+          : localTransport(stdioCmd, children, logger, member.processes)
+      },
     }
   // The loader combines servers one level deep, so it is a remote one.
   return upstream!.type === 'streamableHttp'

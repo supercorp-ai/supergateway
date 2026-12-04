@@ -1,6 +1,8 @@
 import { ConnectionChild } from '../lib/connectionChild.js'
 import type { WebSocketServerTransport } from '../server/websocket.js'
 import { type ServerSource, startServer } from '../lib/serverSource.js'
+import { localSupply, type Admission } from '../lib/processSupply.js'
+import type { UrlLimits } from '../config/cliForEntry.js'
 import type { OwnedChildProcesses } from '../lib/ownedChildProcesses.js'
 import type {
   ChildHandoff,
@@ -24,19 +26,66 @@ export class WsConnections {
   // handlers, and calls none of them before it starts.
   transport!: WebSocketServerTransport
 
+  // Connections waiting to be let in under the process settings, and what
+  // their clients sent meanwhile.
+  private readonly waiting = new Map<string, JSONRPCMessage[]>()
+
   constructor(
     private readonly source: ServerSource,
     private readonly children: OwnedChildProcesses,
     private readonly handoff: ChildHandoff,
     private readonly logger: Logger,
+    private readonly limits: UrlLimits = {},
   ) {}
 
   /**
-   * A new connection's own child, spawned and recorded under its client; or,
-   * when the spawn throws, the client disconnected instead.
+   * A new connection: past `maxSessions`, or past the processes its settings
+   * allow, closed with 1013 (try again later); otherwise given its child.
    */
   open(clientId: string) {
     this.logger.info(`New WebSocket connection: ${clientId}`)
+    const { maxSessions } = this.limits
+    if (
+      maxSessions !== undefined &&
+      this.connections.size + this.waiting.size >= maxSessions
+    ) {
+      this.transport.disconnect(
+        clientId,
+        `The gateway already serves ${maxSessions} sessions (maxSessions)`,
+        1013,
+      )
+      return
+    }
+    const supply = localSupply(this.source, this.children, this.logger)
+    if (!supply) {
+      this.start(clientId)
+      return
+    }
+    this.waiting.set(clientId, [])
+    supply.admit('legacy', undefined, false).then(
+      (admission) => {
+        const held = this.waiting.get(clientId)
+        this.waiting.delete(clientId)
+        // The client left while it waited.
+        if (!held) {
+          supply.abandon(admission)
+          return
+        }
+        this.start(clientId, admission)
+        held.forEach((message) => this.fromClient(message, clientId))
+      },
+      (error: Error) => {
+        this.waiting.delete(clientId)
+        this.transport.disconnect(clientId, error.message, 1013)
+      },
+    )
+  }
+
+  /**
+   * A connection's own child, spawned and recorded under its client; or,
+   * when the spawn throws, the client disconnected instead.
+   */
+  private start(clientId: string, admission?: Admission) {
     let server: StartPeer
     try {
       server = startServer(
@@ -45,6 +94,7 @@ export class WsConnections {
         this.children,
         this.logger,
         `Client ${clientId}`,
+        admission,
       )
     } catch (err) {
       // Thrown inside the socket's connection event it would take down the
@@ -106,6 +156,11 @@ export class WsConnections {
 
   /** A message from a client, for its child. */
   fromClient(message: JSONRPCMessage, clientId: string) {
+    const held = this.waiting.get(clientId)
+    if (held) {
+      held.push(message)
+      return
+    }
     const line = JSON.stringify(message)
     const connection = this.connections.get(clientId)
     // A frame can still arrive after the child ended, while the socket `end`
@@ -124,6 +179,8 @@ export class WsConnections {
    * leaving can hand the child on instead.
    */
   end(clientId: string, reason: string, clientLeft = false) {
+    // Waiting to be let in: its admission, once it comes, is given back.
+    this.waiting.delete(clientId)
     const connection = this.connections.get(clientId)
     if (!connection) return
     this.connections.delete(clientId)

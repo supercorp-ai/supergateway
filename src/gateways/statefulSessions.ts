@@ -3,6 +3,13 @@ import type { SessionLivenessProbe } from '../lib/sessionLivenessProbe.js'
 import type express from 'express'
 import { SessionAccessCounter } from '../lib/sessionAccessCounter.js'
 import { type ServerSource, startServer } from '../lib/serverSource.js'
+import {
+  admitRequest,
+  localSupply,
+  refuseSession,
+  type Admission,
+} from '../lib/processSupply.js'
+import type { UrlLimits } from '../config/cliForEntry.js'
 import type { OwnedChildProcesses } from '../lib/ownedChildProcesses.js'
 import type { Logger } from '../types.js'
 import { StatefulSession } from './statefulSession.js'
@@ -36,6 +43,7 @@ export class StatefulSessions {
     private readonly children: OwnedChildProcesses,
     private readonly logger: Logger,
     private readonly sessionTimeout: number | null,
+    private readonly limits: UrlLimits = {},
   ) {
     this.counter = sessionTimeout
       ? new SessionAccessCounter(
@@ -122,6 +130,7 @@ export class StatefulSessions {
   // session its id.
   private async open(
     res: express.Response,
+    admission: Admission | undefined,
   ): Promise<StreamableHTTPServerTransport> {
     const session = await StatefulSession.open(
       this,
@@ -136,10 +145,38 @@ export class StatefulSessions {
           this.children,
           this.logger,
           'Session',
+          admission,
         )
       },
     )
     return session.transport
+  }
+
+  // Sessions being opened, which `transports` holds only once the SDK has
+  // given them an id: counted against `maxSessions` too.
+  private opening = 0
+
+  // A new session, if the limits let one in: past `maxSessions`, or past
+  // the processes its settings allow, refused with a 503 at once.
+  private async admit(res: express.Response) {
+    const { maxSessions } = this.limits
+    if (
+      maxSessions !== undefined &&
+      this.transports.size + this.opening >= maxSessions
+    ) {
+      refuseSession(res, maxSessions)
+      return undefined
+    }
+    this.opening++
+    try {
+      const supply = localSupply(this.source, this.children, this.logger)
+      const admission =
+        supply && (await admitRequest(supply, 'legacy', res, false))
+      if (supply && !admission) return undefined
+      return await this.open(res, admission)
+    } finally {
+      this.opening--
+    }
   }
 
   /** A POST: to a session we hold, or an initialize request opening one. */
@@ -155,7 +192,9 @@ export class StatefulSessions {
       // Increment session access count
       this.counter?.inc(sessionId, 'POST request for existing session')
     } else if (!sessionId && isInitializeRequest(req.body)) {
-      transport = await this.open(res)
+      const opened = await this.admit(res)
+      if (!opened) return
+      transport = opened
     } else {
       rejectSession(res, sessionId)
       return

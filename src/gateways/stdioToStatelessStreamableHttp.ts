@@ -12,6 +12,11 @@ import {
 import type { Mount } from '../lib/serve.js'
 import { announceGateway } from '../lib/gatewayListing.js'
 import { OwnedChildProcesses } from '../lib/ownedChildProcesses.js'
+import {
+  admitRequest,
+  localSupply,
+  prepareSupplies,
+} from '../lib/processSupply.js'
 import { modernRelayFor } from '../lib/modernHttp.js'
 import { streamableHttpApp } from '../lib/streamableHttpApp.js'
 import express from 'express'
@@ -87,6 +92,7 @@ export function stdioToStatelessStreamableHttpMount(
   })
 
   const children = new OwnedChildProcesses(logger)
+  prepareSupplies(args, children, logger)
   const modern = modernRelayFor(args, children, logger)
 
   const app = streamableHttpApp(express, cors, {
@@ -112,6 +118,10 @@ export function stdioToStatelessStreamableHttpMount(
     // In stateless mode, create a new instance of transport and server for each request
     // to ensure complete isolation. A single instance would cause request ID collisions
     // when multiple clients connect concurrently.
+    // Under its settings: refused with a 503 when every process is busy.
+    const supply = localSupply(args, children, logger)
+    const admission = supply && (await admitRequest(supply, 'legacy', res))
+    if (supply && !admission) return
     try {
       await StatelessRequest.serve(
         args,
@@ -120,6 +130,7 @@ export function stdioToStatelessStreamableHttpMount(
         protocolVersion,
         req,
         res,
+        admission,
       )
     } catch (error) {
       logger.error('Error handling MCP request:', error)

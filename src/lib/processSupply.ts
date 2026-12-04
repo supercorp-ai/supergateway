@@ -1,0 +1,542 @@
+import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
+import type { Logger } from '../types.js'
+import type { ProcessOptions } from '../config/configTypes.js'
+import type { ChildCommand } from './childCommand.js'
+import type { OwnedChildProcesses } from './ownedChildProcesses.js'
+import type { ChildOwner, Peer, StartPeer } from './peer.js'
+import { isHandshake, isResponseTo } from './childLink.js'
+import { canonical } from './childHandoff.js'
+import { ServerProcess } from './serverProcess.js'
+import {
+  ProcessPool,
+  PoolBusy,
+  type Lease,
+  type Reservation,
+  type Slot,
+} from './processPool.js'
+import { memoryOf } from './processMemory.js'
+import type { ModernChild } from './upstreamModernChild.js'
+
+/** The protocol eras, which never share a process: see `admit`. */
+export type Era = 'legacy' | 'modern'
+
+/** A client let in: room under the cap, or its place on a shared process. */
+export type Admission =
+  | { reservation: Reservation<ServerProcess>; lease?: undefined }
+  | { lease: Lease<ServerProcess>; reservation?: undefined }
+
+// How long a request waits for a process past the cap, unless
+// `queueTimeout` says otherwise.
+export const QUEUE_TIMEOUT_MS = 30_000
+
+// A kept process's handshake: the initialize it was sent, and its answer.
+interface Handshake {
+  key: string
+  result: unknown
+}
+
+// The owner of a kept process between clients: nothing it says reaches
+// anyone. A request from it can't be answered by anyone, so the process is
+// not worth keeping.
+const idleOwner = (process: () => ServerProcess): ChildOwner => ({
+  message: (message) => {
+    if ('method' in message && 'id' in message) void process().stop()
+  },
+  nonJson: () => {},
+  stderr: () => {},
+  failure: () => {},
+  exit: () => {},
+  output: () => undefined,
+})
+
+/**
+ * The processes of one local server (an entry's, or a combined server's),
+ * run as its settings say: how many, which are kept, which are shared. One
+ * per server and process owner, for the gateway's lifetime.
+ */
+export class ProcessSupply {
+  readonly pool: ProcessPool<ServerProcess>
+  readonly sharing: 'none' | 'sequential' | 'all'
+  private readonly handshakes = new WeakMap<ServerProcess, Handshake>()
+
+  constructor(
+    command: ChildCommand,
+    readonly processes: ProcessOptions,
+    children: OwnedChildProcesses,
+    private readonly logger: Logger,
+    queue: { maxQueuedRequests?: number; queueTimeout?: number },
+  ) {
+    this.sharing = processes.processSharing ?? 'none'
+    const started: ServerProcess[] = []
+    this.pool = new ProcessPool<ServerProcess>({
+      spawn: () => {
+        const server: ServerProcess = new ServerProcess(
+          command,
+          children,
+          processes,
+          idleOwner(() => server),
+        )
+        started.push(server)
+        return server
+      },
+      shared: this.sharing === 'all',
+      reuse: this.sharing === 'sequential',
+      settings: {
+        max: processes.maxProcesses,
+        min: processes.minProcesses ?? 0,
+        idleTimeout: processes.processIdleTimeout,
+        maxQueued: queue.maxQueuedRequests,
+        queueTimeout: queue.queueTimeout ?? QUEUE_TIMEOUT_MS,
+        maxUses: processes.processMaxRequests,
+        maxAge: processes.processMaxAge,
+        maxMemory: processes.processMaxMemory,
+        restart: (processes.processRestart ?? 'onFailure') === 'onFailure',
+      },
+      logger,
+      label: 'Server',
+      memoryOf,
+      replaced: (slot) => this.replaced(slot),
+      lost: (slot) => this.lost(slot),
+    })
+    children.track(() => this.pool.close())
+    this.pool.prestart()
+    if (this.sharing !== 'none')
+      logger.info(
+        `processSharing "${this.sharing}": one server process serves several clients, which share whatever it keeps`,
+      )
+  }
+
+  /**
+   * A client let in, or why not (PoolBusy, past the cap; PoolAborted, the
+   * client left or the gateway is stopping). The eras never share a
+   * process: a legacy one has made a handshake that a 2026-07-28 request
+   * knows nothing of.
+   */
+  async admit(era: Era, signal?: AbortSignal, wait = true): Promise<Admission> {
+    if (this.sharing === 'all') return { lease: this.pool.share(era) }
+    return { reservation: await this.pool.reserve(signal, wait) }
+  }
+
+  /** An admitted client that never got as far as its server. */
+  abandon(admission: Admission | undefined) {
+    admission?.reservation?.cancel()
+    admission?.lease?.release(true)
+  }
+
+  /**
+   * A legacy server for one client. Admitted first, or (for a combined
+   * server, whose entry admits its client as a whole) let in here, its
+   * messages held until there is room.
+   */
+  peer(admission: Admission | undefined): StartPeer {
+    return (owner) => new LeasedPeer(this, owner, admission)
+  }
+
+  /**
+   * A 2026-07-28 server for one request: admitted first, or (for a combined
+   * server) let in as it starts.
+   */
+  modernChild(admission?: Admission): ModernChild {
+    return new LeasedModernChild(this, admission)
+  }
+
+  /** The handshake a kept process made, if it made one. */
+  handshakeOf(process: ServerProcess) {
+    return this.handshakes.get(process)
+  }
+
+  /** Records a process's handshake, once it has answered it. */
+  remember(process: ServerProcess, handshake: Handshake) {
+    this.handshakes.set(process, handshake)
+  }
+
+  /** A process done with its client: kept (`sequential`), or stopped. */
+  release(lease: Lease<ServerProcess>, reusable: boolean) {
+    const { process } = lease.slot
+    process.owner = idleOwner(() => process)
+    lease.release(reusable)
+  }
+
+  private replaced(slot: Slot<ServerProcess>) {
+    void slot
+  }
+
+  private lost(slot: Slot<ServerProcess>) {
+    void slot
+  }
+}
+
+/**
+ * A legacy server for one client, on a process of the pool: a new one, or
+ * one kept from an earlier client that made the same handshake. A kept one
+ * has answered its initialize already, so that answer is given again under
+ * this client's id, and its `notifications/initialized` is not sent twice.
+ *
+ * Once the client is done, the process is kept only if it owes nothing:
+ * every request answered both ways, its handshake done, and not failed.
+ */
+class LeasedPeer implements Peer {
+  private lease?: Lease<ServerProcess>
+  private held: JSONRPCMessage[] = []
+  private reserving?: Promise<Admission>
+  private reservation?: Reservation<ServerProcess>
+  private initialize?: { id: string | number; key: string }
+  private answered = false
+  private replayed = false
+  private failed = false
+  private done = false
+  // Requests each way still waiting for their answers.
+  private readonly fromClient = new Set<string | number>()
+  private readonly fromServer = new Set<string | number>()
+
+  constructor(
+    private readonly supply: ProcessSupply,
+    private readonly owner: ChildOwner,
+    admission: Admission | undefined,
+  ) {
+    if (admission) this.reservation = admission.reservation
+    else {
+      this.reserving = supply.admit('legacy')
+      this.reserving.then(
+        (granted) => {
+          this.reservation = granted.reservation
+          if (this.done) {
+            this.reservation!.cancel()
+            return
+          }
+          const held = this.held
+          this.held = []
+          held.forEach((message) => this.write(message))
+        },
+        (error: Error) => {
+          this.failed = true
+          this.owner.failure('process', error)
+          this.owner.exit(null, null)
+        },
+      )
+    }
+  }
+
+  get gone() {
+    return this.lease?.slot.process.gone ?? this.failed
+  }
+
+  write(message: JSONRPCMessage) {
+    if (!this.reservation && !this.lease) {
+      this.held.push(message)
+      return
+    }
+    if (!this.lease) this.bind(message)
+    const process = this.lease!.slot.process
+    if (isHandshake(message) && this.replay(message)) return
+    if (
+      this.replayed &&
+      !('id' in message) &&
+      'method' in message &&
+      message.method === 'notifications/initialized'
+    )
+      return
+    // `in` leaves the SDK's notification shape (`id?: undefined`) in the
+    // type; a present id is never undefined at runtime.
+    if ('method' in message && 'id' in message) this.fromClient.add(message.id!)
+    else if ('id' in message) this.fromServer.delete(message.id!)
+    // A failed write is the process's failure, reported by its stdin.
+    void process.write(message).catch(() => {})
+  }
+
+  // The first message, an initialize in every legacy path, picks the
+  // process: a kept one that made this handshake, or a new one.
+  private bind(message: JSONRPCMessage) {
+    const key = isHandshake(message) ? canonical(message.params) : undefined
+    if (isHandshake(message)) this.initialize = { id: message.id, key: key! }
+    this.lease = this.reservation!.bind(key)
+    this.lease.slot.process.owner = this.ownerOfProcess()
+  }
+
+  // A kept process that answered this handshake answers it again here.
+  private replay(message: JSONRPCMessage & { id: string | number }) {
+    const made = this.supply.handshakeOf(this.lease!.slot.process)
+    if (!made || made.key !== this.initialize?.key) return false
+    this.replayed = true
+    this.answered = true
+    const answer = {
+      jsonrpc: '2.0' as const,
+      id: message.id,
+      result: made.result,
+    }
+    queueMicrotask(() => this.owner.message(answer, JSON.stringify(answer)))
+    return true
+  }
+
+  // What the process says, on its way to this client.
+  private ownerOfProcess(): ChildOwner {
+    const process = () => this.lease!.slot.process
+    return {
+      message: (message, line) => {
+        if (isResponseTo(message, this.initialize?.id) && !this.answered) {
+          this.answered = true
+          if ('result' in message)
+            this.supply.remember(process(), {
+              key: this.initialize!.key,
+              result: message.result,
+            })
+        }
+        if ('method' in message && 'id' in message)
+          this.fromServer.add(message.id)
+        else if ('id' in message) this.fromClient.delete(message.id)
+        this.owner.message(message, line)
+      },
+      nonJson: (line) => this.owner.nonJson(line),
+      stderr: (text) => this.owner.stderr(text),
+      failure: (kind, err) => {
+        this.failed = true
+        this.owner.failure(kind, err)
+      },
+      exit: (code, signal) => this.owner.exit(code, signal),
+      output: () => this.owner.output(),
+    }
+  }
+
+  private get clean() {
+    return (
+      !this.failed &&
+      this.answered &&
+      this.fromClient.size === 0 &&
+      this.fromServer.size === 0
+    )
+  }
+
+  // The client is done sending: a kept process that owes nothing goes back.
+  end() {
+    this.finish()
+  }
+
+  async stop() {
+    this.finish()
+  }
+
+  private finish() {
+    if (this.done) return
+    this.done = true
+    if (this.lease) this.supply.release(this.lease, this.clean)
+    else this.reservation?.cancel()
+  }
+}
+
+/**
+ * A 2026-07-28 server for one request, on a process of the pool. There is
+ * no handshake: a kept process serves any request. It is kept once the
+ * request is over if it owes nothing and has not failed.
+ */
+class LeasedModernChild implements ModernChild {
+  onclose?: () => void
+  onerror?: (error: Error) => void
+  onmessage?: (message: JSONRPCMessage) => void
+  private lease?: Lease<ServerProcess>
+  private failed = false
+  private closed = false
+  private readonly pending = new Set<string | number>()
+
+  private reservation?: Reservation<ServerProcess>
+
+  constructor(
+    private readonly supply: ProcessSupply,
+    admission: Admission | undefined,
+  ) {
+    this.reservation = admission?.reservation
+  }
+
+  async start() {
+    this.reservation ??= (await this.supply.admit('modern')).reservation
+    this.lease = this.reservation!.bind('modern')
+    const { process } = this.lease.slot
+    const fail = (error: Error) => {
+      if (this.closed) return
+      this.failed = true
+      this.onerror?.(error)
+      void this.close()
+    }
+    process.owner = {
+      message: (message) => {
+        if ('id' in message && !('method' in message))
+          this.pending.delete(message.id)
+        this.onmessage?.(message)
+      },
+      nonJson: () => {},
+      stderr: () => {},
+      failure: (_kind, error) => fail(error),
+      exit: (code, signal) =>
+        fail(new Error(`Child exited: code=${code}, signal=${signal}`)),
+      output: () => undefined,
+    }
+  }
+
+  async send(message: JSONRPCMessage) {
+    if (this.closed || !this.lease) throw new Error('MCP child is closed')
+    if ('method' in message && 'id' in message) this.pending.add(message.id!)
+    await this.lease.slot.process.write(message)
+  }
+
+  // A notification has no answer: nothing more is owed.
+  async finish() {
+    await this.close()
+  }
+
+  hold(drained: Promise<void> | undefined) {
+    this.lease?.slot.process.hold(drained)
+  }
+
+  async close() {
+    if (this.closed) return
+    this.closed = true
+    this.onclose?.()
+    if (this.lease)
+      this.supply.release(this.lease, !this.failed && this.pending.size === 0)
+    else this.reservation?.cancel()
+  }
+}
+
+// The supply of each local server, by the process owner that runs it.
+const supplies = new WeakMap<
+  OwnedChildProcesses,
+  WeakMap<ChildCommand & object, ProcessSupply>
+>()
+
+/**
+ * The supply of a local server's processes, if its settings need one: a
+ * mode other than `none`, a cap, or a memory limit. Without, its processes
+ * are started as they always were, one per client, and none is kept.
+ */
+export function supplyOf(
+  source: { stdioCmd: ChildCommand; processes?: ProcessOptions },
+  children: OwnedChildProcesses,
+  logger: Logger,
+  queue: { maxQueuedRequests?: number; queueTimeout?: number } = {},
+): ProcessSupply | undefined {
+  const { processes } = source
+  if (
+    !processes ||
+    ((processes.processSharing ?? 'none') === 'none' &&
+      processes.maxProcesses === undefined &&
+      processes.processMaxMemory === undefined)
+  )
+    return undefined
+  let bySource = supplies.get(children)
+  if (!bySource) supplies.set(children, (bySource = new WeakMap()))
+  // Keyed by the source object, which a mount builds once.
+  const key = source as unknown as ChildCommand & object
+  let supply = bySource.get(key)
+  if (!supply)
+    bySource.set(
+      key,
+      (supply = new ProcessSupply(
+        source.stdioCmd,
+        processes,
+        children,
+        logger,
+        queue,
+      )),
+    )
+  return supply
+}
+
+/**
+ * Admits a client, or answers its HTTP request with why not and returns
+ * undefined: 503 with `Retry-After` when every process is busy, or the
+ * gateway is stopping or the client left (then there is no one to tell).
+ */
+export async function admitOrRefuse(
+  supply: ProcessSupply,
+  era: Era,
+  res: import('express').Response,
+  signal?: AbortSignal,
+  wait = true,
+): Promise<Admission | undefined> {
+  try {
+    return await supply.admit(era, signal, wait)
+  } catch (error) {
+    if (!res.headersSent && !res.destroyed) {
+      if (error instanceof PoolBusy)
+        res.setHeader('Retry-After', String(error.retryAfter))
+      res.status(503).json({
+        jsonrpc: '2.0',
+        error: { code: -32000, message: (error as Error).message },
+        id: null,
+      })
+    }
+    return undefined
+  }
+}
+
+/** Admits an HTTP request's client, as long as it stays connected. */
+export async function admitRequest(
+  supply: ProcessSupply,
+  era: Era,
+  res: import('express').Response,
+  /** Whether it may wait for room; a session never does. */
+  wait = true,
+) {
+  const leaving = new AbortController()
+  const left = () => leaving.abort()
+  res.once('close', left)
+  try {
+    return await admitOrRefuse(supply, era, res, leaving.signal, wait)
+  } finally {
+    res.off('close', left)
+  }
+}
+
+/** A local server's supply, if its settings need one; none for others. */
+export const localSupply = (
+  source: {
+    stdioCmd?: ChildCommand
+    processes?: ProcessOptions
+    queue?: { maxQueuedRequests?: number; queueTimeout?: number }
+  },
+  children: OwnedChildProcesses,
+  logger: Logger,
+) =>
+  source.stdioCmd === undefined
+    ? undefined
+    : supplyOf(
+        source as { stdioCmd: ChildCommand; processes?: ProcessOptions },
+        children,
+        logger,
+        source.queue,
+      )
+
+/**
+ * Creates a mount's supplies as it starts, so processes kept from the start
+ * (`minProcesses`) are started then: its own server's, or each combined
+ * server's.
+ */
+export function prepareSupplies(
+  source: {
+    stdioCmd?: ChildCommand
+    combined?: { members: Parameters<typeof localSupply>[0][] }
+  },
+  children: OwnedChildProcesses,
+  logger: Logger,
+) {
+  const servers = source.combined ? source.combined.members : [source]
+  servers.forEach((server) => localSupply(server, children, logger))
+}
+
+/**
+ * Refuses a session past `maxSessions`, with a 503 a client can retry: the
+ * gateway serves as many as it was told to.
+ */
+export function refuseSession(
+  res: import('express').Response,
+  maxSessions: number,
+) {
+  res.setHeader('Retry-After', '1')
+  res.status(503).json({
+    jsonrpc: '2.0',
+    error: {
+      code: -32000,
+      message: `The gateway already serves ${maxSessions} sessions (maxSessions)`,
+    },
+    id: null,
+  })
+}

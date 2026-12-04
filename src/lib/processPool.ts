@@ -187,9 +187,17 @@ export class ProcessPool<P extends PoolProcess> {
    * Room for one client under the cap, now or once some is freed; refused
    * when too many already wait, the wait is too long, or the client leaves.
    */
-  reserve(signal?: AbortSignal): Promise<Reservation<P>> {
+  reserve(signal?: AbortSignal, wait = true): Promise<Reservation<P>> {
     if (this.closed) return Promise.reject(new PoolAborted('Shutting down'))
     if (!this.full) return Promise.resolve(this.grant())
+    // A session lasts too long for another client to wait for its room.
+    if (!wait)
+      return Promise.reject(
+        new PoolBusy(
+          `${this.options.label}: every server process is busy (maxProcesses ${this.settings.max})`,
+          1,
+        ),
+      )
     return this.wait(signal)
   }
 

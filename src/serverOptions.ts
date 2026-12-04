@@ -3,6 +3,7 @@ import type { ChildCommand } from './lib/childCommand.js'
 import type { Logger } from './types.js'
 import type { ServerSource } from './lib/serverSource.js'
 import type { MemberServer } from './config/cliConfig.js'
+import type { UrlLimits } from './config/cliForEntry.js'
 import type { ProcessOptions } from './config/configTypes.js'
 import { parseUpstreamUrl } from './lib/urlCredentials.js'
 import { headers } from './lib/headers.js'
@@ -43,7 +44,9 @@ export const serverOf = (argv: Cli, logger: Logger): ServerSource => {
     return {
       combined: {
         name: argv.stdio!,
-        members: members.map((member) => memberSource(member, logger)),
+        members: members.map((member) =>
+          memberSource(member, logger, queueOf(argv)),
+        ),
         warned: new Set(),
       },
       toolNames,
@@ -54,7 +57,7 @@ export const serverOf = (argv: Cli, logger: Logger): ServerSource => {
       toolNames,
       // Only a config file sets these; without them, nothing changes.
       ...(argv.processes
-        ? { processes: argv.processes as ProcessOptions }
+        ? { processes: argv.processes as ProcessOptions, queue: queueOf(argv) }
         : {}),
     }
   return {
@@ -79,6 +82,7 @@ const memberSource = (
     processes,
   }: MemberServer,
   logger: Logger,
+  queue: ReturnType<typeof queueOf>,
 ): ServerSource & { name: string } => {
   const names = ToolNames.of({ toolPrefix, tools, toolNames }, logger)
   return upstream
@@ -92,8 +96,14 @@ const memberSource = (
         name,
         stdioCmd: command!,
         toolNames: names,
-        ...(processes ? { processes } : {}),
+        ...(processes ? { processes, queue } : {}),
       }
+}
+
+// How long, and how many, requests wait for a process past `maxProcesses`.
+const queueOf = (argv: Cli) => {
+  const { maxQueuedRequests, queueTimeout } = (argv.limits ?? {}) as UrlLimits
+  return { maxQueuedRequests, queueTimeout }
 }
 
 // The tools a client sees of the server: none rewritten unless --toolPrefix,
@@ -137,6 +147,8 @@ const listenerArgs = (
       healthEndpoints: argv.healthEndpoint as string[],
       healthCheck: argv.healthCheck as HealthCheck,
       apiKeys,
+      // A config file's URL limits: none from a command line.
+      limits: (argv.limits ?? {}) as UrlLimits,
     },
   }
 }

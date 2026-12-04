@@ -12,6 +12,7 @@ import { upstreamPeer, type RemoteServer } from './upstreamPeer.js'
 import { toolNamesPeer, type ToolNames } from './toolNames.js'
 import { combinedPeer } from './combinedPeer.js'
 import type { ProcessOptions } from '../config/configTypes.js'
+import { supplyOf, type Admission } from './processSupply.js'
 
 /**
  * The MCP server a listening gateway serves: a command it starts for each
@@ -24,6 +25,8 @@ export type ServerSource = (
       stdioCmd: ChildCommand
       /** How its processes run: only a config file (or the library) sets it. */
       processes?: ProcessOptions
+      /** How long, and how many, requests wait for one of its processes. */
+      queue?: { maxQueuedRequests?: number; queueTimeout?: number }
       upstream?: undefined
       combined?: undefined
     }
@@ -72,8 +75,10 @@ export function startServer(
   children: OwnedChildProcesses,
   logger: Logger,
   label: string,
+  /** The client's place under its settings, when it was admitted first. */
+  admission?: Admission,
 ): StartPeer {
-  const start = serverPeer(spawn, source, children, logger, label)
+  const start = serverPeer(spawn, source, children, logger, label, admission)
   return source.toolNames ? toolNamesPeer(start, source.toolNames) : start
 }
 
@@ -83,6 +88,7 @@ function serverPeer(
   children: OwnedChildProcesses,
   logger: Logger,
   label: string,
+  admission: Admission | undefined,
 ): StartPeer {
   if (source.combined)
     return combinedPeer(
@@ -105,6 +111,9 @@ function serverPeer(
     )
   if (source.upstream)
     return upstreamPeer(source.upstream, children, logger, label)
+  // Settings that keep, share or limit its processes: from its pool.
+  const supply = supplyOf(source, children, logger, source.queue)
+  if (supply) return supply.peer(admission)
   const child = spawnCommand(spawn, source.stdioCmd, children.spawnOptions)
   const { processStopTimeout, processStartTimeout } = source.processes ?? {}
   return processPeer(

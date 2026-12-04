@@ -12,6 +12,8 @@ import {
 import type { Mount } from '../lib/serve.js'
 import { announceGateway } from '../lib/gatewayListing.js'
 import { OwnedChildProcesses } from '../lib/ownedChildProcesses.js'
+import { prepareSupplies } from '../lib/processSupply.js'
+import type { UrlLimits } from '../config/cliForEntry.js'
 import { modernRelayFor } from '../lib/modernHttp.js'
 import { streamableHttpApp } from '../lib/streamableHttpApp.js'
 import express from 'express'
@@ -25,6 +27,8 @@ interface StdioToStreamableHttpOptions extends ListenerOptions {
   healthEndpoints: string[]
   /** What the health endpoints check; the gateway alone by default. */
   healthCheck?: HealthCheck
+  /** A config file's limits on the entry's URL. */
+  limits?: UrlLimits
   headers: Record<string, string>
   // The keys a client must present; none, or left out, means no check.
   apiKeys?: string[]
@@ -87,6 +91,7 @@ export function stdioToStatefulStreamableHttpMount(
   )
 
   const children = new OwnedChildProcesses(logger)
+  prepareSupplies(args, children, logger)
   const modern = modernRelayFor(args, children, logger)
 
   const app = streamableHttpApp(express, cors, {
@@ -104,7 +109,13 @@ export function stdioToStatefulStreamableHttpMount(
     logger,
   })
 
-  const sessions = new StatefulSessions(args, children, logger, sessionTimeout)
+  const sessions = new StatefulSessions(
+    args,
+    children,
+    logger,
+    sessionTimeout,
+    args.limits,
+  )
 
   // Handle POST requests for client-to-server communication
   app.post(streamableHttpPath, async (req, res) => {

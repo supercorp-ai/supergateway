@@ -282,46 +282,48 @@ A client of `http://localhost:8000/dev/mcp` sees the tools, prompts and resource
 
 ## From code
 
-Start a gateway inside your own Node program instead of spawning the command. `startSupergateway` takes the same config as a [config file](#several-servers-from-a-config-file), as an object, and resolves once it listens:
+Start a gateway inside your own Node program instead of spawning the command. `startSupergateway` takes the command line's flags, by the same names and with the values they take, and resolves once it listens:
 
 ```js
 import { startSupergateway } from 'supergateway'
 
+// supergateway --stdio "uvx mcp-server-git" --outputTransport streamableHttp --port 0 --host 127.0.0.1
 const gateway = await startSupergateway({
+  stdio: 'uvx mcp-server-git',
+  outputTransport: 'streamableHttp',
   port: 0, // the system picks a free port
   host: '127.0.0.1',
-  outputTransport: 'streamableHttp',
-  mcpServers: {
-    git: { command: 'uvx', args: ['mcp-server-git'] },
-  },
 })
 
 gateway.port // the port it listens on
-gateway.servers // [{ name: 'git', path: '/git', outputTransport: 'streamableHttp', url: 'http://127.0.0.1:53124/git/mcp' }]
+gateway.servers // [{ name: 'default', path: '/', outputTransport: 'streamableHttp', url: 'http://127.0.0.1:53124/mcp' }]
 
 await gateway.close() // stops listening, every session and every server process
 ```
 
-- **It checks the config as `--config` does.** An invalid config, a port out of range, two servers' URLs that clash, or a port in use (`EADDRINUSE`) rejects the promise, and nothing is left running.
-- **It leaves your process alone.** It installs no signal handlers, never exits, and doesn't read stdin. Stop it with `close()`.
-- **Every server listens.** A server served on stdio is refused; use the bridges below for that.
+- **Flags as on the command line.** A flag you can repeat (`header`, `apiKey`, `cors`, `tools`, `toolName`, `healthEndpoint`) takes a string or an array of strings. A flag given without a value takes `true`: `stateful: true`, and `cors: true` for any origin. Unset flags have their usual defaults, so `port` is 8000 unless you give one.
+- **`config` takes a file's path, or the config itself** as the [config file](#several-servers-from-a-config-file) holds it. Beside it go the flags the command line allows there, such as `port`:
+
+  ```js
+  await startSupergateway({
+    port: 0,
+    config: {
+      mcpServers: { git: { command: 'uvx', args: ['mcp-server-git'] } },
+    },
+  })
+  ```
+
+- **It refuses what the command line refuses,** with the same messages, and also a flag it doesn't know or a value of the wrong type. A port in use rejects with `EADDRINUSE`. Nothing is left running after a rejection.
+- **It leaves your process alone.** It installs no signal handlers, never exits, and logs nothing unless you give a `logger`. `exitWithProcess` closes the gateway instead of exiting. `printConfig` and `checkConfig` belong to the command line: `configOf(flags)` returns the config the flags stand for, secrets included, and rejects as the gateway would.
+- **A remote server on stdio** (`{ streamableHttp: url }` or `{ sse: url }`) is served on your process's stdin and stdout, as the command does. The end of stdin closes the gateway, and `gateway.closed` resolves however it stops.
 - **Options**, both optional, as a second argument:
-  - `logger`: `{ info, error }`, which receives the lines the command line would log, warnings included. Without it, nothing is logged.
-  - `env`: where `${VAR}` in the config and `SUPERGATEWAY_API_KEY` / `SUPERGATEWAY_API_KEY_FILE` are read from. Defaults to `process.env`.
-- **Types:** `SupergatewayConfig`, `Supergateway` and `SupergatewayOptions` are exported.
+  - `logger`: `{ info, error }`, which receives the lines the command line would log, warnings included, as `logLevel` and `logFormat` have them.
+  - `env`: where `${VAR}` in a config and `SUPERGATEWAY_API_KEY` / `SUPERGATEWAY_API_KEY_FILE` are read from. Defaults to `process.env`.
+- **Types:** `SupergatewayFlags`, `SupergatewayConfig`, `SupergatewayOptions` and `Supergateway` are exported.
 
-To serve a remote server to a client on stdio, as `--streamableHttp <url>` and `--sse <url>` do, use the bridges. They take over the process's stdin and stdout, and exit when the client goes away:
+`streamableHttpToStdio` and `sseToStdio` are still exported for programs that already use them. They take the process over and exit when the client goes away.
 
-```js
-import { streamableHttpToStdio, sseToStdio } from 'supergateway'
-
-await streamableHttpToStdio({
-  streamableHttpUrl: 'https://mcp.example.com/mcp',
-  headers: { Authorization: `Bearer ${token}` },
-})
-```
-
-What `supergateway` exports is its API and follows semver, as the command line does. Files under `supergateway/dist/` still import as before, but they are internals that can change in any release.
+What `supergateway` exports follows semver, as the command line does. Files under `supergateway/dist/` keep importing as they do today, and the ones dependents use are tested to stay where they are, but the rest of `dist/` is the gateway's own and can change.
 
 ## Without Node: standalone executables
 

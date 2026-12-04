@@ -2,27 +2,36 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createServer } from 'node:net'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { WebSocket } from 'ws'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 // By the package's own name, as a dependent imports it.
 import {
   startSupergateway,
+  configOf,
   type Supergateway,
-  type SupergatewayConfig,
+  type SupergatewayFlags,
   type Logger,
 } from 'supergateway'
 import { initialize, rpc } from './helpers/gateway-process.js'
+import { declaredFlags, LIBRARY_FLAGS, CLI_ONLY } from '../src/flags.js'
 
 const mock = {
   command: process.execPath,
   args: ['tests/helpers/mock-mcp-server.js', 'stdio'],
 }
+const mockCommand = `"${process.execPath}" tests/helpers/mock-mcp-server.js stdio`
 const identity = {
   command: process.execPath,
   args: ['tests/helpers/lifecycle-identity-peer.mjs'],
 }
 const options = { timeout: 30000 }
+const local = { port: 0, host: '127.0.0.1' }
 
 const recording = () => {
   const lines: string[] = []
@@ -35,12 +44,12 @@ const recording = () => {
 
 const started = async (
   t: { after: (fn: () => Promise<void>) => void },
-  config: SupergatewayConfig,
+  flags: SupergatewayFlags,
   ...rest: Parameters<typeof startSupergateway> extends [unknown, ...infer R]
     ? R
     : never
 ) => {
-  const gateway = await startSupergateway(config, ...rest)
+  const gateway = await startSupergateway(flags, ...rest)
   t.after(() => gateway.close())
   return gateway
 }
@@ -54,26 +63,81 @@ const alive = (pid: number) => {
   }
 }
 
+test('takes exactly the command line flags, by their own names', () => {
+  const declared = [...declaredFlags().keys()].filter(
+    (name) => !(CLI_ONLY as readonly string[]).includes(name),
+  )
+  assert.deepEqual([...LIBRARY_FLAGS].sort(), declared.sort())
+})
+
 test(
-  'serves every output on the port the system chose, at the URLs it reports',
+  'a command line: one server, at /, its lines unnamed',
   options,
   async (t) => {
     const { lines, logger } = recording()
     const gateway = await started(
       t,
       {
-        port: 0,
-        host: '127.0.0.1',
+        stdio: mockCommand,
+        outputTransport: 'streamableHttp',
+        ...local,
         healthEndpoint: '/healthz',
-        mcpServers: {
-          http: { ...mock, outputTransport: 'streamableHttp' },
-          events: { ...mock, outputTransport: 'sse' },
-          socket: { ...mock, outputTransport: 'ws', apiKey: 'key' },
+        apiKey: ['key'],
+        cors: true,
+        stateful: false,
+      },
+      { logger },
+    )
+    assert.ok(gateway.port! > 0)
+    assert.equal(gateway.host, '127.0.0.1')
+    const url = `http://127.0.0.1:${gateway.port}/mcp`
+    assert.deepEqual(gateway.servers, [
+      { name: 'default', path: '/', outputTransport: 'streamableHttp', url },
+    ])
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer key',
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify(initialize()),
+    })
+    assert.equal(response.status, 200)
+    assert.equal(
+      await (await fetch(`http://127.0.0.1:${gateway.port}/healthz`)).text(),
+      'ok',
+    )
+    for (const line of [
+      'Starting...',
+      '  - outputTransport: streamableHttp',
+      `Listening on port ${gateway.port}`,
+      `StreamableHttp endpoint: ${url}`,
+    ])
+      assert.ok(lines.includes(line), `${line}\n${lines.join('\n')}`)
+  },
+)
+
+test(
+  'a config given inline: every output, on the port the system chose, at the URLs it reports',
+  options,
+  async (t) => {
+    const { lines, logger } = recording()
+    const gateway = await started(
+      t,
+      {
+        config: {
+          ...local,
+          healthEndpoint: '/healthz',
+          mcpServers: {
+            http: { ...mock, outputTransport: 'streamableHttp' },
+            events: { ...mock, outputTransport: 'sse' },
+            socket: { ...mock, outputTransport: 'ws', apiKey: 'key' },
+          },
         },
       },
       { logger },
     )
-    assert.ok(gateway.port > 0)
     const base = `127.0.0.1:${gateway.port}`
     assert.deepEqual(gateway.servers, [
       {
@@ -96,15 +160,15 @@ test(
       },
     ])
     const [http, events, socket] = gateway.servers
-    assert.equal((await rpc(http.url, initialize())).response.status, 200)
-    const stream = await fetch(events.url)
+    assert.equal((await rpc(http.url!, initialize())).response.status, 200)
+    const stream = await fetch(events.url!)
     const reader = stream.body!.getReader()
     assert.match(
       new TextDecoder().decode((await reader.read()).value),
       /event: endpoint/,
     )
     await reader.cancel()
-    const ws = new WebSocket(socket.url, {
+    const ws = new WebSocket(socket.url!, {
       headers: { authorization: 'Bearer key' },
     })
     await new Promise((resolve, reject) =>
@@ -113,36 +177,45 @@ test(
     ws.close()
     assert.equal(await (await fetch(`http://${base}/healthz`)).text(), 'ok')
     // The command line's lines, each server's named, as with several servers.
-    assert.ok(
-      lines.includes(`Listening on port ${gateway.port}`),
-      lines.join('\n'),
-    )
-    assert.ok(
-      lines.includes(`[http] StreamableHttp endpoint: ${http.url}`),
-      lines.join('\n'),
-    )
+    for (const line of [
+      `Listening on port ${gateway.port}`,
+      '[http]   - path: /http',
+      '[http]   - outputTransport: streamableHttp',
+      `[http] StreamableHttp endpoint: ${http.url}`,
+    ])
+      assert.ok(lines.includes(line), `${line}\n${lines.join('\n')}`)
   },
 )
 
 test(
-  'one server is served at its own path, and its lines are not named',
+  'a config file by its path, with the flags allowed beside it overriding it',
   options,
   async (t) => {
-    const { lines, logger } = recording()
-    const gateway = await started(
-      t,
-      {
-        port: 0,
+    const dir = mkdtempSync(join(tmpdir(), 'api-config-'))
+    const file = join(dir, 'gateway.json')
+    writeFileSync(
+      file,
+      JSON.stringify({
+        port: 8123,
         host: '127.0.0.1',
+        mcpServers: { git: { ...mock, outputTransport: 'streamableHttp' } },
+      }),
+    )
+    const { lines, logger } = recording()
+    const gateway = await started(t, { config: file, port: 0 }, { logger })
+    assert.deepEqual(gateway.servers, [
+      {
+        name: 'git',
+        path: '/git',
         outputTransport: 'streamableHttp',
-        mcpServers: { git: mock },
+        url: `http://127.0.0.1:${gateway.port}/git/mcp`,
       },
-      { logger },
+    ])
+    assert.ok(
+      lines.includes('--port 0 overrides "port": 8123 from the config file'),
+      lines.join('\n'),
     )
-    assert.equal(
-      gateway.servers[0].url,
-      `http://127.0.0.1:${gateway.port}/git/mcp`,
-    )
+    // One server: its lines are not named.
     assert.ok(
       lines.includes(`StreamableHttp endpoint: ${gateway.servers[0].url}`),
       lines.join('\n'),
@@ -155,13 +228,14 @@ test(
   options,
   async () => {
     const gateway = await startSupergateway({
-      port: 0,
-      host: '127.0.0.1',
-      mcpServers: {
-        a: { ...identity, outputTransport: 'streamableHttp', stateful: true },
+      ...local,
+      config: {
+        mcpServers: {
+          a: { ...identity, outputTransport: 'streamableHttp', stateful: true },
+        },
       },
     })
-    const { messages } = await rpc(gateway.servers[0].url, initialize())
+    const { messages } = await rpc(gateway.servers[0].url!, initialize())
     const pid = Number(
       (messages as { result: { serverInfo: { version: string } } }[])[0].result
         .serverInfo.version,
@@ -169,6 +243,7 @@ test(
     assert.ok(alive(pid))
     await Promise.all([gateway.close(), gateway.close()])
     await gateway.close()
+    await gateway.closed
     for (let i = 0; i < 100 && alive(pid); i++) await delay(50)
     assert.equal(alive(pid), false, 'the session child outlived close()')
     // The port is free again.
@@ -187,20 +262,21 @@ test(
     const gateway = await started(
       t,
       {
-        port: 0,
-        host: '127.0.0.1',
-        outputTransport: 'streamableHttp',
-        mcpServers: {
-          a: {
-            command: process.execPath,
-            args: ['tests/helpers/env-peer.mjs'],
-            env: { ENV_PEER_VALUE: '${TOKEN}' },
+        ...local,
+        config: {
+          outputTransport: 'streamableHttp',
+          mcpServers: {
+            a: {
+              command: process.execPath,
+              args: ['tests/helpers/env-peer.mjs'],
+              env: { ENV_PEER_VALUE: '${TOKEN}' },
+            },
           },
         },
       },
       { env: { TOKEN: 'from-env', SUPERGATEWAY_API_KEY: 'key' } },
     )
-    const { url } = gateway.servers[0]
+    const url = gateway.servers[0].url!
     assert.equal((await rpc(url, initialize())).response.status, 401)
     const response = await fetch(url, {
       method: 'POST',
@@ -216,7 +292,7 @@ test(
 )
 
 test(
-  'warns where the command line warns: no key off loopback, a WebSocket any page can use',
+  'warns where the command line warns, even with its logs off',
   options,
   async (t) => {
     const { lines, logger } = recording()
@@ -225,34 +301,29 @@ test(
       {
         port: 0,
         host: '0.0.0.0',
-        mcpServers: {
-          open: { ...mock, outputTransport: 'ws', autoApprove: [] },
-          allowed: {
-            ...mock,
-            outputTransport: 'ws',
-            cors: ['https://app.example'],
+        logLevel: 'none',
+        config: {
+          mcpServers: {
+            open: { ...mock, outputTransport: 'ws', autoApprove: [] },
+            allowed: {
+              ...mock,
+              outputTransport: 'ws',
+              cors: ['https://app.example'],
+            },
           },
         },
       },
       { logger },
     )
-    const warnings = lines.filter((line) => line.startsWith('error: '))
-    assert.equal(warnings.length, 3, warnings.join('\n'))
-    assert.match(warnings[0], /Warning: .*autoApprove/)
-    assert.match(warnings[1], /No API key is set for "open" and "allowed"/)
-    assert.match(
-      warnings[2],
-      /Neither "cors" nor an API key is set for "open",/,
-    )
+    // The config's own warning goes as its logs do: off.
+    assert.equal(lines.length, 2, lines.join('\n'))
+    assert.match(lines[0], /No API key is set for "open" and "allowed"/)
+    assert.match(lines[1], /Neither "cors" nor an API key is set for "open",/)
     // One server: the command line's wording, without names.
     const one = recording()
     await started(
       t,
-      {
-        port: 0,
-        host: '0.0.0.0',
-        mcpServers: { a: { ...mock, outputTransport: 'ws' } },
-      },
+      { stdio: mockCommand, outputTransport: 'ws', port: 0, host: '0.0.0.0' },
       { logger: one.logger },
     )
     assert.match(one.lines.join('\n'), /No API key is set, so anyone/)
@@ -260,93 +331,458 @@ test(
   },
 )
 
-test('refuses what the command line refuses, before starting anything', async () => {
-  const refused = async (config: unknown, message: RegExp, env = {}) => {
-    const outcome = startSupergateway(config as SupergatewayConfig, { env })
-    // Stopped if it started after all, so a failure doesn't hold the test open.
-    outcome.then(
-      (gateway) => gateway.close(),
-      () => {},
-    )
-    await assert.rejects(outcome, message)
-  }
-  await refused(undefined, /^Error: The config must be an object$/)
-  await refused(
-    { mcpServers: {} },
-    /^Error: config:2:3: mcpServers: There is no enabled server to serve$/,
-  )
-  await refused(
-    { port: 65536, mcpServers: { a: { ...mock, outputTransport: 'sse' } } },
-    /^Error: config: port: Expected a whole number from 0 to 65535$/,
-  )
-  await refused(
-    {
-      healthEndpoint: '/a/sse',
-      mcpServers: { a: { ...mock, outputTransport: 'sse' } },
-    },
-    /^Error: config: "a" serves \/a\/sse, which is also the gateway's health endpoint$/,
-  )
-  await refused(
-    {
-      mcpServers: {
-        a: {
-          url: 'http://127.0.0.1:1/mcp',
-          type: 'http',
-          outputTransport: 'stdio',
+test(
+  'logFormat json: one JSON line per call, named by server',
+  options,
+  async (t) => {
+    const { lines, logger } = recording()
+    const gateway = await started(
+      t,
+      {
+        logFormat: 'json',
+        config: {
+          ...local,
+          mcpServers: {
+            a: { ...mock, outputTransport: 'sse', apiKey: 'k' },
+            b: {
+              ...mock,
+              outputTransport: 'sse',
+              apiKey: 'k',
+              autoApprove: [],
+            },
+          },
         },
       },
-    } as unknown,
-    /"a" is served on stdio\. startSupergateway serves over HTTP/,
+      { logger },
+    )
+    const parsed = lines.map((line) =>
+      JSON.parse(line.replace(/^error: /, '')),
+    ) as { level: string; msg: string; server?: string }[]
+    assert.ok(
+      parsed.some(
+        (line) => line.level === 'error' && line.msg.startsWith('Warning: '),
+      ),
+    )
+    assert.ok(
+      parsed.some(
+        (line) =>
+          line.server === 'a' &&
+          line.msg === `SSE endpoint: ${gateway.servers[0].url}`,
+      ),
+      lines.join('\n'),
+    )
+  },
+)
+
+test('without a logger, nothing is logged anywhere', options, async (t) => {
+  const written: string[] = []
+  const write = (stream: NodeJS.WriteStream) => {
+    const original = stream.write.bind(stream)
+    stream.write = ((chunk: string) => {
+      written.push(String(chunk))
+      return true
+    }) as typeof stream.write
+    return () => {
+      stream.write = original
+    }
+  }
+  const restore = [write(process.stdout), write(process.stderr)]
+  try {
+    await started(t, {
+      stdio: mockCommand,
+      port: 0,
+      host: '0.0.0.0',
+      header: 'x: y',
+    })
+  } finally {
+    restore.forEach((undo) => undo())
+  }
+  assert.deepEqual(written, [])
+})
+
+const refused = async (
+  flags: unknown,
+  message: RegExp,
+  env: Record<string, string> = {},
+) => {
+  const outcome = startSupergateway(flags as SupergatewayFlags, { env })
+  // Stopped if it started after all, so a failure doesn't hold the test open.
+  outcome.then(
+    (gateway) => gateway.close(),
+    () => {},
+  )
+  await assert.rejects(outcome, (error: Error) => {
+    assert.match(error.message, message)
+    return true
+  })
+}
+
+test('refuses what is not a flag, or not a value the flag takes', async () => {
+  await refused(undefined, /^The flags must be an object of command-line flags/)
+  await refused(null, /^The flags must be an object of command-line flags/)
+  await refused(['--stdio'], /^The flags must be an object/)
+  await refused({ nope: 1 }, /^Unknown flag --nope \(see --help\)$/)
+  await refused({ help: true }, /^Unknown flag --help/)
+  await refused({ 'log-level': 'none' }, /^Unknown flag --log-level/)
+  await refused({ stateful: 'yes' }, /^--stateful must be true or false$/)
+  await refused({ port: '8000' }, /^--port must be a number, received: "8000"$/)
+  await refused({ port: NaN }, /^--port must be a number, received: NaN$/)
+  await refused({ stdio: 1 }, /^--stdio must be a string, received: 1$/)
+  await refused(
+    { stdio: 'x', logLevel: 'loud' },
+    /^--logLevel must be one of "debug", "info", "none", received: "loud"$/,
   )
   await refused(
-    { mcpServers: { a: { ...mock, outputTransport: 'sse' } } },
-    /SUPERGATEWAY_API_KEY_FILE/,
-    {
-      SUPERGATEWAY_API_KEY_FILE: '/nonexistent/keys',
-    },
+    { stdio: 'x', header: [1] },
+    /^--header must be a string or a non-empty array of strings$/,
   )
+  await refused(
+    { stdio: 'x', apiKey: [] },
+    /^--apiKey must be a string or a non-empty/,
+  )
+  await refused(
+    { stdio: 'x', header: true },
+    /^--header must be a string or a non-empty array of strings$/,
+  )
+  await refused({ config: null }, /^--config must be a string, received: null$/)
+  await refused(
+    { stdio: 'x', cors: false },
+    /^--cors must be true, a string or a non-empty array of strings$/,
+  )
+  await refused(
+    { stdio: 'x', apiKey: ['a', ''] },
+    /^--apiKey can't be an empty string$/,
+  )
+  await refused(
+    { stdio: 'x', tools: ['a', '1e3'] },
+    /^--tools "1e3" would be read as 1000: the command line reads number-like values/,
+  )
+  await refused(
+    { stdio: 'x', healthEndpoint: '0x10' },
+    /^--healthEndpoint "0x10" would be read as \/16/,
+  )
+  for (const name of ['printConfig', 'checkConfig'])
+    await refused(
+      { stdio: 'x', [name]: true },
+      new RegExp(`^--${name} is the command line's; configOf\\(flags\\) gives`),
+    )
+})
+
+test('refuses what the command line refuses, before starting anything', async () => {
+  await refused(
+    {},
+    /^You must specify one of --stdio, --sse, or --streamableHttp$/,
+  )
+  await refused(
+    { stdio: 'x', port: 65536 },
+    /^--port must be a whole number from 0 to 65535$/,
+  )
+  await refused({ stdio: 'x', host: '' }, /^--host needs an address/)
+  await refused(
+    { stdio: 'x', outputTransport: 'stdio' },
+    /^stdio→stdio not supported$/,
+  )
+  await refused(
+    { stdio: 'x', toolName: 'nope' },
+    /^--toolName "nope" needs the tool's own name/,
+  )
+  await refused(
+    { stdio: 'x', exitWithProcess: 1 },
+    /^--exitWithProcess: PID 1 cannot be watched/,
+  )
+  await refused(
+    { config: 'gateway.json', stdio: 'x' },
+    /^--stdio can't be combined with --config\. Put the server under "mcpServers" in gateway\.json/,
+  )
+  await refused(
+    { config: '/nonexistent/gateway.json' },
+    /^Cannot read \/nonexistent\/gateway\.json: ENOENT/,
+  )
+  await refused(
+    { config: { mcpServers: {} } },
+    /^config:2:3: mcpServers: There is no enabled server to serve$/,
+  )
+  await refused(
+    {
+      config: {
+        port: 65536,
+        mcpServers: { a: { ...mock, outputTransport: 'sse' } },
+      },
+    },
+    /^config: port: Expected a whole number from 0 to 65535$/,
+  )
+  await refused(
+    {
+      config: {
+        healthEndpoint: '/a/sse',
+        mcpServers: {
+          a: { ...mock, outputTransport: 'sse' },
+          b: { ...mock, outputTransport: 'sse' },
+        },
+      },
+    },
+    /^config: "a" serves \/a\/sse, which is also the gateway's health endpoint$/,
+  )
+  await refused(
+    { config: { mcpServers: { a: { ...mock, outputTransport: 'sse' } } } },
+    /SUPERGATEWAY_API_KEY_FILE/,
+    { SUPERGATEWAY_API_KEY_FILE: '/nonexistent/keys' },
+  )
+  await refused(
+    {
+      config: {
+        mcpServers: {
+          a: { ...mock, outputTransport: 'sse', apiKeyFile: '/nonexistent/a' },
+          b: { ...mock, outputTransport: 'sse' },
+        },
+      },
+    },
+    /\/nonexistent\/a/,
+  )
+  await refused({ streamableHttp: 'not a url' }, /not a url|Invalid URL/)
 })
 
 test(
   'a port already in use rejects, and stops what it started',
   options,
   async (t) => {
-    const first = await started(t, {
-      port: 0,
-      host: '127.0.0.1',
-      mcpServers: { a: { ...mock, outputTransport: 'sse' } },
-    })
+    const first = await started(t, { stdio: mockCommand, ...local })
     await assert.rejects(
-      startSupergateway({
-        port: first.port,
-        host: '127.0.0.1',
-        mcpServers: { a: { ...mock, outputTransport: 'sse' } },
-      }),
+      startSupergateway({ stdio: mockCommand, ...local, port: first.port }),
       { code: 'EADDRINUSE' },
     )
   },
 )
 
-// The bridges take their process over, so each runs in a child of its own.
+test(
+  'exitWithProcess closes the gateway when that process exits',
+  options,
+  async () => {
+    const launcher = spawn(process.execPath, [
+      '-e',
+      'setTimeout(() => {}, 60000)',
+    ])
+    await new Promise((resolve) => launcher.once('spawn', resolve))
+    const { lines, logger } = recording()
+    const gateway = await startSupergateway(
+      { stdio: mockCommand, ...local, exitWithProcess: launcher.pid },
+      { logger },
+    )
+    launcher.kill()
+    await gateway.closed
+    assert.ok(
+      lines.includes(`Process ${launcher.pid} exited. Closing...`),
+      lines.join('\n'),
+    )
+  },
+)
+
+test('configOf: the config the flags stand for, nothing redacted', async () => {
+  assert.deepEqual(
+    await configOf({
+      stdio: 'server',
+      outputTransport: 'ws',
+      header: 'Authorization: Bearer secret',
+      oauth2Bearer: 'token',
+      apiKey: 'key',
+      cors: ['https://app.example'],
+      port: 0,
+    }),
+    {
+      port: 0,
+      mcpServers: {
+        default: {
+          stdio: 'server',
+          path: '/',
+          outputTransport: 'ws',
+          cors: ['https://app.example'],
+          headers: { Authorization: 'Bearer secret' },
+          oauth2Bearer: 'token',
+          apiKey: ['key'],
+        },
+      },
+    },
+  )
+  assert.deepEqual(
+    await configOf(
+      {
+        config: {
+          mcpServers: {
+            a: {
+              command: 'x',
+              env: { TOKEN: '${TOKEN}' },
+              oauth2Bearer: 'inner',
+            },
+            b: { url: 'http://h/mcp?key=s', type: 'http' },
+          },
+        },
+        port: 9,
+      },
+      { env: { TOKEN: 't' } },
+    ),
+    {
+      port: 9,
+      mcpServers: {
+        a: {
+          command: 'x',
+          args: [],
+          env: { TOKEN: 't' },
+          oauth2Bearer: 'inner',
+        },
+        b: { type: 'streamableHttp', url: 'http://h/mcp?key=s' },
+      },
+    },
+  )
+  // As the gateway would refuse to start.
+  await assert.rejects(configOf({ stdio: 'x', port: -1 }), {
+    message: /^--port must/,
+  })
+  await assert.rejects(configOf({ port: 1 }), {
+    message: /^You must specify one of/,
+  })
+})
+
+// A gateway on stdio output takes this process's stdin and stdout, so each
+// runs in a child of its own. Its process ends at the end of stdin only if
+// the gateway stopped everything it started.
+const onStdio = (flags: SupergatewayFlags) => {
+  const child = spawn(
+    process.execPath,
+    ['tests/helpers/api-start.mjs', JSON.stringify(flags)],
+    { stdio: ['pipe', 'pipe', 'pipe'] },
+  )
+  let stderr = ''
+  child.stderr.on('data', (chunk) => (stderr += chunk))
+  let stdout = ''
+  child.stdout.on('data', (chunk) => (stdout += chunk))
+  const exited = new Promise<{ code: number | null; signal: string | null }>(
+    (resolve) =>
+      child.once('exit', (code, signal) => resolve({ code, signal })),
+  )
+  const answer = async (id: number) => {
+    for (let i = 0; i < 200; i++) {
+      const line = stdout.split('\n').find((one) => one.includes(`"id":${id}`))
+      if (line) return JSON.parse(line)
+      await delay(50)
+    }
+    assert.fail(`no answer to ${id}: ${stderr}`)
+  }
+  const send = (message: object) =>
+    child.stdin.write(`${JSON.stringify(message)}\n`)
+  return { child, exited, answer, send, stderr: () => stderr }
+}
+
+const listsTools = async (gateway: ReturnType<typeof onStdio>) => {
+  gateway.send(initialize())
+  assert.ok((await gateway.answer(1)).result, gateway.stderr())
+  gateway.send({ jsonrpc: '2.0', method: 'notifications/initialized' })
+  gateway.send({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+  assert.ok((await gateway.answer(2)).result.tools.length > 0, gateway.stderr())
+}
+
+for (const [flag, output] of [
+  ['sse', 'sse'],
+  ['streamableHttp', 'streamableHttp'],
+] as const)
+  test(
+    `{ ${flag}: url } serves a remote server on stdio, until stdin ends`,
+    options,
+    async (t) => {
+      const upstream = await started(t, {
+        stdio: mockCommand,
+        outputTransport: output,
+        ...local,
+        stateful: output === 'streamableHttp' ? true : undefined,
+      })
+      const gateway = onStdio({ [flag]: upstream.servers[0].url })
+      await listsTools(gateway)
+      gateway.child.stdin.end()
+      assert.deepEqual(await gateway.exited, { code: 0, signal: null })
+      assert.match(
+        gateway.stderr(),
+        /started \[\{"name":"default","path":"\/","outputTransport":"stdio"\}\]/,
+      )
+      assert.match(gateway.stderr(), /closed\n$/)
+    },
+  )
+
+test(
+  'a remote Streamable HTTP server never reached closes the gateway',
+  options,
+  async () => {
+    const gateway = onStdio({ streamableHttp: 'http://127.0.0.1:1/mcp' })
+    gateway.send(initialize())
+    assert.ok((await gateway.answer(1)).error, gateway.stderr())
+    assert.deepEqual(await gateway.exited, { code: 0, signal: null })
+  },
+)
+
+test(
+  'servers combined on stdio, and a bridge beside listening servers, stop at the end of stdin',
+  options,
+  async (t) => {
+    const combined = onStdio({
+      config: {
+        mcpServers: {
+          both: {
+            outputTransport: 'stdio',
+            mcpServers: { a: mock, b: { ...mock, toolPrefix: 'b_' } },
+          },
+        },
+      },
+    })
+    await listsTools(combined)
+    combined.child.stdin.end()
+    assert.deepEqual(await combined.exited, { code: 0, signal: null })
+
+    const upstream = await started(t, {
+      stdio: mockCommand,
+      outputTransport: 'streamableHttp',
+      ...local,
+    })
+    const beside = onStdio({
+      config: {
+        ...local,
+        mcpServers: {
+          web: { ...mock, outputTransport: 'sse', apiKey: 'k' },
+          remote: {
+            url: upstream.servers[0].url,
+            type: 'http',
+            outputTransport: 'stdio',
+          },
+        },
+      },
+    })
+    await listsTools(beside)
+    const servers = JSON.parse(/started (.*)\n/.exec(beside.stderr())![1])
+    assert.equal(servers[0].name, 'web')
+    assert.match(servers[0].url, /^http:\/\/127\.0\.0\.1:\d+\/web\/sse$/)
+    assert.deepEqual(servers[1], {
+      name: 'remote',
+      path: '/remote',
+      outputTransport: 'stdio',
+    })
+    beside.child.stdin.end()
+    assert.deepEqual(await beside.exited, { code: 0, signal: null })
+  },
+)
+
+// The older bridges, kept for the dependents that import them, take their
+// process over, so each runs in a child of its own.
 for (const [kind, output] of [
   ['sse', 'sse'],
   ['http', 'streamableHttp'],
 ] as const)
   for (const key of [undefined, 'bridge-key'])
     test(
-      `the ${kind} bridge serves a remote server on stdio${key ? ', with headers' : ''}`,
+      `the older ${kind} bridge serves a remote server on stdio${key ? ', with headers' : ''}`,
       options,
       async (t) => {
         const upstream: Supergateway = await started(t, {
-          port: 0,
-          host: '127.0.0.1',
-          mcpServers: {
-            a: {
-              ...mock,
-              outputTransport: output,
-              ...(key && { apiKey: key }),
-            },
-          },
+          stdio: mockCommand,
+          outputTransport: output,
+          ...local,
+          apiKey: key,
         })
         const client = new Client({ name: 'api-test', version: '1.0.0' })
         await client.connect(
@@ -355,7 +791,7 @@ for (const [kind, output] of [
             args: [
               'tests/helpers/api-bridge.mjs',
               kind,
-              upstream.servers[0].url,
+              upstream.servers[0].url!,
               ...(key ? [`Bearer ${key}`] : []),
             ],
             stderr: 'ignore',
@@ -366,3 +802,24 @@ for (const [kind, output] of [
         await client.close()
       },
     )
+
+// Dependents import these by path; a rename must fail here, not for them.
+test('the deep imports dependents use stay where they are', async () => {
+  const sse = await import('supergateway/dist/gateways/sseToStdio.js')
+  const http =
+    await import('supergateway/dist/gateways/streamableHttpToStdio.js')
+  assert.equal(typeof sse.sseToStdio, 'function')
+  assert.equal(typeof http.streamableHttpToStdio, 'function')
+  const { stdout } = await new Promise<{ stdout: string }>(
+    (resolve, reject) => {
+      const cli = spawn(process.execPath, [
+        fileURLToPath(import.meta.resolve('supergateway/dist/index.js')),
+        '--version',
+      ])
+      let out = ''
+      cli.stdout.on('data', (chunk) => (out += chunk))
+      cli.once('error', reject).once('exit', () => resolve({ stdout: out }))
+    },
+  )
+  assert.match(stdout, /^\d+\.\d+\.\d+/)
+})

@@ -43,6 +43,8 @@ export class Upstream {
   private connecting: Promise<unknown> | undefined
   private readonly reconnects = new ReconnectSchedule()
   private hasConnected = false
+  // Stopped in place, by the library: a closing transport is not a loss.
+  private stopped = false
   // Redirects followed by the rule in redirects.ts, for every transport.
   private readonly send: ReturnType<typeof redirectSafeFetch>
 
@@ -98,6 +100,7 @@ export class Upstream {
       }
     }
     transport.onclose = () => {
+      if (this.stopped) return
       // Once a session has worked, a transport that is no longer in use
       // closing is expected.
       if (this.hasConnected && !this.isCurrent(transport)) return
@@ -222,5 +225,17 @@ export class Upstream {
       ended,
       delay(END_SESSION_TIMEOUT_MS, undefined, { ref: false }),
     ])
+  }
+
+  /**
+   * Stop for good, in place: end the session as at an exit, then close the
+   * connection, with nothing reconnecting after. Only the library stops a
+   * bridge this way; the command line exits instead.
+   */
+  async close() {
+    this.stopped = true
+    this.reconnects.stop()
+    await this.endSession()
+    await this.connection?.client.close()
   }
 }

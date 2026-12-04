@@ -4,7 +4,8 @@ import { getVersion } from './lib/getVersion.js'
 // Express routes only match paths that start with `/`. `--ssePath sse` used to
 // register a route no request could reach, so every request got a 404, and
 // the startup log printed `http://localhost:8000sse`.
-const routePath = (path: string) => (path.startsWith('/') ? path : `/${path}`)
+export const routePath = (path: string) =>
+  path.startsWith('/') ? path : `/${path}`
 
 // Every option the gateway accepts. Declared once: parseCli reads the command
 // line with it, and unknownArguments asks it what it declares.

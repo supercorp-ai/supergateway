@@ -751,6 +751,30 @@ test(
   },
 )
 
+test(
+  "one of several servers whose key file can't be read is refused, as that server's error",
+  options,
+  async (t) => {
+    const file = writeConfig(t, {
+      port: await unusedPort(),
+      mcpServers: {
+        open: { ...mock, outputTransport: 'streamableHttp' },
+        locked: {
+          ...mock,
+          outputTransport: 'streamableHttp',
+          apiKeyFile: '/nonexistent/keys',
+        },
+      },
+    })
+    const result = await outcome(launchGateway(t, ['--config', file]))
+    assert.equal(result.code, 1)
+    assert.match(
+      result.stderr,
+      /\[supergateway\] \[locked\] Error: .*\/nonexistent\/keys/,
+    )
+  },
+)
+
 // --- Flags beside --config ---
 
 test(

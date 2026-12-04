@@ -50,13 +50,17 @@ const refused = (owner: ChildOwner, error: Error): Peer => {
 // The owner of a kept process between clients: nothing it says reaches
 // anyone. A request from it can't be answered by anyone, so the process is
 // not worth keeping.
-const idleOwner = (process: () => ServerProcess): ChildOwner => ({
+const idleOwner = (
+  process: () => ServerProcess,
+  logger: Logger,
+): ChildOwner => ({
   message: (message) => {
     if ('method' in message && 'id' in message) void process().stop()
   },
-  nonJson: () => {},
-  stderr: () => {},
-  failure: () => {},
+  // What it says beside its messages is logged, as a process's always is.
+  nonJson: (line) => logger.error('Child non-JSON message:', line),
+  stderr: (text) => logger.error('Child stderr:', text),
+  failure: (_kind, err) => logger.error('MCP child failed:', err),
   exit: () => {},
   output: () => undefined,
 })
@@ -80,7 +84,7 @@ export class ProcessSupply {
     command: ChildCommand,
     readonly processes: ProcessOptions,
     children: OwnedChildProcesses,
-    private readonly logger: Logger,
+    readonly logger: Logger,
     queue: { maxQueuedRequests?: number; queueTimeout?: number },
   ) {
     this.sharing = processes.processSharing ?? 'none'
@@ -91,7 +95,7 @@ export class ProcessSupply {
           command,
           children,
           processes,
-          idleOwner(() => server),
+          idleOwner(() => server, logger),
         )
         started.push(server)
         return server
@@ -229,7 +233,7 @@ export class ProcessSupply {
   /** A process done with its client: kept (`sequential`), or stopped. */
   release(lease: Lease<ServerProcess>, reusable: boolean) {
     const { process } = lease.slot
-    process.owner = idleOwner(() => process)
+    process.owner = idleOwner(() => process, this.logger)
     lease.release(reusable)
   }
 
@@ -301,18 +305,18 @@ class LeasedPeer implements Peer {
   }
 
   write(message: JSONRPCMessage) {
-    if (!this.reservation && !this.lease) {
+    // Let in by its server, and still waiting for room.
+    if (!this.reservation) {
       this.held.push(message)
       return
     }
     if (!this.lease) this.bind(message)
     const process = this.lease!.slot.process
     if (isHandshake(message) && this.replay(message)) return
+    // The kept process was initialized by the client it first served.
     if (
       this.replayed &&
-      !('id' in message) &&
-      'method' in message &&
-      message.method === 'notifications/initialized'
+      (message as { method?: string }).method === 'notifications/initialized'
     )
       return
     // `in` leaves the SDK's notification shape (`id?: undefined`) in the
@@ -335,7 +339,9 @@ class LeasedPeer implements Peer {
   // A kept process that answered this handshake answers it again here.
   private replay(message: JSONRPCMessage & { id: string | number }) {
     const made = this.supply.handshakeOf(this.lease!.slot.process)
-    if (!made || made.key !== this.initialize?.key) return false
+    // A process that recorded a handshake was bound by its key, and is bound
+    // again only for the same: this client made it.
+    if (!made) return false
     this.replayed = true
     this.answered = true
     const answer = {
@@ -429,8 +435,9 @@ class LeasedModernChild implements ModernChild {
     this.reservation ??= (await this.supply.admit('modern')).reservation
     this.lease = this.reservation!.bind('modern')
     const { process } = this.lease.slot
+    // Closing hands the process to its idle owner at once, so a failure
+    // reaches this request only while it is open.
     const fail = (error: Error) => {
-      if (this.closed) return
       this.failed = true
       this.onerror?.(error)
       void this.close()
@@ -441,8 +448,9 @@ class LeasedModernChild implements ModernChild {
           this.pending.delete(message.id)
         this.onmessage?.(message)
       },
-      nonJson: () => {},
-      stderr: () => {},
+      nonJson: (line) =>
+        this.supply.logger.error('Child non-JSON message:', line),
+      stderr: (text) => this.supply.logger.error('Child stderr:', text),
       failure: (_kind, error) => fail(error),
       exit: (code, signal) =>
         fail(new Error(`Child exited: code=${code}, signal=${signal}`)),
@@ -452,7 +460,8 @@ class LeasedModernChild implements ModernChild {
 
   async send(message: JSONRPCMessage) {
     if (this.closed || !this.lease) throw new Error('MCP child is closed')
-    if ('method' in message && 'id' in message) this.pending.add(message.id!)
+    // A 2026-07-28 client asks; it answers nothing.
+    if ('id' in message) this.pending.add(message.id!)
     await this.lease.slot.process.write(message)
   }
 

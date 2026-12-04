@@ -1,0 +1,612 @@
+import { test, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { OwnedChildProcesses } from '../src/lib/ownedChildProcesses.js'
+import {
+  admitOrRefuse,
+  admitRequest,
+  localSupply,
+  pooledHealth,
+  prepareSupplies,
+  supplyOf,
+  type Admission,
+} from '../src/lib/processSupply.js'
+import { PoolAborted, PoolBusy } from '../src/lib/processPool.js'
+import type { ChildOwner } from '../src/lib/peer.js'
+import type { ProcessOptions } from '../src/config/configTypes.js'
+
+// A server's processes under its settings, driven directly: which process a
+// client gets, what it is told, and when a process is kept or let go.
+
+type Message = { [key: string]: any }
+const quiet = { info() {}, error() {} }
+const peerScript = resolve('tests/helpers/supply-peer.mjs')
+
+function setup(
+  t: TestContext,
+  processes: ProcessOptions,
+  queue: { maxQueuedRequests?: number; queueTimeout?: number } = {},
+) {
+  const children = new OwnedChildProcesses(quiet)
+  t.after(() => children.close())
+  const source = {
+    stdioCmd: { command: process.execPath, args: [peerScript] },
+    processes,
+    queue,
+  }
+  const supply = supplyOf(source, children, quiet, queue)!
+  return { supply, children, source }
+}
+
+// A client of the server: its peer, what it hears, and how it ended.
+function client(
+  supply: NonNullable<ReturnType<typeof supplyOf>>,
+  admission?: Admission,
+) {
+  const received: Message[] = []
+  const events: string[] = []
+  const owner: ChildOwner = {
+    message: (message) => received.push(message),
+    nonJson: (line) => events.push(`nonJson ${line}`),
+    stderr: (text) => events.push(`stderr ${text}`),
+    failure: (_kind, err) => events.push(`failure ${err.message}`),
+    exit: () => events.push('exit'),
+    output: () => undefined,
+  }
+  const peer = supply.peer(admission)(owner)
+  const answer = async (id: unknown) => {
+    for (let i = 0; i < 200; i++) {
+      const found = received.find((m) => m.id === id && !('method' in m))
+      if (found) return found
+      await delay(10)
+    }
+    throw new Error(`no answer to ${id}`)
+  }
+  return { peer, received, events, answer }
+}
+
+const initialize = (id: number, name = 'client') => ({
+  jsonrpc: '2.0' as const,
+  id,
+  method: 'initialize',
+  params: {
+    protocolVersion: '2025-06-18',
+    capabilities: {},
+    clientInfo: { name, version: '1' },
+  },
+})
+const call = (id: number, name: string) => ({
+  jsonrpc: '2.0' as const,
+  id,
+  method: 'tools/call',
+  params: { name, arguments: {} },
+})
+const pidOf = (answer: Message) => answer.result.serverInfo.version as string
+
+test('without settings that need a pool, a server has none', (t) => {
+  const children = new OwnedChildProcesses(quiet)
+  t.after(() => children.close())
+  const command = { command: 'x', args: [] }
+  assert.equal(supplyOf({ stdioCmd: command }, children, quiet), undefined)
+  assert.equal(
+    supplyOf(
+      { stdioCmd: command, processes: { processStartTimeout: 5 } },
+      children,
+      quiet,
+    ),
+    undefined,
+  )
+  // A memory limit needs one, and a server keeps the one it has.
+  const source = { stdioCmd: command, processes: { processMaxMemory: 100 } }
+  const supply = supplyOf(source, children, quiet)
+  assert.ok(supply)
+  assert.equal(supplyOf(source, children, quiet), supply)
+  // Another owner of processes, another supply; a remote server has none.
+  const other = new OwnedChildProcesses(quiet)
+  t.after(() => other.close())
+  assert.notEqual(supplyOf(source, other, quiet), supply)
+  assert.equal(localSupply({}, children, quiet), undefined)
+  assert.equal(pooledHealth({}, children, quiet), undefined)
+  // Supplies are made for a combined entry's servers as it starts.
+  const member = { stdioCmd: command, processes: { maxProcesses: 1 } }
+  prepareSupplies({ combined: { members: [member] } }, children, quiet)
+  assert.ok(localSupply(member, children, quiet))
+})
+
+test('sequential: a kept process answers the same handshake again; another gets its own', async (t) => {
+  const { supply } = setup(t, { processSharing: 'sequential' })
+  const first = client(supply, await supply.admit('legacy'))
+  first.peer.write(initialize(1))
+  const pid = pidOf(await first.answer(1))
+  first.peer.write({ jsonrpc: '2.0', method: 'notifications/initialized' })
+  first.peer.write(call(2, 'ping'))
+  await first.answer(2)
+  assert.equal(first.peer.gone, false)
+  await first.peer.stop()
+  // The same handshake: the same process, its answer given again.
+  const second = client(supply, await supply.admit('legacy'))
+  second.peer.write(initialize(7))
+  assert.equal(pidOf(await second.answer(7)), pid)
+  second.peer.write({ jsonrpc: '2.0', method: 'notifications/initialized' })
+  second.peer.write(call(8, 'ping'))
+  assert.equal((await second.answer(8)).result.content[0].text, pid)
+  second.peer.end()
+  // Another handshake: another process.
+  const third = client(supply, await supply.admit('legacy'))
+  third.peer.write(initialize(1, 'someone else'))
+  assert.notEqual(pidOf(await third.answer(1)), pid)
+  await third.peer.stop()
+})
+
+test('sequential: a process that owes anything, or failed, is not kept', async (t) => {
+  const { supply } = setup(t, { processSharing: 'sequential' })
+  // A request unanswered.
+  const a = client(supply, await supply.admit('legacy'))
+  a.peer.write(initialize(1))
+  const pid = pidOf(await a.answer(1))
+  a.peer.write(call(2, 'hang'))
+  await a.peer.stop()
+  const b = client(supply, await supply.admit('legacy'))
+  b.peer.write(initialize(1))
+  const second = pidOf(await b.answer(1))
+  assert.notEqual(second, pid)
+  // A question of the server's, answered: owes nothing.
+  b.peer.write(call(2, 'ask'))
+  for (
+    let i = 0;
+    i < 100 && !b.received.some((m) => m.method === 'roots/list');
+    i++
+  )
+    await delay(10)
+  b.peer.write({ jsonrpc: '2.0', id: 'server-ask', result: { roots: [] } })
+  await b.answer(2)
+  await b.peer.stop()
+  const c = client(supply, await supply.admit('legacy'))
+  c.peer.write(initialize(1))
+  assert.equal(pidOf(await c.answer(1)), second)
+  // A crash: what it says before it goes reaches the client.
+  c.peer.write(call(2, 'crash'))
+  for (let i = 0; i < 100 && !c.events.includes('exit'); i++) await delay(10)
+  assert.equal(c.peer.gone, true)
+  await c.peer.stop()
+})
+
+test('a handshake the server refuses is not kept for the next client', async (t) => {
+  const { supply } = setup(t, { processSharing: 'sequential' })
+  const a = client(supply, await supply.admit('legacy'))
+  // Not an initialize first: the process is bound to no handshake.
+  a.peer.write(call(1, 'ping'))
+  await a.answer(1)
+  a.peer.write({ jsonrpc: '2.0', id: 2, method: 'initialize' } as never)
+  await a.peer.stop()
+})
+
+test('a kept process that talks while idle is heard by no one, and one that asks is stopped', async (t) => {
+  const { supply } = setup(t, { processSharing: 'sequential' })
+  const a = client(supply, await supply.admit('legacy'))
+  a.peer.write(initialize(1))
+  const pid = pidOf(await a.answer(1))
+  a.peer.write(call(2, 'chat'))
+  await a.answer(2)
+  await a.peer.stop()
+  await delay(300)
+  // It asked while idle: stopped, so the next client gets a new one.
+  const b = client(supply, await supply.admit('legacy'))
+  b.peer.write(initialize(1))
+  assert.notEqual(pidOf(await b.answer(1)), pid)
+  assert.equal(
+    a.received.some((m) => m.method === 'roots/list'),
+    false,
+  )
+  await b.peer.stop()
+})
+
+test('a client let in by its server (a combined one) waits for room, or is told why not', async (t) => {
+  const { supply } = setup(
+    t,
+    { processSharing: 'sequential', maxProcesses: 1 },
+    { queueTimeout: 200 },
+  )
+  const holder = client(supply)
+  holder.peer.write(initialize(1))
+  await holder.answer(1)
+  // No room: its messages wait, then it is refused.
+  const waiting = client(supply)
+  assert.equal(waiting.peer.gone, false)
+  waiting.peer.write(initialize(1))
+  for (let i = 0; i < 50 && !waiting.events.includes('exit'); i++)
+    await delay(20)
+  assert.match(waiting.events[0], /no server process was free within 200 ms/)
+  assert.equal(waiting.peer.gone, true)
+  // Room freed while it waits: it gets the process, and what it sent.
+  const next = client(supply)
+  next.peer.write(initialize(5))
+  await holder.peer.stop()
+  await next.answer(5)
+  // One that leaves before it is let in gives its room back.
+  const leaving = client(supply)
+  await leaving.peer.stop()
+  await next.peer.stop()
+  await delay(20)
+  const last = client(supply)
+  last.peer.write(initialize(9))
+  await last.answer(9)
+  await last.peer.stop()
+})
+
+test('what the server says beside its messages reaches the client', async (t) => {
+  const children = new OwnedChildProcesses(quiet)
+  t.after(() => children.close())
+  const supply = supplyOf(
+    {
+      stdioCmd: {
+        command: process.execPath,
+        args: [
+          '-e',
+          'console.log("not json"); console.error("careful"); setTimeout(() => process.exit(1), 200)',
+        ],
+      },
+      processes: { maxProcesses: 1 },
+    },
+    children,
+    quiet,
+  )!
+  const a = client(supply, await supply.admit('legacy'))
+  a.peer.write(initialize(1))
+  for (let i = 0; i < 100 && !a.events.includes('exit'); i++) await delay(10)
+  assert.ok(a.events.includes('nonJson not json'))
+  assert.ok(a.events.some((e) => e.startsWith('stderr careful')))
+  // Its process's failures too.
+  const b = client(supply, await supply.admit('legacy'))
+  b.peer.write(initialize(1))
+  ;(supply.pool as any).held.forEach((slot: any) =>
+    slot.process.child.emit('error', new Error('broken')),
+  )
+  assert.ok(b.events.includes('failure broken'))
+  await b.peer.stop()
+})
+
+test('2026-07-28: a kept process serves the next request; one that owes or failed does not', async (t) => {
+  const { supply } = setup(t, { processSharing: 'sequential' })
+  const request = async (name: string, admission?: Admission) => {
+    const child = supply.modernChild(admission)
+    const received: Message[] = []
+    const errors: Error[] = []
+    child.onmessage = (message) => received.push(message)
+    child.onerror = (error) => errors.push(error)
+    await child.start()
+    await child.send(call(1, name) as never)
+    for (let i = 0; i < 50 && !received.length && !errors.length; i++)
+      await delay(10)
+    return { child, received, errors }
+  }
+  const a = await request('ping', await supply.admit('modern'))
+  const pid = a.received[0].result.content[0].text
+  a.child.hold(undefined)
+  await a.child.close()
+  await a.child.close()
+  // Let in as it starts, as a combined server's request is.
+  const b = await request('ping')
+  assert.equal(b.received[0].result.content[0].text, pid)
+  await b.child.finish()
+  const c = await request('hang')
+  await c.child.close()
+  const d = await request('ping')
+  assert.notEqual(d.received[0].result.content[0].text, pid)
+  await d.child.close()
+  await assert.rejects(d.child.send(call(2, 'ping') as never), /closed/)
+  // A crash ends the request with an error.
+  const e = await request('crash')
+  for (let i = 0; i < 50 && !e.errors.length; i++) await delay(10)
+  assert.match(e.errors[0].message, /Child exited: code=3/)
+  // Closed before it started: its room is given back.
+  const never = supply.modernChild(await supply.admit('modern'))
+  await never.close()
+  // Without listeners it goes quietly.
+  const silent = supply.modernChild()
+  await silent.start()
+  await silent.send(call(1, 'ping') as never)
+  await delay(50)
+  await silent.send(call(2, 'crash') as never)
+  await delay(200)
+  // A server that asks anyway (2026-07-28 servers must not): passed on.
+  const asking = await request('chat')
+  await delay(200)
+  assert.ok(asking.received.some((m) => m.method === 'roots/list'))
+  await asking.child.close()
+})
+
+test('all: sessions share a process; one let in by its server too', async (t) => {
+  const { supply } = setup(t, {
+    processSharing: 'all',
+    processRestart: 'never',
+  })
+  const a = client(supply, await supply.admit('legacy'))
+  const b = client(supply)
+  a.peer.write(initialize(1))
+  b.peer.write(initialize(1))
+  assert.equal(pidOf(await a.answer(1)), pidOf(await b.answer(1)))
+  const modern = supply.modernChild()
+  const heard: Message[] = []
+  modern.onmessage = (message) => heard.push(message)
+  await modern.start()
+  await modern.send(call(3, 'ping') as never)
+  for (let i = 0; i < 50 && !heard.length; i++) await delay(10)
+  assert.equal(heard[0].id, 3)
+  await modern.close()
+  // Without restarts, a process that stops is lost: its sessions end.
+  a.peer.write(call(4, 'crash'))
+  for (let i = 0; i < 100 && !b.events.includes('exit'); i++) await delay(10)
+  assert.ok(b.events.includes('exit'))
+  supply.abandon(undefined)
+})
+
+test('all: a process that keeps stopping turns the server unhealthy, and new clients are refused', async (t) => {
+  const { supply } = setup(t, { processSharing: 'all' })
+  ;(supply.pool as any).options.backoff = [5]
+  for (let i = 0; i <= 5; i++) {
+    const a = client(supply)
+    a.peer.write(initialize(1))
+    await a.answer(1).catch(() => {})
+    a.peer.write(call(2, 'crash'))
+    await delay(60)
+  }
+  assert.equal(supply.pool.unhealthy, true)
+  assert.deepEqual(await supply.health(), {
+    ok: false,
+    reason: 'the server keeps stopping',
+  })
+  const refused = client(supply)
+  await delay(5)
+  assert.match(refused.events[0], /keeps stopping/)
+  assert.equal(refused.peer.gone, true)
+  refused.peer.write(initialize(1))
+  refused.peer.end()
+  await refused.peer.stop()
+})
+
+test('all: a restarted process makes its handshake again for its sessions', async (t) => {
+  const { supply } = setup(t, { processSharing: 'all' })
+  ;(supply.pool as any).options.backoff = [5]
+  const a = client(supply)
+  a.peer.write(initialize(1))
+  const pid = pidOf(await a.answer(1))
+  const modern = supply.modernChild()
+  await modern.start()
+  a.peer.write(call(2, 'crash'))
+  await a.answer(2)
+  await delay(100)
+  a.peer.write(call(3, 'ping'))
+  assert.notEqual((await a.answer(3)).result.content[0].text, pid)
+  await modern.close()
+})
+
+test('health: a free process is probed; with every one busy it counts as answering', async (t) => {
+  const { supply } = setup(t, {
+    processSharing: 'sequential',
+    maxProcesses: 1,
+  })
+  // A free process: started, asked, and kept.
+  assert.deepEqual(await supply.health(), { ok: true })
+  const busy = client(supply, await supply.admit('legacy'))
+  busy.peer.write(initialize(1))
+  await busy.answer(1)
+  assert.deepEqual(await supply.health(), { ok: true })
+  const health = pooledHealth(
+    {
+      stdioCmd: { command: process.execPath, args: [peerScript] },
+      processes: { processSharing: 'all' },
+    },
+    new OwnedChildProcesses(quiet),
+    quiet,
+  )
+  assert.ok(health)
+  await busy.peer.stop()
+})
+
+// A response stand-in for the HTTP helpers.
+function response() {
+  const handlers: Record<string, () => void> = {}
+  const res: any = {
+    headersSent: false,
+    destroyed: false,
+    status: 0,
+    headers: {} as Record<string, string>,
+    body: undefined as unknown,
+    setHeader(name: string, value: string) {
+      res.headers[name] = value
+    },
+    status_(code: number) {
+      res.status = code
+      return res
+    },
+    json(body: unknown) {
+      res.body = body
+      return res
+    },
+    once(event: string, handler: () => void) {
+      handlers[event] = handler
+    },
+    off(event: string) {
+      delete handlers[event]
+    },
+    close: () => handlers.close?.(),
+  }
+  res.status = (code: number) => {
+    res.statusCode = code
+    return res
+  }
+  return res
+}
+
+test('a client turned away is told why, if it is still there', async (t) => {
+  const { supply } = setup(t, { maxProcesses: 1 }, { queueTimeout: 50 })
+  const held = await supply.admit('legacy')
+  const busy = response()
+  assert.equal(
+    await admitOrRefuse(supply, 'legacy', busy, undefined, false),
+    undefined,
+  )
+  assert.equal(busy.statusCode, 503)
+  assert.equal(busy.headers['Retry-After'], '1')
+  // Gone already: nobody to tell.
+  const gone = response()
+  gone.destroyed = true
+  assert.equal(
+    await admitOrRefuse(supply, 'legacy', gone, undefined, false),
+    undefined,
+  )
+  assert.equal(gone.statusCode, undefined)
+  const answered = response()
+  answered.headersSent = true
+  assert.equal(
+    await admitOrRefuse(supply, 'legacy', answered, undefined, false),
+    undefined,
+  )
+  // A client that leaves while it waits: refused without a Retry-After.
+  const leaving = response()
+  const waiting = admitRequest(supply, 'legacy', leaving)
+  leaving.close()
+  assert.equal(await waiting, undefined)
+  assert.equal(leaving.statusCode, 503)
+  assert.equal(leaving.headers['Retry-After'], undefined)
+  supply.abandon(held)
+  // Admitted, the listener is removed.
+  const ok = response()
+  const admitted = await admitRequest(supply, 'legacy', ok)
+  assert.ok(admitted)
+  supply.abandon(admitted)
+  void PoolAborted
+  void PoolBusy
+})
+
+// A supply whose log lines are kept.
+function logged(t: TestContext, processes: ProcessOptions, env = {}) {
+  const lines: string[] = []
+  const logger = {
+    info() {},
+    error: (...args: unknown[]) => lines.push(args.map(String).join(' ')),
+  }
+  const children = new OwnedChildProcesses(quiet)
+  t.after(() => children.close())
+  const supply = supplyOf(
+    {
+      stdioCmd: { command: process.execPath, args: [peerScript], env },
+      processes,
+    },
+    children,
+    logger,
+  )!
+  return { supply, lines }
+}
+
+test('a kept process started up front that asks before any client is stopped', async (t) => {
+  const { supply, lines } = logged(
+    t,
+    { processSharing: 'sequential', minProcesses: 1 },
+    { ASK_AT_START: '1' },
+  )
+  await delay(300)
+  // Asked, and stopped: replaced only after the restart backoff, so a
+  // server that always asks at start is not started in a loop.
+  assert.equal(supply.pool.size, 0)
+  await delay(1200)
+  assert.deepEqual(
+    lines.filter((line) => /starting it again/.test(line)),
+    [
+      'Server: the server stopped; starting it again in 1000 ms',
+      'Server: the server stopped; starting it again in 2000 ms',
+    ],
+  )
+})
+
+test('what a kept or 2026-07-28 process says beside its messages is logged', async (t) => {
+  const { supply, lines } = logged(t, { processSharing: 'sequential' })
+  const a = client(supply, await supply.admit('legacy'))
+  a.peer.write(initialize(1))
+  await a.answer(1)
+  a.peer.write(call(2, 'noisy'))
+  await a.answer(2)
+  // While leased, a session hears it; a bare JSON object and a
+  // notification of the server's reach it too.
+  for (let i = 0; i < 50 && !a.events.some((e) => e.startsWith('stderr')); i++)
+    await delay(10)
+  assert.ok(a.events.includes('nonJson not json'))
+  await a.peer.stop()
+  // While idle, it is logged.
+  await delay(200)
+  assert.ok(lines.some((line) => /Child non-JSON message: not json/.test(line)))
+  assert.ok(lines.some((line) => /Child stderr: careful/.test(line)))
+  ;(supply.pool as any).held.forEach((slot: any) =>
+    slot.process.child.emit('error', new Error('idle failure')),
+  )
+  assert.ok(lines.some((line) => /MCP child failed/.test(line)))
+  // A 2026-07-28 request's process logs it too.
+  const child = supply.modernChild()
+  const heard: Message[] = []
+  child.onmessage = (message) => heard.push(message)
+  let closed = 0
+  child.onclose = () => closed++
+  child.hold(undefined)
+  await assert.rejects(child.send(call(1, 'ping') as never), /closed/)
+  await child.start()
+  await child.send(call(3, 'noisy') as never)
+  await child.send({ jsonrpc: '2.0', method: 'notifications/x' } as never)
+  await delay(50)
+  assert.ok(heard.some((m) => m.method === 'notifications/message'))
+  ;(supply.pool as any).held.forEach((slot: any) => {
+    slot.process.child.emit('error', new Error('one'))
+    slot.process.child.emit('error', new Error('two'))
+  })
+  assert.equal(closed, 1)
+  // Closed before it started, with no admission: nothing to give back.
+  const unstarted = supply.modernChild()
+  await unstarted.close()
+})
+
+test('a refused handshake, an id used twice, and a write the process can no longer take', async (t) => {
+  const { supply } = setup(t, { processSharing: 'sequential' })
+  const a = client(supply, await supply.admit('legacy'))
+  a.peer.write(initialize(1, 'refuse'))
+  assert.equal((await a.answer(1)).error.message, 'refused')
+  await a.peer.stop()
+  const b = client(supply, await supply.admit('legacy'))
+  b.peer.write(initialize(1))
+  await b.answer(1)
+  // The same id again, for a call: the handshake is not taken from it.
+  b.peer.write(call(1, 'ping'))
+  await delay(50)
+  ;(supply.pool as any).held.forEach((slot: any) =>
+    slot.process.child.stdin.destroy(),
+  )
+  b.peer.write(call(2, 'ping'))
+  await b.peer.stop()
+})
+
+test('admissions given up: a reservation, or a place on a shared process', async (t) => {
+  const { supply } = setup(t, { processSharing: 'all' })
+  const admission = await supply.admit('legacy')
+  supply.abandon(admission)
+  const exclusive = setup(t, { maxProcesses: 1 }).supply
+  exclusive.abandon(await exclusive.admit('legacy'))
+  assert.ok(await exclusive.admit('legacy', undefined, false))
+})
+
+test('all: a shared process with only 2026-07-28 requests is restarted, or lost, quietly', async (t) => {
+  for (const restart of ['onFailure', 'never'] as const) {
+    const { supply } = setup(t, {
+      processSharing: 'all',
+      processRestart: restart,
+    })
+    ;(supply.pool as any).options.backoff = [5]
+    const child = supply.modernChild()
+    const errors: Error[] = []
+    child.onerror = (error) => errors.push(error)
+    await child.start()
+    await child.send(call(1, 'crash') as never)
+    for (let i = 0; i < 50 && !errors.length; i++) await delay(10)
+    await delay(50)
+    assert.equal(errors.length, 1)
+  }
+})

@@ -52,14 +52,14 @@ const call = (id: number, name = 'add') => ({
   params: { name, arguments: { a: 1, b: 2 } },
 })
 
-const upgrade = (port: number, path: string) =>
+const upgrade = (port: number, path: string, extra = '') =>
   new Promise<string>((resolve) => {
     const socket = connect(port, '127.0.0.1')
     let data = ''
     socket.on('data', (chunk) => (data += chunk))
     socket.on('close', () => resolve(data))
     socket.write(
-      `GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`,
+      `GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n${extra}\r\n`,
     )
   })
 
@@ -128,6 +128,14 @@ test(
     const answer = await upgrade(gateway.port!, '/socket/message')
     assert.match(answer, /^HTTP\/1\.1 401 /)
     assert.match(answer, /Who are you\?/)
+    // Refused with no status: 403.
+    const otherTeam = await upgrade(
+      gateway.port!,
+      '/socket/message',
+      'x-team: b\r\n',
+    )
+    assert.match(otherTeam, /^HTTP\/1\.1 403 /)
+    assert.match(otherTeam, /Not your team/)
     const ws = new WebSocket(socket.url!, { headers: { 'x-team': 'a' } })
     await new Promise((resolve, reject) =>
       ws.once('open', resolve).once('error', reject),
@@ -140,6 +148,7 @@ test(
         'http POST /http/mcp',
         'http POST /http/mcp',
         'events GET /events/sse',
+        'socket GET /socket/message',
         'socket GET /socket/message',
         'socket GET /socket/message',
       ],

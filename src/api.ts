@@ -29,6 +29,7 @@ import { endpointHost } from './lib/listenHost.js'
 import { jsonLine } from './lib/jsonLogger.js'
 import { watchProcess } from './lib/exitWithProcess.js'
 import { printableConfig } from './config/printableConfig.js'
+import type { ServerStatus } from './lib/serverStatus.js'
 import { streamableHttpToStdio as streamableHttpBridge } from './gateways/streamableHttpToStdio.js'
 import { sseToStdio as sseBridge } from './gateways/sseToStdio.js'
 import type { Logger } from './types.js'
@@ -181,7 +182,23 @@ export interface Supergateway {
   close(): Promise<void>
   /** Resolves once the gateway has stopped, however it stopped. */
   closed: Promise<void>
+  /**
+   * What the gateway is doing now: a plain JSON snapshot, read from what it
+   * already keeps. It starts and probes nothing, and holds no secrets.
+   */
+  status(): SupergatewayStatus
 }
+
+/** `status()`: the gateway, and what each server is doing. */
+export interface SupergatewayStatus {
+  state: 'running' | 'closing' | 'closed'
+  /** As in the gateway's own fields. */
+  port?: number
+  host?: string
+  servers: (SupergatewayServer & ServerStatus)[]
+}
+
+export type { ServerStatus as SupergatewayServerStatus }
 
 const silent: Logger = { info() {}, error() {} }
 
@@ -274,6 +291,7 @@ export async function startSupergateway(
   const logger = loggerOf(given, argv)
 
   let closing: Promise<void> | undefined
+  let state: SupergatewayStatus['state'] = 'running'
   const close = () => (closing ??= stop())
   const host: Host = {
     fail: (_logger, message) => {
@@ -317,6 +335,7 @@ export async function startSupergateway(
   })
   const endOfStdin = () => void close()
   async function stop() {
+    state = 'closing'
     if (watcher) clearInterval(watcher)
     process.stdin.off('end', endOfStdin)
     const listener = launched?.listener
@@ -326,6 +345,7 @@ export async function startSupergateway(
     listener?.closeAllConnections()
     await Promise.all([launched?.shutdown(), launched?.stopBridge()])
     await stopped
+    state = 'closed'
     done()
   }
 
@@ -357,20 +377,38 @@ export async function startSupergateway(
 
   const { host: listenHost } = prepared.checked
   const urlHost = endpointHost(listenHost)
-  return {
+  const where = {
     ...(bound && { port: bound.port }),
     ...(listenHost !== undefined && { host: listenHost }),
-    servers: prepared.servers.map(({ name, path, argv: server }) => {
-      const output =
-        server.outputTransport as SupergatewayServer['outputTransport']
-      if (output === 'stdio') return { name, path, outputTransport: output }
-      const scheme = output === 'ws' ? 'ws' : 'http'
-      return {
+  }
+  const servers = prepared.servers.map((server) => {
+    const { name, path, argv: settings } = server
+    const output =
+      settings.outputTransport as SupergatewayServer['outputTransport']
+    if (output === 'stdio')
+      return { server, reported: { name, path, outputTransport: output } }
+    const scheme = output === 'ws' ? 'ws' : 'http'
+    return {
+      server,
+      reported: {
         name,
         path,
         outputTransport: output,
-        url: `${scheme}://${urlHost}:${bound!.port}${routesOf(server)[0]}`,
-      }
+        url: `${scheme}://${urlHost}:${bound!.port}${routesOf(settings)[0]}`,
+      },
+    }
+  })
+  const { status: statusOf } = launched!
+  return {
+    ...where,
+    servers: servers.map(({ reported }) => reported),
+    status: () => ({
+      state,
+      ...where,
+      servers: servers.map(({ server, reported }) => ({
+        ...reported,
+        ...statusOf(server),
+      })),
     }),
     close,
     closed,

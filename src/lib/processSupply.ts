@@ -492,10 +492,16 @@ class LeasedModernChild implements ModernChild {
 }
 
 // The supply of each local server, by the process owner that runs it.
+// A Map inside, so a mount's supplies can be listed for its status.
 const supplies = new WeakMap<
   OwnedChildProcesses,
-  WeakMap<ChildCommand & object, ProcessSupply>
+  Map<ChildCommand & object, ProcessSupply>
 >()
+
+/** The supplies of the processes `children` owns: one per pooled server. */
+export const suppliesOf = (children: OwnedChildProcesses) => [
+  ...(supplies.get(children)?.values() ?? []),
+]
 
 /**
  * The supply of a local server's processes, if its settings need one: a
@@ -517,7 +523,7 @@ export function supplyOf(
   )
     return undefined
   let bySource = supplies.get(children)
-  if (!bySource) supplies.set(children, (bySource = new WeakMap()))
+  if (!bySource) supplies.set(children, (bySource = new Map()))
   // Keyed by the source object, which a mount builds once.
   const key = source as unknown as ChildCommand & object
   let supply = bySource.get(key)

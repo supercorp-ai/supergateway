@@ -110,6 +110,11 @@ export class ServerHealth {
     private readonly now = Date.now,
   ) {}
 
+  /** The last probe's result and when it was made, without probing. */
+  get latest() {
+    return this.last
+  }
+
   check(): Promise<Health> {
     const { last } = this
     if (last && this.now() - last.at < this.intervalMs)

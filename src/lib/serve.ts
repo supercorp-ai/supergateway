@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { createServer } from 'http'
 import express from 'express'
 import type { Logger } from '../types.js'
+import type { ServerStatus } from './serverStatus.js'
 import { keepConnectionsAlive } from './keepConnectionsAlive.js'
 import { listenOn, type ListenerOptions } from './listenHost.js'
 
@@ -28,6 +29,8 @@ export interface Mount {
   listening: (host: string | undefined, port: number) => void
   /** Stops its sessions and children, for the gateway's shutdown. */
   close: () => Promise<void>
+  /** What it is doing now, for `status()`. */
+  status: () => ServerStatus
 }
 
 /**

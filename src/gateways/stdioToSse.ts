@@ -1,4 +1,5 @@
 import type { Logger } from '../types.js'
+import { serverStatus } from '../lib/serverStatus.js'
 import cors, { type CorsOptions } from 'cors'
 import {
   type HealthCheck,
@@ -270,6 +271,7 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
   })
 
   return {
+    status: () => serverStatus(children, sessions.size, health),
     app,
     path,
     listening: (listenHost, listenPort) => {

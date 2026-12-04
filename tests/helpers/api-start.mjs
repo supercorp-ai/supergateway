@@ -9,5 +9,11 @@ const gateway = await startSupergateway(JSON.parse(process.argv[2]), {
   logger,
 })
 console.error(`started ${JSON.stringify(gateway.servers)}`)
+// STATUS_AFTER_MS: its status, that long after it started.
+if (process.env.STATUS_AFTER_MS)
+  setTimeout(
+    () => console.error(`status ${JSON.stringify(gateway.status())}`),
+    Number(process.env.STATUS_AFTER_MS),
+  ).unref()
 await gateway.closed
 console.error('closed')

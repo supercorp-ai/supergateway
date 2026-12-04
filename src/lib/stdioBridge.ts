@@ -7,6 +7,7 @@ import type {
   JSONRPCRequest,
 } from '@modelcontextprotocol/sdk/types.js'
 import { Logger } from '../types.js'
+import type { OwnedChildProcesses } from './ownedChildProcesses.js'
 import { getVersion } from './getVersion.js'
 import { CancellableRequests } from './cancellableRequests.js'
 import { errorResponse, resultResponse } from './bridgeResponses.js'
@@ -28,11 +29,13 @@ export interface BridgeLifecycle {
   register(cleanup?: () => Promise<void>): void
   exit(code: number): void
   /**
-   * Given only by the library, whose process outlives the bridge: told how
-   * to stop the bridge in place, with stdin and stdout left to the process.
-   * The command line never stops a bridge but by exiting.
+   * Told how to stop the bridge in place, with stdin and stdout left to the
+   * process: the library's `close()`. The command line never stops a bridge
+   * but by exiting.
    */
   stopWith?(stop: () => Promise<void>): void
+  /** Told which server processes the bridge owns, for `status()`. */
+  owns?(children: OwnedChildProcesses): void
 }
 
 /**

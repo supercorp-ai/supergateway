@@ -16,6 +16,8 @@ import { type Mount, listenAlone, serveMounts } from './lib/serve.js'
 import { onStdio } from './stdioOutput.js'
 import type { BridgeLifecycle } from './lib/stdioBridge.js'
 import { corsOrigin } from './lib/corsOrigin.js'
+import { OwnedChildProcesses } from './lib/ownedChildProcesses.js'
+import { type ServerStatus, serverStatus } from './lib/serverStatus.js'
 import {
   browserWarning,
   unauthenticatedWarning,
@@ -102,6 +104,8 @@ export type Launched = {
   shutdown: () => Promise<void>
   /** Stops the server on stdio in place, for the library. */
   stopBridge: () => Promise<void>
+  /** What a server is doing now, by the mount or bridge serving it. */
+  status: (server: KeyedServer) => ServerStatus
 }
 
 /** Starts the servers of a prepared run. */
@@ -140,9 +144,16 @@ export async function launch(
   }
 
   let stopBridge: (() => Promise<void>) | undefined
+  // A bridge's own server processes: a combined one's; none for a remote.
+  let bridgeChildren = new OwnedChildProcesses(logger)
+  const mounted = new Map<KeyedServer, Mount>()
   const launched = {
     bridged,
     stopBridge: async () => stopBridge?.(),
+    // A server on stdio has one client, the process's own, while it runs.
+    status: (server: KeyedServer) =>
+      mounted.get(server)?.status() ??
+      serverStatus(bridgeChildren, 1, undefined),
   }
   const bridgeLifecycle = (
     register: BridgeLifecycle['register'],
@@ -152,6 +163,9 @@ export async function launch(
     exit: (code) => host.bridgeExited(code, server),
     stopWith: (stop) => {
       stopBridge = stop
+    },
+    owns: (children) => {
+      bridgeChildren = children
     },
   })
 
@@ -164,6 +178,7 @@ export async function launch(
         apiKeys: server.apiKeys,
         port: argv.port,
       })
+      mounted.set(server, mount)
       host.registerShutdown(mount.close, true)
       let listener!: Server
       const listening = new Promise<AddressInfo>((resolve) => {
@@ -194,11 +209,13 @@ export async function launch(
     .map((server) => {
       server.logger.info(`  - path: ${server.path}`)
       server.logger.info(`  - outputTransport: ${server.argv.outputTransport}`)
-      return mountOf(server.argv, server.logger, {
+      const mount = mountOf(server.argv, server.logger, {
         host: checked.host,
         apiKeys: server.apiKeys,
         path: server.path,
       })
+      mounted.set(server, mount)
+      return mount
     })
   let closeStdio: (() => Promise<void>) | undefined
   const shutdown = async () => {

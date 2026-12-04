@@ -26,6 +26,11 @@ export class WsConnections {
   // handlers, and calls none of them before it starts.
   transport!: WebSocketServerTransport
 
+  /** How many connections are open. */
+  get size() {
+    return this.connections.size
+  }
+
   constructor(
     private readonly source: ServerSource,
     private readonly children: OwnedChildProcesses,

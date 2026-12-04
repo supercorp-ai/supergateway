@@ -1,4 +1,5 @@
 import type { Logger } from '../types.js'
+import { serverStatus } from '../lib/serverStatus.js'
 import cors, { type CorsOptions } from 'cors'
 import {
   type HealthCheck,
@@ -154,6 +155,7 @@ export function stdioToWsMount(args: StdioToWsMountArgs): Required<Mount> {
   wsTransport.start()
 
   return {
+    status: () => serverStatus(children, connections.size, health),
     app,
     path,
     upgrade: {

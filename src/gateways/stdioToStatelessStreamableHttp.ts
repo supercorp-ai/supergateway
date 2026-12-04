@@ -1,4 +1,5 @@
 import type { Logger } from '../types.js'
+import { serverStatus } from '../lib/serverStatus.js'
 import cors, { type CorsOptions } from 'cors'
 import { type HealthCheck, serverHealthOf } from '../lib/serverHealth.js'
 import { type ServerSource, startServer } from '../lib/serverSource.js'
@@ -96,17 +97,18 @@ export function stdioToStatelessStreamableHttpMount(
   prepareSupplies(args, children, logger)
   const modern = modernRelayFor(args, children, logger)
 
+  const health = serverHealthOf(
+    healthCheck,
+    children,
+    (quiet) => startServer(spawn, args, children, quiet, 'Health check'),
+    logger,
+    pooledHealth(args, children, logger),
+  )
   const app = streamableHttpApp(express, cors, {
     headers,
     corsOrigin,
     healthEndpoints,
-    health: serverHealthOf(
-      healthCheck,
-      children,
-      (quiet) => startServer(spawn, args, children, quiet, 'Health check'),
-      logger,
-      pooledHealth(args, children, logger),
-    ),
+    health,
     apiKeys,
     logger,
   })
@@ -169,6 +171,8 @@ export function stdioToStatelessStreamableHttpMount(
   app.delete(streamableHttpPath, notAllowed('DELETE'))
 
   return {
+    // Stateless: no connection outlives its request.
+    status: () => serverStatus(children, 0, health),
     app,
     path,
     listening: (listenHost, listenPort) =>

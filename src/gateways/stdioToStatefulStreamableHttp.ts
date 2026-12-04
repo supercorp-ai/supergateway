@@ -1,4 +1,5 @@
 import type { Logger } from '../types.js'
+import { serverStatus } from '../lib/serverStatus.js'
 import cors, { type CorsOptions } from 'cors'
 import { type HealthCheck, serverHealthOf } from '../lib/serverHealth.js'
 import { type ServerSource, startServer } from '../lib/serverSource.js'
@@ -94,18 +95,19 @@ export function stdioToStatefulStreamableHttpMount(
   prepareSupplies(args, children, logger)
   const modern = modernRelayFor(args, children, logger)
 
+  const health = serverHealthOf(
+    healthCheck,
+    children,
+    (quiet) => startServer(spawn, args, children, quiet, 'Health check'),
+    logger,
+    pooledHealth(args, children, logger),
+  )
   const app = streamableHttpApp(express, cors, {
     headers,
     corsOrigin,
     exposedHeaders: ['Mcp-Session-Id'],
     healthEndpoints,
-    health: serverHealthOf(
-      healthCheck,
-      children,
-      (quiet) => startServer(spawn, args, children, quiet, 'Health check'),
-      logger,
-      pooledHealth(args, children, logger),
-    ),
+    health,
     apiKeys,
     logger,
   })
@@ -135,6 +137,7 @@ export function stdioToStatefulStreamableHttpMount(
   app.delete(streamableHttpPath, (req, res) => sessions.request(req, res))
 
   return {
+    status: () => serverStatus(children, sessions.size, health),
     app,
     path,
     listening: (listenHost, listenPort) =>

@@ -145,6 +145,7 @@ export class ProcessPool<P extends PoolProcess> {
   // Room given to clients that have not yet bound a process.
   private reserved = 0
   private readonly restarts: number[] = []
+  private restarted = 0
   private memoryTimer?: NodeJS.Timeout
   private closed = false
   /** Whether restarts have failed past their limit: no new clients. */
@@ -160,6 +161,16 @@ export class ProcessPool<P extends PoolProcess> {
   /** How many leases wait for a process. */
   get queued() {
     return this.waiting.length
+  }
+
+  /** Its processes kept with no client, waiting clients and restarts so far. */
+  get snapshot() {
+    return {
+      idle: [...this.held].filter((slot) => slot.holders === 0).length,
+      queued: this.waiting.length,
+      restarts: this.restarted,
+      unhealthy: this.unhealthy,
+    }
   }
 
   private get settings() {
@@ -353,6 +364,7 @@ export class ProcessPool<P extends PoolProcess> {
     const backoff = this.options.backoff ?? RESTART_BACKOFF_MS
     const wait = backoff[Math.min(this.restarts.length, backoff.length - 1)]
     this.restarts.push(now)
+    this.restarted++
     this.options.logger.error(
       `${this.options.label}: the server stopped; starting it again in ${wait} ms`,
     )

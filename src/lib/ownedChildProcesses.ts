@@ -26,7 +26,11 @@ export const STOP_GRACE_MS = 5000
 
 export class OwnedChildProcesses {
   private readonly children = new Set<() => Promise<void>>()
+  // The server processes not yet seen to exit.
+  private readonly started = new Set<ChildProcessWithoutNullStreams>()
   closing = false
+  /** The last server process to exit, for `status()`. */
+  lastExit?: { code: number | null; signal: string | null; at: string }
   readonly spawnOptions = {
     shell: true,
     detached: process.platform !== 'win32',
@@ -98,11 +102,20 @@ export class OwnedChildProcesses {
     }
     const stop = () => (stopped ??= terminate())
     this.children.add(stop)
+    this.started.add(child)
     // Do not wait for 'close': a descendant may retain the wrapper's pipes.
-    child.once('exit', () => {
+    child.once('exit', (code, exitSignal) => {
+      this.started.delete(child)
+      this.lastExit = { code, signal: exitSignal, at: new Date().toISOString() }
       void stop()
     })
     return stop
+  }
+
+  /** How many server processes run now: started, and not yet exited. */
+  get running() {
+    // One that failed to spawn has no PID: it never ran.
+    return [...this.started].filter((child) => child.pid !== undefined).length
   }
 
   /** One taskkill of server `pid`'s tree: whether it is over. */

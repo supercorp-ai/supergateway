@@ -38,6 +38,11 @@ export class StatefulSessions {
   // Session access counter for timeout management
   private readonly counter: SessionAccessCounter | null
 
+  /** How many sessions are open. */
+  get size() {
+    return this.transports.size
+  }
+
   constructor(
     private readonly source: ServerSource,
     private readonly children: OwnedChildProcesses,

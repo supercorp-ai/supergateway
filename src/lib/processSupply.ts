@@ -15,6 +15,8 @@ import {
   type Slot,
 } from './processPool.js'
 import { memoryOf } from './processMemory.js'
+import { SharedProcess } from './sharedProcess.js'
+import { SharedModernChild, SharedModernProcess } from './sharedModern.js'
 import type { ModernChild } from './upstreamModernChild.js'
 
 /** The protocol eras, which never share a process: see `admit`. */
@@ -33,6 +35,15 @@ export const QUEUE_TIMEOUT_MS = 30_000
 interface Handshake {
   key: string
   result: unknown
+}
+
+// A server that never started: its client is told why, and it is over.
+const refused = (owner: ChildOwner, error: Error): Peer => {
+  queueMicrotask(() => {
+    owner.failure('process', error)
+    owner.exit(null, null)
+  })
+  return { write() {}, end() {}, stop: async () => {}, gone: true }
 }
 
 // The owner of a kept process between clients: nothing it says reaches
@@ -58,6 +69,11 @@ export class ProcessSupply {
   readonly pool: ProcessPool<ServerProcess>
   readonly sharing: 'none' | 'sequential' | 'all'
   private readonly handshakes = new WeakMap<ServerProcess, Handshake>()
+  private readonly shared = new WeakMap<Slot<ServerProcess>, SharedProcess>()
+  private readonly sharedModern = new WeakMap<
+    Slot<ServerProcess>,
+    SharedModernProcess
+  >()
 
   constructor(
     command: ChildCommand,
@@ -129,7 +145,29 @@ export class ProcessSupply {
    * messages held until there is room.
    */
   peer(admission: Admission | undefined): StartPeer {
+    if (this.sharing === 'all')
+      return (owner) => {
+        let lease: Lease<ServerProcess>
+        try {
+          lease = admission?.lease ?? this.pool.share('legacy')
+        } catch (error) {
+          // A combined server, let in here: its pool has given up.
+          return refused(owner, error as Error)
+        }
+        return this.sharedOf(lease.slot).join(owner, () => lease.release(true))
+      }
     return (owner) => new LeasedPeer(this, owner, admission)
+  }
+
+  // The shared process in a slot, as its sessions see it.
+  private sharedOf(slot: Slot<ServerProcess>) {
+    let shared = this.shared.get(slot)
+    if (!shared)
+      this.shared.set(
+        slot,
+        (shared = new SharedProcess(slot.process, this.logger)),
+      )
+    return shared
   }
 
   /**
@@ -137,7 +175,26 @@ export class ProcessSupply {
    * server) let in as it starts.
    */
   modernChild(admission?: Admission): ModernChild {
+    if (this.sharing === 'all') {
+      const lease = admission?.lease ?? this.pool.share('modern')
+      const { slot } = lease
+      return new SharedModernChild(
+        () => this.sharedModernOf(slot),
+        () => lease.release(true),
+      )
+    }
     return new LeasedModernChild(this, admission)
+  }
+
+  // The shared process in a slot, as 2026-07-28 requests see it.
+  private sharedModernOf(slot: Slot<ServerProcess>) {
+    let shared = this.sharedModern.get(slot)
+    if (!shared)
+      this.sharedModern.set(
+        slot,
+        (shared = new SharedModernProcess(slot.process, this.logger)),
+      )
+    return shared
   }
 
   /** The handshake a kept process made, if it made one. */
@@ -157,12 +214,15 @@ export class ProcessSupply {
     lease.release(reusable)
   }
 
+  // A shared process started again in its slot, or given up on.
   private replaced(slot: Slot<ServerProcess>) {
-    void slot
+    this.shared.get(slot)?.replaced(slot.process)
+    this.sharedModern.get(slot)?.replaced(slot.process)
   }
 
+  // Requests on it failed when it stopped; new ones get a new slot.
   private lost(slot: Slot<ServerProcess>) {
-    void slot
+    this.shared.get(slot)?.lost()
   }
 }
 

@@ -19,6 +19,7 @@ import { OwnedChildProcesses } from '../lib/ownedChildProcesses.js'
 import {
   admitRequest,
   localSupply,
+  pooledHealth,
   prepareSupplies,
   refuseSession,
 } from '../lib/processSupply.js'
@@ -120,6 +121,7 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
     children,
     (quiet) => startServer(spawn, args, children, quiet, 'Health check'),
     logger,
+    pooledHealth(args, children, logger),
   )
 
   // One `Server` per session, not one per process.

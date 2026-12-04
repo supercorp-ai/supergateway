@@ -15,6 +15,7 @@ import {
   type Slot,
 } from './processPool.js'
 import { memoryOf } from './processMemory.js'
+import { probeServer, type Health } from './serverHealth.js'
 import { SharedProcess } from './sharedProcess.js'
 import { SharedModernChild, SharedModernProcess } from './sharedModern.js'
 import type { ModernChild } from './upstreamModernChild.js'
@@ -131,6 +132,24 @@ export class ProcessSupply {
   async admit(era: Era, signal?: AbortSignal, wait = true): Promise<Admission> {
     if (this.sharing === 'all') return { lease: this.pool.share(era) }
     return { reservation: await this.pool.reserve(signal, wait) }
+  }
+
+  /**
+   * Whether the server answers, without keeping a client out: through the
+   * shared process (`all`), or a free or kept one. With every process busy
+   * serving clients, it is taken as answering: they are.
+   */
+  async health(): Promise<Health> {
+    if (this.pool.unhealthy)
+      return { ok: false, reason: 'the server keeps stopping' }
+    if (this.sharing === 'all') return probeServer(this.peer(undefined))
+    let admission: Admission
+    try {
+      admission = await this.admit('legacy', undefined, false)
+    } catch {
+      return { ok: true }
+    }
+    return probeServer(this.peer(admission))
   }
 
   /** An admitted client that never got as far as its server. */
@@ -599,4 +618,14 @@ export function refuseSession(
     },
     id: null,
   })
+}
+
+/** How a local server with pooled processes is probed, if it has them. */
+export const pooledHealth = (
+  source: Parameters<typeof localSupply>[0],
+  children: OwnedChildProcesses,
+  logger: Logger,
+) => {
+  const supply = localSupply(source, children, logger)
+  return supply && (() => supply.health())
 }

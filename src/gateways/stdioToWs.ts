@@ -17,7 +17,7 @@ import {
 import type { Mount } from '../lib/serve.js'
 import { announceGateway } from '../lib/gatewayListing.js'
 import { OwnedChildProcesses } from '../lib/ownedChildProcesses.js'
-import { prepareSupplies } from '../lib/processSupply.js'
+import { pooledHealth, prepareSupplies } from '../lib/processSupply.js'
 import type { UrlLimits } from '../config/cliForEntry.js'
 import { WsConnections } from './wsConnections.js'
 import { ChildHandoff } from '../lib/childHandoff.js'
@@ -124,6 +124,7 @@ export function stdioToWsMount(args: StdioToWsMountArgs): Required<Mount> {
     children,
     (quiet) => startServer(spawn, args, children, quiet, 'Health check'),
     logger,
+    pooledHealth(args, children, logger),
   )
   for (const ep of healthEndpoints) app.get(ep, healthHandler(health))
 

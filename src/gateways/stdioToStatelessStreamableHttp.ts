@@ -16,6 +16,7 @@ import {
   admitRequest,
   localSupply,
   prepareSupplies,
+  pooledHealth,
 } from '../lib/processSupply.js'
 import { modernRelayFor } from '../lib/modernHttp.js'
 import { streamableHttpApp } from '../lib/streamableHttpApp.js'
@@ -104,6 +105,7 @@ export function stdioToStatelessStreamableHttpMount(
       children,
       (quiet) => startServer(spawn, args, children, quiet, 'Health check'),
       logger,
+      pooledHealth(args, children, logger),
     ),
     apiKeys,
     logger,

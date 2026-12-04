@@ -12,7 +12,7 @@ import {
 import type { Mount } from '../lib/serve.js'
 import { announceGateway } from '../lib/gatewayListing.js'
 import { OwnedChildProcesses } from '../lib/ownedChildProcesses.js'
-import { prepareSupplies } from '../lib/processSupply.js'
+import { pooledHealth, prepareSupplies } from '../lib/processSupply.js'
 import type { UrlLimits } from '../config/cliForEntry.js'
 import { modernRelayFor } from '../lib/modernHttp.js'
 import { streamableHttpApp } from '../lib/streamableHttpApp.js'
@@ -104,6 +104,7 @@ export function stdioToStatefulStreamableHttpMount(
       children,
       (quiet) => startServer(spawn, args, children, quiet, 'Health check'),
       logger,
+      pooledHealth(args, children, logger),
     ),
     apiKeys,
     logger,

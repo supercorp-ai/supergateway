@@ -14,7 +14,8 @@
 // part of a file name, only the test files whose name has it.
 // Needs the tag v<version> (it is fetched if absent) and the network, for the
 // release's own dependencies. `npm run build` first; `npm run test:released`
-// does both.
+// does both. SUPERGATEWAY_TEST_SHARD=i/N runs only the i-th of N parts of the
+// files, as CI does.
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
@@ -37,6 +38,15 @@ const everyIntended = JSON.parse(
   readFileSync('tests/releasedTests.intended.json', 'utf8'),
 )
 const reporter = resolve('scripts/released-tests-reporter.mjs')
+const shard = process.env.SUPERGATEWAY_TEST_SHARD ?? '1/1'
+const [part, parts] = shard.split('/').map(Number)
+assert.ok(
+  Number.isInteger(part) &&
+    Number.isInteger(parts) &&
+    part >= 1 &&
+    part <= parts,
+  `Not a shard: ${shard}`,
+)
 
 const git = (...args) => execFileSync('git', args, { stdio: 'pipe' })
 function check(version) {
@@ -78,6 +88,11 @@ function check(version) {
       ),
     )
     .sort()
+    .filter((_, index) => index % parts === part - 1)
+  if (files.length === 0) {
+    console.log(`${version}: no test files in shard ${shard}`)
+    return 0
+  }
 
   function run(selected) {
     const { stdout, status } = spawnSync(

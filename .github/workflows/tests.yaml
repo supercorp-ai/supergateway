@@ -16,8 +16,8 @@ permissions:
   actions: write
 
 # A newer run for the same pull request replaces the older one: the older would
-# report on a commit nobody is going to merge, and holds the macOS runners
-# (five at a time, eight wanted by one run) while the newer waits. A run on
+# report on a commit nobody is going to merge, and holds runners while the
+# newer waits. A run on
 # main is never replaced: publishing looks for the run of the exact commit it
 # publishes.
 concurrency:
@@ -31,20 +31,27 @@ jobs:
   # on a developer's Mac until GW-015 showed what a single untested platform
   # hides — this keeps both directions covered. Windows runs it too, since #335
   # showed what leaving it out hid: every `--stdio` server there runs under
-  # cmd.exe, and stopping the shell had never stopped the server. It takes
-  # twice as long there, so it runs in two halves.
+  # cmd.exe, and stopping the shell had never stopped the server.
+  #
+  # Whole, it takes about 20 minutes, so it runs in parts at once.
   test:
-    name: Suite on Node ${{ matrix.node }} / ${{ matrix.os }}${{ matrix.shard && format(' ({0}/2)', matrix.shard) || '' }}
+    name: Suite on Node ${{ matrix.node }} / ${{ matrix.os }}${{ matrix.shards > 1 && format(' ({0}/{1})', matrix.shard, matrix.shards) || '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        node: [24]
         include:
-          - { os: windows-latest, node: 24, shard: 1 }
-          - { os: windows-latest, node: 24, shard: 2 }
+          - { os: ubuntu-latest, node: 24, shard: 1, shards: 3 }
+          - { os: ubuntu-latest, node: 24, shard: 2, shards: 3 }
+          - { os: ubuntu-latest, node: 24, shard: 3, shards: 3 }
+          - { os: macos-latest, node: 24, shard: 1, shards: 3 }
+          - { os: macos-latest, node: 24, shard: 2, shards: 3 }
+          - { os: macos-latest, node: 24, shard: 3, shards: 3 }
+          - { os: windows-latest, node: 24, shard: 1, shards: 4 }
+          - { os: windows-latest, node: 24, shard: 2, shards: 4 }
+          - { os: windows-latest, node: 24, shard: 3, shards: 4 }
+          - { os: windows-latest, node: 24, shard: 4, shards: 4 }
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -58,36 +65,41 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Formatting does not depend on the OS, and Windows checks files out
-      # with CRLF line endings, which Prettier reports.
+      # Formatting does not depend on the OS or the part, and Windows checks
+      # files out with CRLF line endings, which Prettier reports.
       - name: Check formatting
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.shard == 1
         run: npm run format:check
 
-      # `pretest` compiles first: over half the suite spawns dist/index.js, so a
-      # stale build would let the compiled CLI tests pass against old code.
-      - name: Run tests
+      # `npm test`'s own command, with a part of the files: an npm script
+      # cannot take a shard. The build comes first, as `pretest` does: over
+      # half the suite spawns dist/index.js, so a stale build would let the
+      # compiled CLI tests pass against old code.
+      - name: Run tests (part ${{ matrix.shard }} of ${{ matrix.shards }})
         if: runner.os != 'Windows'
         # Process-group regressions exercise the five-second escalation grace.
-        # The suite runs one file at a time, and took 18 of 20 minutes on Linux
-        # before the multi-server tests were added.
         timeout-minutes: 30
-        run: npm test
+        run: >-
+          npm run build &&
+          node --test --test-concurrency=1 --test-timeout=120000
+          --experimental-loader ts-node/esm --experimental-test-module-mocks
+          --test-shard=${{ matrix.shard }}/${{ matrix.shards }}
+          'tests/**/*.test.ts'
         env:
           # The ts-node typechecking loader aborts every file on Node 24.
           TS_NODE_TRANSPILE_ONLY: 'true'
 
       # npm runs scripts in cmd.exe there, which passes the test glob on with
-      # its quotes, and `npm test` cannot take a shard. The same suite, with
-      # the loader the compat job uses.
-      - name: Run tests (Windows, half ${{ matrix.shard }} of 2)
+      # its quotes. The same suite, with the loader the compat job uses.
+      - name: Run tests (Windows, part ${{ matrix.shard }} of ${{ matrix.shards }})
         if: runner.os == 'Windows'
         timeout-minutes: 30
         shell: bash
         run: >-
           npm run build &&
           node --import tsx --test --test-concurrency=1 --test-force-exit
-          --test-timeout=240000 --test-shard=${{ matrix.shard }}/2
+          --test-timeout=240000
+          --test-shard=${{ matrix.shard }}/${{ matrix.shards }}
           --experimental-test-module-mocks 'tests/**/*.test.ts'
         env:
           # A gateway's first start on a Windows runner can take seconds more.
@@ -165,12 +177,19 @@ jobs:
   # has nothing to measure it against. It has its own check
   # (`runs <id> assertions check`) for when the map has somewhere to live; until
   # then it is measured locally and quoted in the pull request.
+  #
+  # The suite is measured in three parts at once, each on its own runner, and
+  # the gate merges their runs into one before checking it: supercov merges
+  # runs of the same source measured on several machines, and the merged run
+  # counts exactly what one whole run does.
   coverage:
-    name: Coverage gate
+    name: Coverage (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
-    # The measured suite took 29 of 30 minutes once the multi-server tests
-    # were in, and the check after it was cut off.
-    timeout-minutes: 50
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -191,11 +210,53 @@ jobs:
       # 4.x measures in an isolated copy of the repository, which has no
       # dist/: the build runs inside the measured command, in that copy, so
       # the gateways the tests start are built from the measured source.
-      - name: Measure coverage
-        timeout-minutes: 40
-        run: npx -y supercov@4.30.3 -- sh -c "npm run build && node --import tsx --test --test-concurrency=1 --experimental-test-module-mocks 'tests/**/*.test.ts'"
+      - name: Measure coverage (part ${{ matrix.shard }} of 3)
+        timeout-minutes: 30
+        run: npx -y supercov@4.30.3 -- sh -c "npm run build && node --import tsx --test --test-concurrency=1 --experimental-test-module-mocks --test-shard=${{ matrix.shard }}/3 'tests/**/*.test.ts'"
         env:
           TS_NODE_TRANSPILE_ONLY: 'true'
+      # The run as recorded, for the gate. The query index is rebuilt from
+      # the rest wherever it is read, and is most of the size.
+      - name: Keep the run for the gate
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-run-${{ matrix.shard }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+          path: |
+            .supercov/runs
+            !.supercov/runs/**/query-index.v1.bin
+      - name: Stop the rest of the run (this job failed)
+        if: failure()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
+
+  coverage-gate:
+    name: Coverage gate
+    needs: coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: The three parts' runs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-run-*
+          merge-multiple: true
+          path: .supercov/runs
+      - name: Merge them into one run
+        run: npx -y supercov@4.30.3 merge
       - name: Enforce 100%
         run: >-
           npx -y supercov@4.30.3 runs latest check --per-file
@@ -354,13 +415,16 @@ jobs:
   # enforced. Only the first is a clean bill of health.
   #
   # See SDK-SECURITY.md and SDK-SUPPORT.md in supergateway-company.
+  #
+  # Each version's suite runs in two parts at once.
   sdk:
-    name: SDK ${{ matrix.sdk }}
+    name: SDK ${{ matrix.sdk }} (${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
+        shard: [1, 2]
         sdk:
           - '1.18.2'
           - '1.19.1'
@@ -389,12 +453,15 @@ jobs:
         run: npm ci
       - name: Install the SDK under test
         run: npm install --no-save @modelcontextprotocol/sdk@${{ matrix.sdk }}
-      - name: Run tests
+      # `npm test`'s own command, with a part of the files.
+      - name: Run tests (part ${{ matrix.shard }} of 2)
         # Process-group regressions exercise the five-second escalation grace.
-        # The suite runs one file at a time, and took 18 of 20 minutes on Linux
-        # before the multi-server tests were added.
         timeout-minutes: 30
-        run: npm test
+        run: >-
+          npm run build &&
+          node --test --test-concurrency=1 --test-timeout=120000
+          --experimental-loader ts-node/esm --experimental-test-module-mocks
+          --test-shard=${{ matrix.shard }}/2 'tests/**/*.test.ts'
         env:
           TS_NODE_TRANSPILE_ONLY: 'true'
       - name: Stop the rest of the run (this job failed)
@@ -457,12 +524,13 @@ jobs:
         run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
 
   released-tests:
-    name: The tests of ${{ matrix.release }} against this build
+    name: The tests of ${{ matrix.release }} against this build (${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
+        shard: [1, 2]
         release: ['4.0.0', '4.1.0', '4.2.0', '4.2.1', '4.2.2', '4.2.3', '4.2.4', '4.3.0', '4.3.1', '4.4.0']
     steps:
       - name: Checkout
@@ -479,6 +547,8 @@ jobs:
       - name: The release's end-to-end tests, unchanged
         timeout-minutes: 30
         run: node scripts/released-tests.mjs ${{ matrix.release }}
+        env:
+          SUPERGATEWAY_TEST_SHARD: ${{ matrix.shard }}/2
       - name: Stop the rest of the run (this job failed)
         if: failure()
         continue-on-error: true
@@ -492,21 +562,26 @@ jobs:
   # for reasons that have nothing to do with this gateway. Everything else runs,
   # including every end-to-end test that spawns the compiled CLI - which is the
   # part that catches platform differences, as GW-015 showed.
+  #
+  # In parts at once, as the suite is: two on Linux and macOS, three on
+  # Windows, where it is slowest.
   compat:
-    name: Compatible suite on Node ${{ matrix.node }} / ${{ matrix.os }}${{ matrix.shard && format(' ({0}/2)', matrix.shard) || '' }}
+    name: Compatible suite on Node ${{ matrix.node }} / ${{ matrix.os }}${{ matrix.shards > 1 && format(' ({0}/{1})', matrix.shard, matrix.shards) || '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
         node: [20, 22]
-        # It takes 34 minutes on Windows, so there it runs in two halves.
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        shard: [1, 2, 3]
         include:
-          - { os: windows-latest, node: 20, shard: 1 }
-          - { os: windows-latest, node: 20, shard: 2 }
-          - { os: windows-latest, node: 22, shard: 1 }
-          - { os: windows-latest, node: 22, shard: 2 }
+          - { os: ubuntu-latest, shards: 2 }
+          - { os: macos-latest, shards: 2 }
+          - { os: windows-latest, shards: 3 }
+        exclude:
+          - { os: ubuntu-latest, shard: 3 }
+          - { os: macos-latest, shard: 3 }
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -520,22 +595,27 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run the version-portable suite
+      # test:compat's own command, in bash (it lists its files with $(grep)),
+      # with a part of the files, which an npm script cannot take.
+      - name: Run the version-portable suite (part ${{ matrix.shard }} of ${{ matrix.shards }})
         if: runner.os != 'Windows'
         # Native lifecycle tests include the same shutdown grace as the full suite.
         timeout-minutes: 30
-        run: npm run test:compat
+        shell: bash
+        run: >-
+          npm run build &&
+          node --import tsx --test --test-concurrency=1
+          --test-shard=${{ matrix.shard }}/${{ matrix.shards }}
+          $(grep -L 'mock\.module\|observed-gateway' tests/*.test.ts)
 
-      # test:compat's own command, in bash (it lists its files with $(grep)),
-      # with a shard, which an npm script cannot take.
-      - name: Run the version-portable suite (Windows, half ${{ matrix.shard }} of 2)
+      - name: Run the version-portable suite (Windows, part ${{ matrix.shard }} of ${{ matrix.shards }})
         if: runner.os == 'Windows'
         timeout-minutes: 30
         shell: bash
         run: >-
           npm run build &&
           node --import tsx --test --test-concurrency=1
-          --test-shard=${{ matrix.shard }}/2
+          --test-shard=${{ matrix.shard }}/${{ matrix.shards }}
           $(grep -L 'mock\.module\|observed-gateway' tests/*.test.ts)
         env:
           # A gateway's first start on a Windows runner can take seconds more.
@@ -731,3 +811,34 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
+
+  # The one check branch protection requires: every job above, each matrix
+  # part included, passed. A required check is an exact job name, so it
+  # cannot follow the parts' names as their number changes; this one stays.
+  # A skipped or cancelled job is not a pass.
+  passed:
+    name: Tests passed
+    if: always()
+    needs:
+      - test
+      - lint
+      - coverage
+      - coverage-gate
+      - python-client
+      - sdk
+      - versions
+      - released-tests
+      - compat
+      - package
+      - smoke
+      - node18
+      - docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Every job passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e 'all(.[]; .result == "success")' > /dev/null

@@ -99,7 +99,7 @@ export function stdioToWsMount(args: StdioToWsMountArgs): Required<Mount> {
     apiKeys,
   })
 
-  const children = new OwnedChildProcesses(logger)
+  const children = new OwnedChildProcesses(logger, args.hooks?.processExit)
   prepareSupplies(args, children, logger)
   const connections = new WsConnections(
     args,
@@ -126,6 +126,7 @@ export function stdioToWsMount(args: StdioToWsMountArgs): Required<Mount> {
     (quiet) => startServer(spawn, args, children, quiet, 'Health check'),
     logger,
     pooledHealth(args, children, logger),
+    args.hooks?.healthChange,
   )
   for (const ep of healthEndpoints) app.get(ep, healthHandler(health))
 

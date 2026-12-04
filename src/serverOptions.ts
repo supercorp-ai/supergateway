@@ -3,6 +3,7 @@ import type { ChildCommand } from './lib/childCommand.js'
 import type { Logger } from './types.js'
 import type { ServerSource } from './lib/serverSource.js'
 import type { MemberServer } from './config/cliConfig.js'
+import type { ServerHooks } from './lib/hooks.js'
 import type { UrlLimits } from './config/cliForEntry.js'
 import type { ProcessOptions } from './config/configTypes.js'
 import { parseUpstreamUrl } from './lib/urlCredentials.js'
@@ -34,6 +35,8 @@ type ServerOptions = Listening & {
   path?: string
   /** Announced with the server's settings when it has the port to itself. */
   port?: number
+  /** The library's hooks, bound to this server. */
+  hooks?: ServerHooks
 }
 
 // The server a listening gateway serves: the --stdio command, or the --sse
@@ -142,9 +145,16 @@ const responseHeaders = (source: ServerSource, argv: Cli, logger: Logger) =>
 const listenerArgs = (
   argv: Cli,
   logger: Logger,
-  { host, apiKeys, path, warnUnauthenticated, warnBrowsers }: ServerOptions,
+  {
+    host,
+    apiKeys,
+    path,
+    warnUnauthenticated,
+    warnBrowsers,
+    hooks,
+  }: ServerOptions,
 ) => {
-  const source = serverOf(argv, logger)
+  const source = { ...serverOf(argv, logger), hooks }
   return {
     source,
     shared: {

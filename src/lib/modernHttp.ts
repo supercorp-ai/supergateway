@@ -3,6 +3,7 @@ import type { OwnedChildProcesses } from './ownedChildProcesses.js'
 import type { Logger } from '../types.js'
 import type { ProcessOptions } from '../config/configTypes.js'
 import { TimedModernChild } from './requestTimeout.js'
+import { type ServerHooks, HookedModernChild } from './hooks.js'
 import {
   admitOrRefuse,
   supplyOf,
@@ -46,6 +47,8 @@ export function createModernHttp(
     toolNames?: ToolNames
     /** How long a request may take: only a config file sets it. */
     requestTimeout?: number
+    /** The library's message hook, bound to this server. */
+    hook?: ServerHooks['message']
     children: OwnedChildProcesses
     logger: Logger
   } & (
@@ -65,12 +68,16 @@ export function createModernHttp(
       }
   ),
 ) {
-  const { toolNames, children, logger, requestTimeout } = args
-  // A new request's server, with its requests timed if the file says so.
-  const timed = (child: ModernChild): ModernChild =>
-    requestTimeout === undefined
-      ? child
-      : new TimedModernChild(child, requestTimeout)
+  const { toolNames, children, logger, requestTimeout, hook } = args
+  // A new request's server, with its requests timed if the file says so,
+  // and passing the library's hook, outermost, if it has one.
+  const timed = (child: ModernChild): ModernChild => {
+    const clocked =
+      requestTimeout === undefined
+        ? child
+        : new TimedModernChild(child, requestTimeout)
+    return hook ? new HookedModernChild(clocked, hook) : clocked
+  }
   // A local server's pool, when its settings keep, share or limit processes.
   const supply = args.stdioCmd !== undefined ? args.supply : undefined
   // A local server is sent whatever its client sends. A remote one, or
@@ -176,7 +183,8 @@ export function modernRelayFor(
   logger: Logger,
 ) {
   const { toolNames, requestTimeout } = source
-  const common = { toolNames, requestTimeout, children, logger }
+  const hook = source.hooks?.message
+  const common = { toolNames, requestTimeout, hook, children, logger }
   // "Given", not "non-empty": the library entry points take an empty
   // command, which fails when it is started, as it always has.
   if (source.stdioCmd !== undefined)

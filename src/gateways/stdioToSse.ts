@@ -114,7 +114,7 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
     apiKeys,
   })
 
-  const children = new OwnedChildProcesses(logger)
+  const children = new OwnedChildProcesses(logger, args.hooks?.processExit)
   prepareSupplies(args, children, logger)
   const handoff = new ChildHandoff(logger)
   const health = serverHealthOf(
@@ -123,6 +123,7 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
     (quiet) => startServer(spawn, args, children, quiet, 'Health check'),
     logger,
     pooledHealth(args, children, logger),
+    args.hooks?.healthChange,
   )
 
   // One `Server` per session, not one per process.

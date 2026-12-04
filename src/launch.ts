@@ -16,6 +16,7 @@ import { type Mount, listenAlone, serveMounts } from './lib/serve.js'
 import { onStdio } from './stdioOutput.js'
 import type { BridgeLifecycle } from './lib/stdioBridge.js'
 import { corsOrigin } from './lib/corsOrigin.js'
+import { type ServerHooks, hookedMount } from './lib/hooks.js'
 import { OwnedChildProcesses } from './lib/ownedChildProcesses.js'
 import { type ServerStatus, serverStatus } from './lib/serverStatus.js'
 import {
@@ -49,6 +50,8 @@ export interface Host {
    * exits with. `server` names it when it is served beside others.
    */
   bridgeExited(code: number, server: string | undefined): void
+  /** The library's hooks for a server, bound to its name; none for the CLI. */
+  hooksFor?(server: string): ServerHooks
 }
 
 /** A run, checked, with its loggers and each server's keys. */
@@ -143,6 +146,11 @@ export async function launch(
     warnBrowsers,
   }
 
+  // A mount whose requests pass the library's request hook, if it has one.
+  const hooked = (server: KeyedServer, mount: Mount) => {
+    const request = host.hooksFor?.(server.name).request
+    return request ? hookedMount(mount, request) : mount
+  }
   let stopBridge: (() => Promise<void>) | undefined
   // A bridge's own server processes: a combined one's; none for a remote.
   let bridgeChildren = new OwnedChildProcesses(logger)
@@ -173,11 +181,15 @@ export async function launch(
     const [server] = servers
     if (argv.outputTransport !== 'stdio') {
       // A server alone on the port, as its own gateway function serves it.
-      const mount = mountOf(argv, logger, {
-        host: checked.host,
-        apiKeys: server.apiKeys,
-        port: argv.port,
-      })
+      const mount = hooked(
+        server,
+        mountOf(argv, logger, {
+          host: checked.host,
+          apiKeys: server.apiKeys,
+          port: argv.port,
+          hooks: host.hooksFor?.(server.name),
+        }),
+      )
       mounted.set(server, mount)
       host.registerShutdown(mount.close, true)
       let listener!: Server
@@ -209,11 +221,15 @@ export async function launch(
     .map((server) => {
       server.logger.info(`  - path: ${server.path}`)
       server.logger.info(`  - outputTransport: ${server.argv.outputTransport}`)
-      const mount = mountOf(server.argv, server.logger, {
-        host: checked.host,
-        apiKeys: server.apiKeys,
-        path: server.path,
-      })
+      const mount = hooked(
+        server,
+        mountOf(server.argv, server.logger, {
+          host: checked.host,
+          apiKeys: server.apiKeys,
+          path: server.path,
+          hooks: host.hooksFor?.(server.name),
+        }),
+      )
       mounted.set(server, mount)
       return mount
     })

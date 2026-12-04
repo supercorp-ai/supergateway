@@ -30,6 +30,7 @@ import { jsonLine } from './lib/jsonLogger.js'
 import { watchProcess } from './lib/exitWithProcess.js'
 import { printableConfig } from './config/printableConfig.js'
 import type { ServerStatus } from './lib/serverStatus.js'
+import type { HookRequest, Refusal, ServerHooks } from './lib/hooks.js'
 import { streamableHttpToStdio as streamableHttpBridge } from './gateways/streamableHttpToStdio.js'
 import { sseToStdio as sseBridge } from './gateways/sseToStdio.js'
 import type { Logger } from './types.js'
@@ -146,7 +147,74 @@ export interface SupergatewayConfig extends SupergatewayEndpointConfig {
   [clientOnlyKey: string]: unknown
 }
 
-export interface SupergatewayOptions {
+/** What a hook that can refuse returns to refuse; nothing to let it pass. */
+export type SupergatewayVerdict =
+  | void
+  | undefined
+  | {
+      refuse: {
+        /** For a request: the HTTP status, 403 unless given. */
+        status?: number
+        /** For a message: the JSON-RPC error code, -32000 unless given. */
+        code?: number
+        message: string
+      }
+    }
+
+/**
+ * Functions the gateway calls as it serves, given with the options. None is
+ * a command-line flag. Each is told which server it is about by name.
+ *
+ * `onRequest` and `onMessage` can refuse, and are awaited: what they are
+ * about waits for them. A hook that throws refuses with a fixed message,
+ * never its own error's, which could hold a secret. The others only observe:
+ * what they throw is logged.
+ */
+export interface SupergatewayHooks {
+  /**
+   * Every HTTP request to a server's routes, and every WebSocket upgrade,
+   * before anything is done with it. The gateway's own health endpoints,
+   * shared by several servers, are no server's and are not shown.
+   */
+  onRequest?(request: {
+    server: string
+    method: string
+    path: string
+    headers: Record<string, string | string[] | undefined>
+    remoteAddress: string | undefined
+  }): SupergatewayVerdict | Promise<SupergatewayVerdict>
+  /**
+   * Every JSON-RPC message between a client and a server, both ways, as the
+   * client sees it (tool names renamed). One to the server can be refused: a
+   * request is then answered with an error under its id, and a notification
+   * dropped. Messages to the server wait for it, in order; messages to the
+   * client are delivered without waiting, and can't be refused or changed.
+   * A server on stdio output is not shown yet.
+   */
+  onMessage?(message: {
+    server: string
+    direction: 'toServer' | 'toClient'
+    message: Record<string, unknown>
+  }): SupergatewayVerdict | Promise<SupergatewayVerdict>
+  /** One of a server's processes exited. */
+  onProcessExit?(exit: {
+    server: string
+    pid: number | undefined
+    code: number | null
+    signal: string | null
+  }): void
+  /**
+   * The health check (`healthCheck: "server"`) found a server healthy or
+   * unhealthy, as it last was not: its first result, then each change.
+   */
+  onHealthChange?(health: {
+    server: string
+    healthy: boolean
+    error?: string
+  }): void
+}
+
+export interface SupergatewayOptions extends SupergatewayHooks {
   /**
    * Where `${VAR}` in a config, `SUPERGATEWAY_API_KEY` and
    * `SUPERGATEWAY_API_KEY_FILE` are read from, as the command line reads
@@ -227,6 +295,73 @@ const loggerOf = (
   }
 }
 
+/** The caller's hooks for one server: named, and with their errors handled. */
+function hooksOf(
+  hooks: SupergatewayHooks,
+  server: string,
+  logger: Logger,
+): ServerHooks {
+  const { onRequest, onMessage, onProcessExit, onHealthChange } = hooks
+  // A hook's error is the caller's to see, in its logger; a client is told
+  // only that it was refused, never the error, which could hold a secret.
+  const refusing = async (
+    hook: string,
+    call: () => SupergatewayVerdict | Promise<SupergatewayVerdict>,
+    failure: Refusal,
+  ): Promise<Refusal | undefined> => {
+    try {
+      // Anything else returned lets it pass, as nothing does.
+      return ((await call()) as { refuse?: Refusal } | undefined)?.refuse
+    } catch (error) {
+      logger.error(`The ${hook} hook failed:`, error)
+      return failure
+    }
+  }
+  const observing = (hook: string, call: () => void) => {
+    try {
+      call()
+    } catch (error) {
+      logger.error(`The ${hook} hook failed:`, error)
+    }
+  }
+  return {
+    ...(onRequest && {
+      request: (request: HookRequest) =>
+        refusing('onRequest', () => onRequest({ server, ...request }), {
+          status: 500,
+          message: 'The request could not be checked',
+        }),
+    }),
+    ...(onMessage && {
+      message: (direction: 'toServer' | 'toClient', message: object) =>
+        refusing(
+          'onMessage',
+          () =>
+            onMessage({
+              server,
+              direction,
+              message: message as Record<string, unknown>,
+            }),
+          { code: -32603, message: 'The message could not be checked' },
+        ),
+    }),
+    ...(onProcessExit && {
+      processExit: (exit: {
+        pid: number | undefined
+        code: number | null
+        signal: string | null
+      }) =>
+        observing('onProcessExit', () => onProcessExit({ server, ...exit })),
+    }),
+    ...(onHealthChange && {
+      healthChange: (health: { healthy: boolean; error?: string }) =>
+        observing('onHealthChange', () =>
+          onHealthChange({ server, ...health }),
+        ),
+    }),
+  }
+}
+
 /**
  * The flags read as the command line would read them, and checked as it
  * checks them before starting anything. Throws the command line's error.
@@ -302,6 +437,8 @@ export async function startSupergateway(
     // The server on stdio stopped serving: the gateway closes, as the
     // command line exits.
     bridgeExited: () => void close(),
+    hooksFor: (server) =>
+      hooksOf(options, server, loggerOf(given, argv, server)),
   }
   const prepared = prepare(
     run,

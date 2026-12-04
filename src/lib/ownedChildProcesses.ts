@@ -1,6 +1,7 @@
 import type { ChildProcessWithoutNullStreams } from 'child_process'
 import childProcess from 'node:child_process'
 import type { Logger } from '../types.js'
+import type { ServerHooks } from './hooks.js'
 
 // A wrapper's exit does not imply its descendants exited. Keep ownership until
 // the process group disappears, or until the bounded escalation has run.
@@ -36,7 +37,11 @@ export class OwnedChildProcesses {
     detached: process.platform !== 'win32',
   }
 
-  constructor(private readonly logger: Logger) {}
+  constructor(
+    private readonly logger: Logger,
+    /** Told of each process's exit: the library's hook, if it has one. */
+    private readonly exited: NonNullable<ServerHooks['processExit']> = () => {},
+  ) {}
 
   own(
     child: ChildProcessWithoutNullStreams,
@@ -107,6 +112,7 @@ export class OwnedChildProcesses {
     child.once('exit', (code, exitSignal) => {
       this.started.delete(child)
       this.lastExit = { code, signal: exitSignal, at: new Date().toISOString() }
+      this.exited({ pid, code, signal: exitSignal })
       void stop()
     })
     return stop

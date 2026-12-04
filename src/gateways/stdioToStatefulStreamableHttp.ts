@@ -91,7 +91,7 @@ export function stdioToStatefulStreamableHttpMount(
     `  - Session timeout: ${sessionTimeout ? `${sessionTimeout}ms` : 'disabled'}`,
   )
 
-  const children = new OwnedChildProcesses(logger)
+  const children = new OwnedChildProcesses(logger, args.hooks?.processExit)
   prepareSupplies(args, children, logger)
   const modern = modernRelayFor(args, children, logger)
 
@@ -101,6 +101,7 @@ export function stdioToStatefulStreamableHttpMount(
     (quiet) => startServer(spawn, args, children, quiet, 'Health check'),
     logger,
     pooledHealth(args, children, logger),
+    args.hooks?.healthChange,
   )
   const app = streamableHttpApp(express, cors, {
     headers,

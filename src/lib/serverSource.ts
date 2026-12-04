@@ -14,6 +14,7 @@ import { combinedPeer } from './combinedPeer.js'
 import type { ProcessOptions } from '../config/configTypes.js'
 import { supplyOf, type Admission } from './processSupply.js'
 import { timedPeer } from './requestTimeout.js'
+import { type ServerHooks, hookedPeer } from './hooks.js'
 
 /**
  * The MCP server a listening gateway serves: a command it starts for each
@@ -37,6 +38,8 @@ export type ServerSource = (
   toolNames?: ToolNames
   /** How long a client's request may take: only a config file sets it. */
   requestTimeout?: number
+  /** The library's hooks, bound to this server; none from a command line. */
+  hooks?: ServerHooks
 }
 
 /** The servers combined on one entry's URL, in the order the config lists them. */
@@ -87,9 +90,14 @@ export function startServer(
   const named = source.toolNames
     ? toolNamesPeer(start, source.toolNames)
     : start
-  return source.requestTimeout === undefined
-    ? named
-    : timedPeer(named, source.requestTimeout)
+  const timed =
+    source.requestTimeout === undefined
+      ? named
+      : timedPeer(named, source.requestTimeout)
+  // Outermost, so the hook sees what the client sees, and a refused request
+  // starts no clock.
+  const hook = source.hooks?.message
+  return hook ? hookedPeer(timed, hook) : timed
 }
 
 function serverPeer(

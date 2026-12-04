@@ -77,6 +77,18 @@ export interface Lease<P extends PoolProcess> {
   release(reusable: boolean): void
 }
 
+/**
+ * Room under the cap for one client, before it is known which process will
+ * serve it: a session is admitted when it connects, but its handshake, which
+ * decides which kept process fits, comes later.
+ */
+export interface Reservation<P extends PoolProcess> {
+  /** The process for this handshake: a kept one that made it, or a new one. */
+  bind(key: string | undefined): Lease<P>
+  /** Not needed after all: the room goes to the next client. */
+  cancel(): void
+}
+
 // Restarts allowed within the window before a pool gives up on a process.
 export const RESTART_LIMIT = 5
 export const RESTART_WINDOW_MS = 60_000
@@ -96,9 +108,7 @@ interface Held<P extends PoolProcess> extends Slot<P> {
 }
 
 interface Waiter<P extends PoolProcess> {
-  key: string | undefined
-  reuse: boolean
-  resolve: (lease: Lease<P>) => void
+  resolve: (reservation: Reservation<P>) => void
   reject: (error: Error) => void
   timer: NodeJS.Timeout
   cleanup: () => void
@@ -109,6 +119,8 @@ export interface PoolOptions<P extends PoolProcess> {
   spawn: () => P
   /** Whether every client shares the processes (`all`). */
   shared: boolean
+  /** Whether a released process is kept for the next client (`sequential`). */
+  reuse: boolean
   settings: PoolSettings
   logger: Logger
   /** Names the pool in its log lines: the entry, or entry and server. */
@@ -130,6 +142,8 @@ export interface PoolOptions<P extends PoolProcess> {
 export class ProcessPool<P extends PoolProcess> {
   private readonly held = new Set<Held<P>>()
   private readonly waiting: Waiter<P>[] = []
+  // Room given to clients that have not yet bound a process.
+  private reserved = 0
   private readonly restarts: number[] = []
   private memoryTimer?: NodeJS.Timeout
   private closed = false
@@ -152,9 +166,12 @@ export class ProcessPool<P extends PoolProcess> {
     return this.options.settings
   }
 
+  // Busy processes and reservations against the cap. An idle process never
+  // keeps a client out: it is reused, or stopped to make room.
   private get full() {
     const { max } = this.settings
-    return max !== undefined && this.held.size >= max
+    const busy = [...this.held].filter((slot) => slot.holders > 0).length
+    return max !== undefined && busy + this.reserved >= max
   }
 
   private get window() {
@@ -167,20 +184,18 @@ export class ProcessPool<P extends PoolProcess> {
   }
 
   /**
-   * A process for one client alone. With `reuse`, a kept process that made
-   * the same handshake (`key`), or none yet, serves it; otherwise a new one
-   * is started, waiting for room under the cap if there is none.
+   * Room for one client under the cap, now or once some is freed; refused
+   * when too many already wait, the wait is too long, or the client leaves.
    */
-  lease(
-    key: string | undefined,
-    { reuse, signal }: { reuse: boolean; signal?: AbortSignal },
-  ): Promise<Lease<P>> {
+  reserve(signal?: AbortSignal): Promise<Reservation<P>> {
     if (this.closed) return Promise.reject(new PoolAborted('Shutting down'))
-    const kept = reuse ? this.idleFor(key) : undefined
-    if (kept) return Promise.resolve(this.take(kept, key, false, true))
-    if (!this.full || this.evictIdle())
-      return Promise.resolve(this.take(this.start(key), key, true, reuse))
-    return this.wait(key, reuse, signal)
+    if (!this.full) return Promise.resolve(this.grant())
+    return this.wait(signal)
+  }
+
+  /** A process for one client alone, with this handshake. */
+  async lease(key: string | undefined, signal?: AbortSignal) {
+    return (await this.reserve(signal)).bind(key)
   }
 
   /**
@@ -199,11 +214,37 @@ export class ProcessPool<P extends PoolProcess> {
       (slot) => !slot.retired && (slot.key === undefined || slot.key === key),
     )
     const unclaimed = open.find((slot) => slot.key === undefined)
-    if (unclaimed) return this.take(unclaimed, key, false, true)
+    if (unclaimed) return this.take(unclaimed, key, false)
     if (open.length < (this.settings.max ?? 1))
-      return this.take(this.start(key), key, true, true)
+      return this.take(this.start(key), key, true)
     const least = open.reduce((a, b) => (b.holders < a.holders ? b : a))
-    return this.take(least, key, false, true)
+    return this.take(least, key, false)
+  }
+
+  private grant(): Reservation<P> {
+    this.reserved++
+    let used = false
+    const done = () => {
+      if (used) return false
+      used = true
+      this.reserved--
+      return true
+    }
+    return {
+      bind: (key) => {
+        if (!done()) throw new Error('A reservation is bound once')
+        const kept = this.options.reuse ? this.idleFor(key) : undefined
+        if (kept) return this.take(kept, key, false)
+        // Busy and reserved processes are within the cap, so when the pool
+        // holds as many as it may, one of them is idle and can go.
+        const { max } = this.settings
+        if (max !== undefined && this.held.size >= max) this.evictIdle()
+        return this.take(this.start(key), key, true)
+      },
+      cancel: () => {
+        if (done()) this.serveWaiting()
+      },
+    }
   }
 
   // An idle, reusable process that made this handshake, or none yet.
@@ -217,13 +258,13 @@ export class ProcessPool<P extends PoolProcess> {
     )
   }
 
-  // Stops an idle process to make room for another; whether there was one.
+  // Stops an idle process to make room for another. Only `bind` asks, when
+  // the pool holds as many as it may: busy and reserved are within the cap,
+  // so one of them is idle.
   private evictIdle() {
-    const idle = [...this.held].find((slot) => slot.holders === 0)
-    if (!idle) return false
+    const idle = [...this.held].find((slot) => slot.holders === 0)!
     this.remove(idle)
     void idle.process.stop()
-    return true
   }
 
   private start(key: string | undefined): Held<P> {
@@ -306,12 +347,10 @@ export class ProcessPool<P extends PoolProcess> {
     }, wait).unref()
   }
 
-  // `reuse`: whether the slot may be kept for another client once released.
   private take(
     slot: Held<P>,
     key: string | undefined,
     fresh: boolean,
-    reuse: boolean,
   ): Lease<P> {
     clearTimeout(slot.idle)
     slot.holders++
@@ -328,7 +367,7 @@ export class ProcessPool<P extends PoolProcess> {
       release: (reusable: boolean) => {
         if (released) return
         released = true
-        this.release(slot, reusable && reuse)
+        this.release(slot, reusable)
       },
     }
   }
@@ -341,17 +380,17 @@ export class ProcessPool<P extends PoolProcess> {
       if (slot.retired && slot.holders === 0) this.stopSlot(slot)
       return
     }
-    if (!reusable || slot.retired) {
+    if (!this.options.reuse || !reusable || slot.retired) {
       this.stopSlot(slot)
       return
     }
-    // Kept for the next client: a waiting one first.
-    if (this.serveWaiting()) return
     const { idleTimeout, min } = this.settings
     if (idleTimeout !== undefined)
       slot.idle = setTimeout(() => {
         if (this.held.size > min) this.stopSlot(slot)
       }, idleTimeout)
+    // Kept, and the room it held is free for a waiting client.
+    this.serveWaiting()
   }
 
   private retire(slot: Held<P>, why: string) {
@@ -383,7 +422,7 @@ export class ProcessPool<P extends PoolProcess> {
     while (this.held.size < this.settings.min) this.start(undefined)
   }
 
-  private wait(key: string | undefined, reuse: boolean, signal?: AbortSignal) {
+  private wait(signal?: AbortSignal) {
     const { maxQueued, queueTimeout } = this.settings
     const retryAfter = Math.max(1, Math.ceil(queueTimeout / 1000))
     if (maxQueued !== undefined && this.waiting.length >= maxQueued)
@@ -395,10 +434,8 @@ export class ProcessPool<P extends PoolProcess> {
       )
     if (signal?.aborted)
       return Promise.reject(new PoolAborted('The client left'))
-    return new Promise<Lease<P>>((resolve, reject) => {
+    return new Promise<Reservation<P>>((resolve, reject) => {
       const waiter: Waiter<P> = {
-        key,
-        reuse,
         resolve,
         reject,
         timer: setTimeout(() => {
@@ -430,26 +467,13 @@ export class ProcessPool<P extends PoolProcess> {
     this.waiting.splice(this.waiting.indexOf(waiter), 1)
   }
 
-  // Gives the first waiting lease a process; whether there was one waiting.
-  //
-  // It is called only just after a process was freed: released to be kept,
-  // so idle (in a pool that reuses, where every lease reuses), or stopped or
-  // gone, so there is room. `refill` can take that room back only up to
-  // `min`, with processes that made no handshake yet, which any lease in a
-  // pool that keeps processes takes. So a waiting lease always gets one: the
-  // idle process for its handshake, or a new one, made room for by stopping
-  // an idle process kept for another handshake when the pool is full.
-  private serveWaiting(): boolean {
-    const [next] = this.waiting
-    if (!next) return false
-    const kept = next.reuse ? this.idleFor(next.key) : undefined
-    if (!kept && this.full) this.evictIdle()
-    const lease = kept
-      ? this.take(kept, next.key, false, true)
-      : this.take(this.start(next.key), next.key, true, next.reuse)
-    this.dequeue(next)
-    next.resolve(lease)
-    return true
+  // Room was freed: waiting clients get it, first come first served.
+  private serveWaiting() {
+    while (this.waiting.length && !this.full) {
+      const [next] = this.waiting
+      this.dequeue(next)
+      next.resolve(this.grant())
+    }
   }
 
   // Measures each process while any runs, if a limit is set.

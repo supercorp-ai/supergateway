@@ -10,7 +10,7 @@ import './lib/webCrypto.js'
 import { readFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
-import { parseCli, inputTransportOf } from './cli.js'
+import { parseCli, inputTransportOf, sessionTimeoutOf } from './cli.js'
 import {
   type Invocation,
   type Sources,
@@ -287,6 +287,17 @@ export async function startSupergateway(
   const servers = keyedServers(run, argv, logger, loggerFor, checked.apiKeys)
   if (!several && isOnStdio(servers[0]) && input === 'stdio' && !argv.combined)
     throw failure(`stdio→${argv.outputTransport} not supported`)
+  // The command line checks this as it starts the server, and exits; the
+  // library refuses it before starting anything instead.
+  const timeout = servers
+    .filter(
+      (server) =>
+        server.argv.outputTransport === 'streamableHttp' &&
+        server.argv.stateful,
+    )
+    .map((server) => sessionTimeoutOf(server.argv))
+    .find((checked) => 'error' in checked)
+  if (timeout) throw failure((timeout as { error: string }).error)
   announceStart(logger, run, argv, host, pid)
 
   const bridged = servers.find(isOnStdio)

@@ -483,6 +483,15 @@ test('refuses what the command line refuses, before starting anything', async ()
     /^stdio→stdio not supported$/,
   )
   await refused(
+    {
+      stdio: 'x',
+      outputTransport: 'streamableHttp',
+      stateful: true,
+      sessionTimeout: -1,
+    },
+    /^`sessionTimeout` must be a positive number, received: -1$/,
+  )
+  await refused(
     { stdio: 'x', toolName: 'nope' },
     /^--toolName "nope" needs the tool's own name/,
   )
@@ -541,6 +550,23 @@ test('refuses what the command line refuses, before starting anything', async ()
   )
   await refused({ streamableHttp: 'not a url' }, /not a url|Invalid URL/)
 })
+
+test(
+  'sessionTimeout is read only where the command line reads it: stateful Streamable HTTP',
+  options,
+  async (t) => {
+    for (const flags of [
+      { outputTransport: 'streamableHttp', stateful: false },
+      { outputTransport: 'sse', stateful: true },
+    ] as const)
+      await started(t, {
+        stdio: mockCommand,
+        ...local,
+        ...flags,
+        sessionTimeout: -1,
+      })
+  },
+)
 
 test(
   'a port already in use rejects, and stops what it started',

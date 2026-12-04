@@ -43,6 +43,11 @@ for (const [name, args, endpoint] of [
       '127.0.0.1',
     ])
     await gateway.ready()
+    // The endpoint line follows "Listening on port", and can arrive later.
+    await gateway.waitFor(
+      () => /endpoint: \S+\n/.test(gateway.output() + gateway.errors()),
+      'log its endpoint',
+    )
     const log = gateway.output() + gateway.errors()
     const port = boundPort(log)
     // The startup listing still shows the setting as given.
@@ -82,6 +87,10 @@ test(
     )
     const gateway = launchGateway(t, ['--config', file])
     await gateway.ready()
+    await gateway.waitFor(
+      () => /\/b\/mcp\n/.test(gateway.output() + gateway.errors()),
+      'log both endpoints',
+    )
     const log = gateway.output() + gateway.errors()
     const port = boundPort(log)
     for (const path of ['/a/mcp', '/b/mcp']) {

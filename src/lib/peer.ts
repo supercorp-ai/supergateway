@@ -42,8 +42,18 @@ export const processPeer =
   (
     child: ChildProcessWithoutNullStreams,
     stop: () => Promise<void>,
+    startTimeoutMs?: number,
   ): StartPeer =>
   (owner) => {
+    const starting = startWatch(startTimeoutMs, () => {
+      owner.failure(
+        'process',
+        new Error(
+          `The server did not answer within ${startTimeoutMs} ms of its first request (processStartTimeout)`,
+        ),
+      )
+      void stop()
+    })
     child.on('error', (err) => owner.failure('process', err))
     child.stdin.on('error', (err) => owner.failure('stdin', err))
     child.on('exit', (code, signal) => owner.exit(code, signal))
@@ -52,6 +62,7 @@ export const processPeer =
     child.stdout.on('data', (chunk: Buffer) => {
       lines.push(decoder.write(chunk)).forEach((line) => {
         if (!line.trim()) return
+        starting.answered()
         try {
           owner.message(JSON.parse(line), line)
         } catch {
@@ -63,8 +74,12 @@ export const processPeer =
     child.stderr.on('data', (chunk: Buffer) =>
       owner.stderr(chunk.toString('utf8')),
     )
+    child.once('exit', () => starting.answered())
     return {
-      write: (message) => child.stdin.write(JSON.stringify(message) + '\n'),
+      write: (message) => {
+        starting.asked(message)
+        child.stdin.write(JSON.stringify(message) + '\n')
+      },
       end: () => child.stdin.end(),
       stop,
       get gone() {
@@ -72,3 +87,26 @@ export const processPeer =
       },
     }
   }
+
+/**
+ * `processStartTimeout`: from the first request written to a server until it
+ * says anything. A server kept ready says nothing until asked, so the clock
+ * starts with the first request, not at spawn. Without a timeout, nothing.
+ */
+export function startWatch(timeoutMs: number | undefined, late: () => void) {
+  let timer: NodeJS.Timeout | undefined
+  let done = timeoutMs === undefined
+  return {
+    asked(message: JSONRPCMessage) {
+      if (done || timer || !('id' in message && 'method' in message)) return
+      timer = setTimeout(() => {
+        done = true
+        late()
+      }, timeoutMs)
+    },
+    answered() {
+      done = true
+      clearTimeout(timer)
+    },
+  }
+}

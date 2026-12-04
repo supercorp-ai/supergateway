@@ -1,6 +1,7 @@
 import type { ToolNames } from './toolNames.js'
 import type { OwnedChildProcesses } from './ownedChildProcesses.js'
 import type { Logger } from '../types.js'
+import type { ProcessOptions } from '../config/configTypes.js'
 import type { ChildCommand } from './childCommand.js'
 import type { RemoteServer } from './upstreamPeer.js'
 import {
@@ -39,7 +40,12 @@ export function createModernHttp(
     children: OwnedChildProcesses
     logger: Logger
   } & (
-    | { stdioCmd: ChildCommand; upstream?: undefined; combined?: undefined }
+    | {
+        stdioCmd: ChildCommand
+        processes?: ProcessOptions
+        upstream?: undefined
+        combined?: undefined
+      }
     | { upstream: RemoteServer; stdioCmd?: undefined; combined?: undefined }
     | {
         combined: CombinedModernEntry
@@ -60,7 +66,12 @@ export function createModernHttp(
   // server, or the servers combined, told what the client's request declared.
   const childFor = (req: Request): ModernChild => {
     if (args.stdioCmd !== undefined)
-      return new OwnedStdioTransport(args.stdioCmd, children, logger)
+      return new OwnedStdioTransport(
+        args.stdioCmd,
+        children,
+        logger,
+        args.processes,
+      )
     const declared = {
       version: headerValue(req)('mcp-protocol-version'),
       params: paramHeaders(req),
@@ -142,7 +153,11 @@ export function modernRelayFor(
   // "Given", not "non-empty": the library entry points take an empty
   // command, which fails when it is started, as it always has.
   if (source.stdioCmd !== undefined)
-    return createModernHttp({ stdioCmd: source.stdioCmd, ...common })
+    return createModernHttp({
+      stdioCmd: source.stdioCmd,
+      processes: source.processes,
+      ...common,
+    })
   if (source.combined)
     return createModernHttp({
       combined: {
@@ -173,7 +188,8 @@ const modernMember = (
     return {
       name,
       toolNames,
-      child: () => new OwnedStdioTransport(stdioCmd, children, logger),
+      child: () =>
+        new OwnedStdioTransport(stdioCmd, children, logger, member.processes),
     }
   // The loader combines servers one level deep, so it is a remote one.
   return upstream!.type === 'streamableHttp'

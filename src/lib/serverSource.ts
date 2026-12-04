@@ -11,6 +11,7 @@ import { describeHeaders } from './headers.js'
 import { upstreamPeer, type RemoteServer } from './upstreamPeer.js'
 import { toolNamesPeer, type ToolNames } from './toolNames.js'
 import { combinedPeer } from './combinedPeer.js'
+import type { ProcessOptions } from '../config/configTypes.js'
 
 /**
  * The MCP server a listening gateway serves: a command it starts for each
@@ -19,7 +20,13 @@ import { combinedPeer } from './combinedPeer.js'
  * client sees of it.
  */
 export type ServerSource = (
-  | { stdioCmd: ChildCommand; upstream?: undefined; combined?: undefined }
+  | {
+      stdioCmd: ChildCommand
+      /** How its processes run: only a config file (or the library) sets it. */
+      processes?: ProcessOptions
+      upstream?: undefined
+      combined?: undefined
+    }
   | { upstream: RemoteServer; stdioCmd?: undefined; combined?: undefined }
   | { combined: CombinedServers; stdioCmd?: undefined; upstream?: undefined }
 ) & { toolNames?: ToolNames }
@@ -99,5 +106,10 @@ function serverPeer(
   if (source.upstream)
     return upstreamPeer(source.upstream, children, logger, label)
   const child = spawnCommand(spawn, source.stdioCmd, children.spawnOptions)
-  return processPeer(child, children.own(child))
+  const { processStopTimeout, processStartTimeout } = source.processes ?? {}
+  return processPeer(
+    child,
+    children.own(child, processStopTimeout),
+    processStartTimeout,
+  )
 }

@@ -2,6 +2,7 @@ import type { ToolNames } from './toolNames.js'
 import type { OwnedChildProcesses } from './ownedChildProcesses.js'
 import type { Logger } from '../types.js'
 import type { ProcessOptions } from '../config/configTypes.js'
+import { TimedModernChild } from './requestTimeout.js'
 import {
   admitOrRefuse,
   supplyOf,
@@ -43,6 +44,8 @@ export function createModernHttp(
   args: {
     /** The tools a client sees of the server, if not all as they are. */
     toolNames?: ToolNames
+    /** How long a request may take: only a config file sets it. */
+    requestTimeout?: number
     children: OwnedChildProcesses
     logger: Logger
   } & (
@@ -62,7 +65,12 @@ export function createModernHttp(
       }
   ),
 ) {
-  const { toolNames, children, logger } = args
+  const { toolNames, children, logger, requestTimeout } = args
+  // A new request's server, with its requests timed if the file says so.
+  const timed = (child: ModernChild): ModernChild =>
+    requestTimeout === undefined
+      ? child
+      : new TimedModernChild(child, requestTimeout)
   // A local server's pool, when its settings keep, share or limit processes.
   const supply = args.stdioCmd !== undefined ? args.supply : undefined
   // A local server is sent whatever its client sends. A remote one, or
@@ -144,7 +152,7 @@ export function createModernHttp(
         value,
         transport,
         reused,
-        child: reused?.child ?? childFor(req, admitted),
+        child: reused?.child ?? timed(childFor(req, admitted)),
         retained,
         active,
         children,
@@ -167,8 +175,8 @@ export function modernRelayFor(
   children: OwnedChildProcesses,
   logger: Logger,
 ) {
-  const { toolNames } = source
-  const common = { toolNames, children, logger }
+  const { toolNames, requestTimeout } = source
+  const common = { toolNames, requestTimeout, children, logger }
   // "Given", not "non-empty": the library entry points take an empty
   // command, which fails when it is started, as it always has.
   if (source.stdioCmd !== undefined)

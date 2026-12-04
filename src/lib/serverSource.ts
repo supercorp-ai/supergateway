@@ -13,6 +13,7 @@ import { toolNamesPeer, type ToolNames } from './toolNames.js'
 import { combinedPeer } from './combinedPeer.js'
 import type { ProcessOptions } from '../config/configTypes.js'
 import { supplyOf, type Admission } from './processSupply.js'
+import { timedPeer } from './requestTimeout.js'
 
 /**
  * The MCP server a listening gateway serves: a command it starts for each
@@ -32,7 +33,11 @@ export type ServerSource = (
     }
   | { upstream: RemoteServer; stdioCmd?: undefined; combined?: undefined }
   | { combined: CombinedServers; stdioCmd?: undefined; upstream?: undefined }
-) & { toolNames?: ToolNames }
+) & {
+  toolNames?: ToolNames
+  /** How long a client's request may take: only a config file sets it. */
+  requestTimeout?: number
+}
 
 /** The servers combined on one entry's URL, in the order the config lists them. */
 export interface CombinedServers {
@@ -79,7 +84,12 @@ export function startServer(
   admission?: Admission,
 ): StartPeer {
   const start = serverPeer(spawn, source, children, logger, label, admission)
-  return source.toolNames ? toolNamesPeer(start, source.toolNames) : start
+  const named = source.toolNames
+    ? toolNamesPeer(start, source.toolNames)
+    : start
+  return source.requestTimeout === undefined
+    ? named
+    : timedPeer(named, source.requestTimeout)
 }
 
 function serverPeer(

@@ -36,6 +36,13 @@ type ServerOptions = Listening & { path?: string }
 // or --streamableHttp server, with --header and --oauth2Bearer as what the
 // gateway sends it.
 export const serverOf = (argv: Cli, logger: Logger): ServerSource => {
+  const source = sourceOf(argv, logger)
+  // A config file's `requestTimeout`, for whatever the server is.
+  const { requestTimeout } = (argv.limits ?? {}) as UrlLimits
+  return requestTimeout === undefined ? source : { ...source, requestTimeout }
+}
+
+const sourceOf = (argv: Cli, logger: Logger): ServerSource => {
   const url = argv.sse ?? argv.streamableHttp
   const toolNames = toolNamesOf(argv, logger)
   // A combined entry's servers, which no command line can name.

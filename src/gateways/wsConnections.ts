@@ -1,6 +1,8 @@
 import { ConnectionChild } from '../lib/connectionChild.js'
 import type { WebSocketServerTransport } from '../server/websocket.js'
 import { type ServerSource, startServer } from '../lib/serverSource.js'
+import { localSupply, type Admission } from '../lib/processSupply.js'
+import type { UrlLimits } from '../config/cliForEntry.js'
 import type { OwnedChildProcesses } from '../lib/ownedChildProcesses.js'
 import type {
   ChildHandoff,
@@ -29,14 +31,40 @@ export class WsConnections {
     private readonly children: OwnedChildProcesses,
     private readonly handoff: ChildHandoff,
     private readonly logger: Logger,
+    private readonly limits: UrlLimits = {},
   ) {}
 
   /**
-   * A new connection's own child, spawned and recorded under its client; or,
-   * when the spawn throws, the client disconnected instead.
+   * A new connection: past `maxSessions`, or past the processes its settings
+   * allow, closed with 1013 (try again later); otherwise given its child.
    */
   open(clientId: string) {
     this.logger.info(`New WebSocket connection: ${clientId}`)
+    const { maxSessions } = this.limits
+    if (maxSessions !== undefined && this.connections.size >= maxSessions) {
+      this.transport.disconnect(
+        clientId,
+        `The gateway already serves ${maxSessions} sessions (maxSessions)`,
+        1013,
+      )
+      return
+    }
+    const supply = localSupply(this.source, this.children, this.logger)
+    let admission: Admission | undefined
+    try {
+      admission = supply?.admitNow('legacy')
+    } catch (error) {
+      this.transport.disconnect(clientId, (error as Error).message, 1013)
+      return
+    }
+    this.start(clientId, admission)
+  }
+
+  /**
+   * A connection's own child, spawned and recorded under its client; or,
+   * when the spawn throws, the client disconnected instead.
+   */
+  private start(clientId: string, admission?: Admission) {
     let server: StartPeer
     try {
       server = startServer(
@@ -45,6 +73,7 @@ export class WsConnections {
         this.children,
         this.logger,
         `Client ${clientId}`,
+        admission,
       )
     } catch (err) {
       // Thrown inside the socket's connection event it would take down the

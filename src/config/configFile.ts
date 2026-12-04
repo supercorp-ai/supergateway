@@ -34,6 +34,7 @@ import {
 } from './configKeys.js'
 import { checkPaths, routePath, defaultPath } from './configPaths.js'
 import { isEnabled, readServer } from './configServers.js'
+import { checkProcesses } from './configProcesses.js'
 
 export {
   type Transport,
@@ -44,6 +45,9 @@ export {
   type GatewaySettings,
   type Config,
   type Loaded,
+  type FileOnlySetting,
+  type ProcessOptions,
+  type ProcessSharing,
 } from './configTypes.js'
 
 /**
@@ -135,6 +139,12 @@ function readConfig(
     fail(['mcpServers'], 'There is no enabled server to serve')
   checkPaths(entries, fail)
   checkStdioOutput(entries, defaults, fail)
+  checkProcesses(
+    entries,
+    defaults,
+    (entry) => effectiveTransport(entry, defaults),
+    fail,
+  )
   return { gateway, defaults, entries }
 }
 

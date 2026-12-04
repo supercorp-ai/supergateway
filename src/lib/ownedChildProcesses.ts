@@ -20,6 +20,9 @@ const UNREAPED_GRACE_MS = 1000
 const TASKKILL_TIMEOUT_MS = 15000
 const TASKKILL_ATTEMPTS = 3
 const TASKKILL_RETRY_MS = 250
+// How long a stopped server has between SIGTERM and SIGKILL, unless its
+// `processStopTimeout` says otherwise.
+export const STOP_GRACE_MS = 5000
 
 export class OwnedChildProcesses {
   private readonly children = new Set<() => Promise<void>>()
@@ -31,7 +34,10 @@ export class OwnedChildProcesses {
 
   constructor(private readonly logger: Logger) {}
 
-  own(child: ChildProcessWithoutNullStreams): () => Promise<void> {
+  own(
+    child: ChildProcessWithoutNullStreams,
+    stopGraceMs = STOP_GRACE_MS,
+  ): () => Promise<void> {
     const grouped = this.spawnOptions.detached
     const pid = child.pid
     let stopped: Promise<void> | undefined
@@ -79,7 +85,7 @@ export class OwnedChildProcesses {
         return
       }
       if (signal('SIGTERM')) {
-        const deadline = Date.now() + 5000
+        const deadline = Date.now() + stopGraceMs
         while (signal(0)) {
           if (Date.now() >= deadline) {
             signal('SIGKILL')

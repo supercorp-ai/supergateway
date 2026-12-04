@@ -17,6 +17,8 @@ import {
 import type { Mount } from '../lib/serve.js'
 import { announceGateway } from '../lib/gatewayListing.js'
 import { OwnedChildProcesses } from '../lib/ownedChildProcesses.js'
+import { pooledHealth, prepareSupplies } from '../lib/processSupply.js'
+import type { UrlLimits } from '../config/cliForEntry.js'
 import { WsConnections } from './wsConnections.js'
 import { ChildHandoff } from '../lib/childHandoff.js'
 import express from 'express'
@@ -33,6 +35,8 @@ interface StdioToWsOptions extends ListenerOptions {
   healthEndpoints: string[]
   /** What the health endpoints check; the gateway alone by default. */
   healthCheck?: HealthCheck
+  /** A config file's limits on the entry's URL. */
+  limits?: UrlLimits
   // The keys a client must present; none, or left out, means no check.
   apiKeys?: string[]
 }
@@ -95,11 +99,13 @@ export function stdioToWsMount(args: StdioToWsMountArgs): Required<Mount> {
   })
 
   const children = new OwnedChildProcesses(logger)
+  prepareSupplies(args, children, logger)
   const connections = new WsConnections(
     args,
     children,
     new ChildHandoff(logger),
     logger,
+    args.limits,
   )
 
   const app = express()
@@ -118,6 +124,7 @@ export function stdioToWsMount(args: StdioToWsMountArgs): Required<Mount> {
     children,
     (quiet) => startServer(spawn, args, children, quiet, 'Health check'),
     logger,
+    pooledHealth(args, children, logger),
   )
   for (const ep of healthEndpoints) app.get(ep, healthHandler(health))
 

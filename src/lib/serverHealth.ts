@@ -164,6 +164,8 @@ export const serverHealthOf = (
   children: { readonly closing: boolean },
   start: (logger: Logger) => StartPeer,
   logger: Logger,
+  /** How a server whose processes are pooled is probed, if it is. */
+  pooled?: () => Promise<Health>,
 ) =>
   healthCheck === 'server'
     ? new ServerHealth(
@@ -173,7 +175,9 @@ export const serverHealthOf = (
                 ok: false as const,
                 reason: 'the gateway is shutting down',
               })
-            : probeServer(start({ ...logger, error: () => {} })),
+            : pooled
+              ? pooled()
+              : probeServer(start({ ...logger, error: () => {} })),
         logger,
       )
     : undefined

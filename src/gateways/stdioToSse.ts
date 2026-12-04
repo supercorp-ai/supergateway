@@ -16,6 +16,14 @@ import {
 import type { Mount } from '../lib/serve.js'
 import { announceGateway } from '../lib/gatewayListing.js'
 import { OwnedChildProcesses } from '../lib/ownedChildProcesses.js'
+import {
+  admitSession,
+  localSupply,
+  pooledHealth,
+  prepareSupplies,
+  refuseSession,
+} from '../lib/processSupply.js'
+import type { UrlLimits } from '../config/cliForEntry.js'
 import { ChildHandoff } from '../lib/childHandoff.js'
 import { spawn } from 'child_process'
 import { type SseSessions, SseSession } from './sseSession.js'
@@ -41,6 +49,8 @@ interface StdioToSseOptions extends ListenerOptions {
   headers: Record<string, string>
   // The keys a client must present; none, or left out, means no check.
   apiKeys?: string[]
+  /** A config file's limits on the entry's URL. */
+  limits?: UrlLimits
 }
 
 /**
@@ -84,6 +94,7 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
     headers,
     apiKeys = [],
     path = '/',
+    limits = {},
   } = args
 
   announceGateway(logger, {
@@ -103,12 +114,14 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
   })
 
   const children = new OwnedChildProcesses(logger)
+  prepareSupplies(args, children, logger)
   const handoff = new ChildHandoff(logger)
   const health = serverHealthOf(
     healthCheck,
     children,
     (quiet) => startServer(spawn, args, children, quiet, 'Health check'),
     logger,
+    pooledHealth(args, children, logger),
   )
 
   // One `Server` per session, not one per process.
@@ -200,8 +213,22 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
       return
     }
 
+    const { maxSessions } = limits
+    if (maxSessions !== undefined && sessions.size >= maxSessions) {
+      refuseSession(res, maxSessions)
+      return
+    }
+    // Under its settings: a session waits for no one, so past the cap it is
+    // refused with a 503 at once.
+    const supply = localSupply(args, children, logger)
+    const admission = supply && admitSession(supply, res)
+    if (supply && !admission) return
+
     const opened = await openSseTransport(res)
-    if (!opened) return
+    if (!opened) {
+      supply?.abandon(admission)
+      return
+    }
     const { sseTransport, sessionServer } = opened
     new SseSession(
       sessions,
@@ -215,6 +242,7 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
         children,
         logger,
         `Session ${sseTransport.sessionId}`,
+        admission,
       ),
       handoff,
       logger,

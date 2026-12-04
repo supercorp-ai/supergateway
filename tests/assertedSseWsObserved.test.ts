@@ -35,3 +35,30 @@ test('an SSE stream that fails to start is reported with its cause', async (t) =
     ['Failed to open SSE session:', cause],
   ])
 })
+
+test('an SSE stream that fails to start gives back its room under maxProcesses', async (t) => {
+  const b = observeGateway(t)
+  const { stdioToSse } = await import(
+    // A fresh copy, bound to this test's observed transport.
+    '../src/gateways/stdioToSse.js?process-room' as string
+  )
+  await stdioToSse({
+    stdioCmd: 'peer',
+    processes: { maxProcesses: 1 },
+    port: 8192,
+    baseUrl: '',
+    ssePath: '/sse',
+    messagePath: '/message',
+    logger: b.logger,
+    corsOrigin: false,
+    healthEndpoints: [],
+    headers: {},
+  })
+  b.onConnect(() => {
+    throw Error('transport start failed')
+  })
+  // Each fails to start; had the first kept its room, the second would
+  // have been refused for want of a process.
+  assert.equal((await b.request('GET', '/sse')).res.code, 500)
+  assert.equal((await b.request('GET', '/sse')).res.code, 500)
+})

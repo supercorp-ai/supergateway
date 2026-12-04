@@ -3,6 +3,8 @@ import type { ChildCommand } from './lib/childCommand.js'
 import type { Logger } from './types.js'
 import type { ServerSource } from './lib/serverSource.js'
 import type { MemberServer } from './config/cliConfig.js'
+import type { UrlLimits } from './config/cliForEntry.js'
+import type { ProcessOptions } from './config/configTypes.js'
 import { parseUpstreamUrl } from './lib/urlCredentials.js'
 import { headers } from './lib/headers.js'
 import { ToolNames } from './lib/toolNames.js'
@@ -38,6 +40,13 @@ type ServerOptions = Listening & {
 // or --streamableHttp server, with --header and --oauth2Bearer as what the
 // gateway sends it.
 export const serverOf = (argv: Cli, logger: Logger): ServerSource => {
+  const source = sourceOf(argv, logger)
+  // A config file's `requestTimeout`, for whatever the server is.
+  const { requestTimeout } = (argv.limits ?? {}) as UrlLimits
+  return requestTimeout === undefined ? source : { ...source, requestTimeout }
+}
+
+const sourceOf = (argv: Cli, logger: Logger): ServerSource => {
   const url = argv.sse ?? argv.streamableHttp
   const toolNames = toolNamesOf(argv, logger)
   // A combined entry's servers, which no command line can name.
@@ -46,12 +55,22 @@ export const serverOf = (argv: Cli, logger: Logger): ServerSource => {
     return {
       combined: {
         name: argv.stdio!,
-        members: members.map((member) => memberSource(member, logger)),
+        members: members.map((member) =>
+          memberSource(member, logger, queueOf(argv)),
+        ),
         warned: new Set(),
       },
       toolNames,
     }
-  if (url === undefined) return { stdioCmd: stdioCommand(argv), toolNames }
+  if (url === undefined)
+    return {
+      stdioCmd: stdioCommand(argv),
+      toolNames,
+      // Only a config file sets these; without them, nothing changes.
+      ...(argv.processes
+        ? { processes: argv.processes as ProcessOptions, queue: queueOf(argv) }
+        : {}),
+    }
   return {
     upstream: {
       url: parseUpstreamUrl(url),
@@ -64,8 +83,17 @@ export const serverOf = (argv: Cli, logger: Logger): ServerSource => {
 
 // One of a combined entry's servers: local or remote, with its own tools.
 const memberSource = (
-  { name, command, upstream, toolPrefix, tools, toolNames }: MemberServer,
+  {
+    name,
+    command,
+    upstream,
+    toolPrefix,
+    tools,
+    toolNames,
+    processes,
+  }: MemberServer,
   logger: Logger,
+  queue: ReturnType<typeof queueOf>,
 ): ServerSource & { name: string } => {
   const names = ToolNames.of({ toolPrefix, tools, toolNames }, logger)
   return upstream
@@ -75,7 +103,18 @@ const memberSource = (
         toolNames: names,
       }
     : // The loader gives a server a command or a url.
-      { name, stdioCmd: command!, toolNames: names }
+      {
+        name,
+        stdioCmd: command!,
+        toolNames: names,
+        ...(processes ? { processes, queue } : {}),
+      }
+}
+
+// How long, and how many, requests wait for a process past `maxProcesses`.
+const queueOf = (argv: Cli) => {
+  const { maxQueuedRequests, queueTimeout } = (argv.limits ?? {}) as UrlLimits
+  return { maxQueuedRequests, queueTimeout }
 }
 
 // The tools a client sees of the server: none rewritten unless --toolPrefix,
@@ -119,6 +158,8 @@ const listenerArgs = (
       healthEndpoints: argv.healthEndpoint as string[],
       healthCheck: argv.healthCheck as HealthCheck,
       apiKeys,
+      // A config file's URL limits: none from a command line.
+      limits: (argv.limits ?? {}) as UrlLimits,
     },
   }
 }

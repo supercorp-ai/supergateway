@@ -280,6 +280,78 @@ A client of `http://localhost:8000/dev/mcp` sees the tools, prompts and resource
 - **2026-07-28** is answered when every combined server speaks it (the gateway asks them once a minute). Each request then starts only the server it is for; `server/discover` and the lists go to every server. If one server doesn't speak it, the entry answers the earlier versions, and clients that negotiate fall back.
 - **Not yet:** tasks. Combined servers share one model context, so combine only servers you trust with each other's results.
 
+### Server processes
+
+By default every client gets a server process of its own: one per SSE or WebSocket connection, one per stateful Streamable HTTP session, and one per request in stateless mode and for 2026-07-28 requests. When the client is done, its process stops. That keeps clients apart, but each process costs memory, and a server that is slow to start is slow for every request.
+
+These settings change that. They go in a [config file](#several-servers-from-a-config-file): on a server, on a combined server, or at the top level as a default. There are no flags for them yet.
+
+```jsonc
+{
+  "mcpServers": {
+    "fetch": {
+      "command": "uvx",
+      "args": ["mcp-server-fetch"],
+      "outputTransport": "streamableHttp",
+      "processSharing": "sequential", // reuse warm processes, one client at a time
+      "maxProcesses": 4, // at most 4; further requests wait
+      "processIdleTimeout": 300000, // an idle one is stopped after 5 minutes
+    },
+    "backlog": {
+      "command": "backlog",
+      "args": ["mcp", "start"],
+      "outputTransport": "streamableHttp",
+      "stateful": true,
+      "processSharing": "all", // one process for every client
+    },
+  },
+}
+```
+
+- **`"processSharing"`**: who may use a server process.
+  - `"none"` (the default): every client gets its own, as described above.
+  - `"sequential"`: a process serves one client at a time and is then kept for the next. A client gets a kept process only if that process was started with the same handshake (protocol version and client details), and only if it was left owing nothing: every request answered both ways. A kept process answers the next client's `initialize` with what it answered the first time. This removes the start-up cost of each request.
+  - `"all"`: every client of the server shares its processes at once. The process sees one client, the gateway: it is initialized once, with no client capabilities, and each client's `initialize` is answered from that.
+    - Each client still sees a server of its own: its request ids, progress, cancellations, subscriptions, log level and tasks stay its own.
+    - What the server asks a client during a call (sampling, elicitation, roots) goes to the one client with a call in flight; with none or several, the server is told no client can answer.
+    - A process that stops fails the requests it had, and is started again (see `processRestart`); its clients stay connected.
+    - Legacy clients and 2026-07-28 requests use separate shared processes.
+- **`"maxProcesses"`**: the most processes the server runs at once. For `"all"`, how many shared processes (1 by default), with clients spread across them; legacy and 2026-07-28 clients each have up to this many.
+  - A stateless or 2026-07-28 request past it waits for a process (see `queueTimeout`), then gets `503` with `Retry-After`.
+  - A new session past it (SSE, stateful HTTP) gets `503` with `Retry-After` at once; a WebSocket is closed with code 1013 (try again later).
+- **`"minProcesses"`**: processes started up front and kept running (`"sequential"` or `"all"`). It also shows at startup whether the server starts at all.
+- **`"processIdleTimeout"`**: ms an idle kept process waits before it is stopped (`"sequential"`). Never below `minProcesses`.
+- **`"maxQueuedRequests"`**: how many requests may wait for a process (Streamable HTTP, with `maxProcesses`). Past it, `503` at once.
+- **`"queueTimeout"`**: ms a request waits for a process. 30000 by default.
+- **`"processMaxRequests"`**: replace a process after it has served this many clients (`"sequential"` or `"all"`). It finishes with the clients it has.
+- **`"processMaxAge"`**: replace a process after this many ms (`"sequential"` or `"all"`), the same way.
+- **`"processMaxMemory"`**: MB a server's processes (the whole process tree, wrapper included) may use. Past it, the process is stopped at once: what it was doing fails. In `"all"` it is then started again.
+- **`"processRestart"`**: `"onFailure"` (the default) or `"never"`. Whether a process kept running (`"all"`, or `"sequential"` with `minProcesses`) is started again when it stops by itself. The wait doubles from 1 s up to 30 s. After 5 restarts within a minute it gives up: the health check (`"healthCheck": "server"`) fails, and with `"all"` new clients get `503`.
+- **`"processStartTimeout"`**: ms from a process's first request until it says anything. Past it, the request fails and the process is stopped.
+- **`"processStopTimeout"`**: ms a stopped process has between SIGTERM and SIGKILL. 5000 by default. On Windows a server's process tree is ended at once.
+- **`"maxSessions"`**: the most live sessions (SSE, WebSocket, stateful Streamable HTTP) a server's URL takes. Past it, `503` with `Retry-After`, or WebSocket close code 1013.
+- **`"requestTimeout"`**: ms a client's request may take. Past it, the request is cancelled at the server and answered with error `-32001`. Any server, local or remote; `initialize` is left to `processStartTimeout`.
+
+A setting that can't do anything where it is set is an error: `processIdleTimeout` without `"sequential"`, `maxSessions` on stateless HTTP, any process setting on a remote server. A top-level setting is a default, so it applies to the servers it can.
+
+With `"healthCheck": "server"`, a server whose processes are pooled is checked through a process its clients use (the shared one with `"all"`); with every process busy, it counts as answering, and the check never makes a client wait.
+
+#### Which servers can be shared
+
+`"sequential"` and `"all"` let a server's processes serve more than one client, so whatever a process keeps between requests is shared too: an open browser page, a logged-in account, files it wrote, the "current" project or cluster. Every client also acts with the process's one set of credentials. Before you set either, check the server:
+
+| Kind of server                | Examples                                                                                                                                 | Sharing                                                                                                               |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Stateless lookups             | fetch, time, context7, aws-documentation, duckduckgo                                                                                     | Safe                                                                                                                  |
+| API wrappers with one token   | GitHub or GitLab (with a personal access token), Notion, Atlassian, Slack (bot token), Supabase, Firecrawl, Brave, Exa, Tavily, Postgres | Safe if every client may act as that one identity, and share its quota                                                |
+| Browser automation            | Playwright, Chrome DevTools, Puppeteer                                                                                                   | Not safe: clients share tabs, cookies and logins, and drive the same page                                             |
+| Memory, notes and history     | server-memory, sequential-thinking                                                                                                       | Not safe unless every client should see the same memory                                                               |
+| Shells, projects and contexts | Desktop Commander, Serena, Kubernetes, MongoDB `connect`                                                                                 | Not safe: one client changes what the others act on                                                                   |
+| Servers that log in by OAuth  | GitHub or GitLab in OAuth mode                                                                                                           | Not safe: the first client to log in is who everyone acts as                                                          |
+| Servers that ask the client   | filesystem with roots from the client, servers that need elicitation or sampling                                                         | Not with `"all"`: the process asks no client for roots, and a question with several clients in flight can't be routed |
+
+`"sequential"` shares less than `"all"`: one client at a time, never two at once. It still carries state from one client to the next, so the same table applies.
+
 ## From code
 
 Start a gateway inside your own Node program instead of spawning the command. `startSupergateway` takes the command line's flags, by the same names and with the values they take, and resolves once it listens:

@@ -86,6 +86,10 @@ export class SharedProcess {
   // The gateway's own requests (handshake, subscriptions, log level).
   private readonly own = new Map<string, (message: Message) => void>()
   private handshake?: Promise<Message>
+  // Settles the handshake once the process answers it.
+  private handshaken?: (answer: Message) => void
+  // Stopped, and not yet started again: nothing is written to it.
+  private down = false
   // The version the handshake asks for: the first session's.
   private version?: string
   private initialized?: Message
@@ -132,35 +136,44 @@ export class SharedProcess {
    */
   handshakeFor(version: string): Promise<Message> {
     this.version ??= version
-    this.handshake ??= new Promise<Message>((resolve) => {
-      const id = this.nextId('init')
-      this.own.set(id, (answer) => {
-        this.initialized = answer
-        this.logs = Boolean(answer.result?.capabilities?.logging)
-        this.ready = true
-        this.send({ jsonrpc: '2.0', method: 'notifications/initialized' })
-        // Subscriptions and the log level the sessions still hold.
-        this.subscribers.forEach((_sessions, uri) => this.subscribe(uri))
-        if (this.level) this.setLevel(this.level)
-        const held = this.held
-        this.held = []
-        held.forEach((message) => this.send(message))
-        resolve(answer)
-      })
-      void this.process
-        .write({
-          jsonrpc: '2.0',
-          id,
-          method: 'initialize',
-          params: {
-            protocolVersion: this.version,
-            capabilities: {},
-            clientInfo: { name: 'supergateway', version: getVersion() },
-          },
-        } as JSONRPCMessage)
-        .catch(() => {})
-    })
+    if (!this.handshake) {
+      this.handshake = new Promise<Message>(
+        (resolve) => (this.handshaken = resolve),
+      )
+      // A process that is down makes it once it is started again.
+      if (!this.down) this.shake()
+    }
     return this.handshake
+  }
+
+  // Sends the handshake to the process; its answer settles the one waited on.
+  private shake() {
+    const id = this.nextId('init')
+    this.own.set(id, (answer) => {
+      this.initialized = answer
+      this.logs = Boolean(answer.result?.capabilities?.logging)
+      this.ready = true
+      this.send({ jsonrpc: '2.0', method: 'notifications/initialized' })
+      // Subscriptions and the log level the sessions still hold.
+      this.subscribers.forEach((_sessions, uri) => this.subscribe(uri))
+      if (this.level) this.setLevel(this.level)
+      const held = this.held
+      this.held = []
+      held.forEach((message) => this.send(message))
+      this.handshaken!(answer)
+    })
+    void this.process
+      .write({
+        jsonrpc: '2.0',
+        id,
+        method: 'initialize',
+        params: {
+          protocolVersion: this.version,
+          capabilities: {},
+          clientInfo: { name: 'supergateway', version: getVersion() },
+        },
+      } as JSONRPCMessage)
+      .catch(() => {})
   }
 
   /** Whether the process advertised `logging`, so it takes a level. */
@@ -418,8 +431,11 @@ export class SharedProcess {
   // The process stopped: every request in flight fails, and nothing more
   // reaches it until it is started again (replaced) or given up on (lost).
   private stopped(code: number | null, signal: string | null) {
+    this.down = true
+    // A handshake that was made is made again; one still waited on is kept,
+    // and made on the replacement, so the sessions waiting are answered.
+    if (this.ready) this.handshake = undefined
     this.ready = false
-    this.handshake = undefined
     this.outbound.forEach((entry) => {
       entry.session.inFlight--
       entry.session.deliver({
@@ -440,10 +456,13 @@ export class SharedProcess {
   /** Started again in its slot: the handshake again, then the sessions. */
   replaced(process: ServerProcess) {
     this.process = process
+    this.down = false
     this.attach()
-    // A process that made its handshake makes it again; one that never did
+    // A handshake cut off, or asked for while it was down, is made now; a
+    // process that made its handshake makes it again; one that never did
     // waits for its first session's initialize.
-    if (this.version !== undefined) void this.handshakeFor(this.version)
+    if (this.handshake) this.shake()
+    else if (this.version !== undefined) void this.handshakeFor(this.version)
   }
 
   /** Given up on: every session ends, as its own process would. */

@@ -361,7 +361,16 @@ test('all: a process that keeps stopping turns the server unhealthy, and new cli
     )
       await delay(10)
   }
-  assert.equal(supply.pool.unhealthy, true)
+  assert.equal(
+    supply.pool.unhealthy,
+    true,
+    JSON.stringify({
+      restarted: pool.restarted,
+      restarts: pool.restarts,
+      snap: pool.snapshot,
+      unhealthy: pool.unhealthy,
+    }),
+  )
   assert.deepEqual(await supply.health(), {
     ok: false,
     reason: 'the server keeps stopping',

@@ -536,6 +536,50 @@ test('a process stopped before its handshake waits for a session to make it', as
   assert.equal(replacement.written.length, 0)
 })
 
+test('a session that initializes while the process is down is answered once it is replaced', async () => {
+  const { process, shared } = await ready()
+  process.owner.exit(1, null)
+  // Between the stop and the restart: nothing goes to the stopped process.
+  const c = sessionOf(shared)
+  c.send(initialize(7))
+  assert.equal(
+    process.written.filter((m) => m.method === 'initialize').length,
+    1,
+  )
+  const replacement = new FakeProcess()
+  shared.replaced(replacement as unknown as ServerProcess)
+  const handshake = replacement.last('initialize')
+  replacement.say({
+    jsonrpc: '2.0',
+    id: handshake.id,
+    result: { protocolVersion: '2025-06-18', capabilities: {} },
+  })
+  await delay(0)
+  assert.equal(c.answer(7).result.protocolVersion, '2025-06-18')
+  // Its requests reach the new process.
+  c.send({ jsonrpc: '2.0', id: 8, method: 'tools/list' })
+  assert.ok(replacement.last('tools/list'))
+})
+
+test('a handshake cut off by a stop is made again on the replacement', async () => {
+  const process = new FakeProcess()
+  const shared = new SharedProcess(process as unknown as ServerProcess, quiet)
+  const a = sessionOf(shared)
+  a.send(initialize(1))
+  process.owner.exit(1, null)
+  const replacement = new FakeProcess()
+  shared.replaced(replacement as unknown as ServerProcess)
+  const handshake = replacement.last('initialize')
+  assert.ok(handshake)
+  replacement.say({
+    jsonrpc: '2.0',
+    id: handshake.id,
+    result: { protocolVersion: '2025-06-18', capabilities: {} },
+  })
+  await delay(0)
+  assert.equal(a.answer(1).result.protocolVersion, '2025-06-18')
+})
+
 test('a process given up on ends every session, once', async () => {
   const { shared, a, b } = await ready()
   shared.lost()

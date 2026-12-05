@@ -48,12 +48,11 @@ export async function sseToStdio(args: SseToStdioArgs) {
 
   lifecycle.register()
 
-  const { transport: sseTransport, stream } = openSseTransport(
-    upstreamUrl,
-    headers,
-    logger,
-    lifecycle.exit,
-  )
+  const {
+    transport: sseTransport,
+    stream,
+    stop,
+  } = openSseTransport(upstreamUrl, headers, logger, lifecycle.exit)
   const upstream = new Upstream(sseTransport, stream, upstreamUrl, logger)
 
   const stdioServer = new Server(
@@ -83,6 +82,11 @@ export async function sseToStdio(args: SseToStdioArgs) {
         : undefined,
     send: () =>
       upstream.client ? (relayed) => sseTransport.send(relayed) : undefined,
+  })
+
+  lifecycle.stopWith?.(async () => {
+    await stdioServer.close()
+    await stop()
   })
 
   logger.info('Stdio server listening')

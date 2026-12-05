@@ -73,5 +73,10 @@ export async function streamableHttpToStdio(args: StreamableHttpToStdioArgs) {
         : undefined,
   })
 
+  lifecycle.stopWith?.(async () => {
+    await stdioServer.close()
+    await upstream.close()
+  })
+
   logger.info('Stdio server listening')
 }

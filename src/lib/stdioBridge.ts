@@ -27,6 +27,12 @@ import { wholeList, type ToolNames } from './toolNames.js'
 export interface BridgeLifecycle {
   register(cleanup?: () => Promise<void>): void
   exit(code: number): void
+  /**
+   * Given only by the library, whose process outlives the bridge: told how
+   * to stop the bridge in place, with stdin and stdout left to the process.
+   * The command line never stops a bridge but by exiting.
+   */
+  stopWith?(stop: () => Promise<void>): void
 }
 
 /**

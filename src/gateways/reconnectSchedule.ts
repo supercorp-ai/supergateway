@@ -9,10 +9,14 @@ const MAX_RECONNECT_DELAY_MS = 30_000
 export class ReconnectSchedule {
   private timer: NodeJS.Timeout | undefined
   private delay = FIRST_RECONNECT_DELAY_MS
+  private stopped = false
 
-  /** Run `reconnect` after the current wait, unless one is already pending. */
+  /**
+   * Run `reconnect` after the current wait, unless one is already pending or
+   * the schedule has stopped.
+   */
   schedule(reconnect: () => void) {
-    if (this.timer) return
+    if (this.timer || this.stopped) return
     this.timer = setTimeout(() => {
       this.timer = undefined
       reconnect()
@@ -26,6 +30,16 @@ export class ReconnectSchedule {
       clearTimeout(this.timer)
       this.timer = undefined
     }
+  }
+
+  /**
+   * Drop the pending reconnect, and schedule none again: the bridge was
+   * stopped in place, and a connection attempt still under way must not
+   * start another when it ends.
+   */
+  stop() {
+    this.stopped = true
+    this.cancel()
   }
 
   /** A reconnect failed: wait longer before the next. */

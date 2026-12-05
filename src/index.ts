@@ -23,18 +23,18 @@
 import './lib/webCrypto.js'
 import type { AddressInfo } from 'node:net'
 import { hideBin } from 'yargs/helpers'
-import {
-  parseCli,
-  unknownArguments,
-  inputTransportOf,
-  hostOf,
-  portOf,
-} from './cli.js'
+import { readFileSync } from 'node:fs'
+import { parseCli, unknownArguments } from './cli.js'
 import { getLogger } from './lib/getLogger.js'
-import { invocation, keyedServers, announceStart } from './invocation.js'
+import {
+  invocation,
+  checkRun,
+  keyedServers,
+  announceStart,
+} from './invocation.js'
 import { isOnStdio, serveSeveral } from './startSeveral.js'
-import { orExit } from './exits.js'
-import { exitWithProcessOf, watchProcess } from './lib/exitWithProcess.js'
+import { exitWithError } from './exits.js'
+import { watchProcess } from './lib/exitWithProcess.js'
 import { start } from './startOne.js'
 import { requestShutdown } from './lib/onSignals.js'
 import {
@@ -69,11 +69,17 @@ async function main() {
     })
   const logger = argv === cli ? cliLogger : loggerFor()
   for (const note of run.notes) logger.info(note)
-  const { input } = orExit(logger, inputTransportOf(argv))
-  const { host } = orExit(logger, hostOf(argv))
-  orExit(logger, portOf(argv))
-  const servers = keyedServers(run, argv, logger, loggerFor)
-  const { pid } = orExit(logger, exitWithProcessOf(argv))
+  const checked = checkRun(run, argv, {
+    env: process.env,
+    readFile: (path) => readFileSync(path, 'utf8'),
+  })
+  if ('error' in checked)
+    exitWithError(
+      checked.server === undefined ? logger : loggerFor(checked.server),
+      checked.error,
+    )
+  const { input, host, pid } = checked
+  const servers = keyedServers(run, argv, logger, loggerFor, checked.apiKeys)
   announceStart(logger, run, argv, host, pid)
 
   // The listening servers without a key. Their warning goes to stderr even

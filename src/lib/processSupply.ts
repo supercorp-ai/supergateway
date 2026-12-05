@@ -1,4 +1,5 @@
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
+import type { JSONRPCMessage as ModernMessage } from './modernSdk.js'
 import type { Response } from 'express'
 import type { Logger } from '../types.js'
 import type { ProcessOptions } from '../config/configTypes.js'
@@ -442,7 +443,7 @@ class LeasedPeer implements Peer {
 class LeasedModernChild implements ModernChild {
   onclose?: () => void
   onerror?: (error: Error) => void
-  onmessage?: (message: JSONRPCMessage) => void
+  onmessage?: (message: ModernMessage) => void
   private lease?: Lease<ServerProcess>
   private failed = false
   private closed = false
@@ -484,7 +485,7 @@ class LeasedModernChild implements ModernChild {
     }
   }
 
-  async send(message: JSONRPCMessage) {
+  async send(message: ModernMessage) {
     if (this.closed || !this.lease) throw new Error('MCP child is closed')
     // A 2026-07-28 client asks; it answers nothing.
     if ('id' in message) this.pending.add(message.id!)

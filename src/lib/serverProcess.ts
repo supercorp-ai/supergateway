@@ -85,7 +85,8 @@ export class ServerProcess implements PoolProcess {
   }
 
   /** Writes a message; resolves once it is in the pipe. */
-  write(message: JSONRPCMessage): Promise<void> {
+  /** A message of either protocol era, written as one line. */
+  write(message: object): Promise<void> {
     this.starting.asked(message)
     return new Promise((resolve, reject) => {
       this.child.stdin.write(JSON.stringify(message) + '\n', (error) =>

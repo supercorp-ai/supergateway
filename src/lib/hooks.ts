@@ -4,6 +4,7 @@ import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import express from 'express'
 import type { StartPeer } from './peer.js'
 import type { ModernChild } from './upstreamModernChild.js'
+import type { JSONRPCMessage as ModernMessage } from './modernSdk.js'
 import type { Mount } from './serve.js'
 import type { ServerSource } from './serverSource.js'
 import { withEnv } from './childCommand.js'
@@ -19,7 +20,8 @@ export interface ServerHooks {
   /** Every JSON-RPC message, both ways; one to the server can be refused. */
   message?: (
     direction: 'toServer' | 'toClient',
-    message: JSONRPCMessage,
+    // Of either protocol era.
+    message: object,
   ) => Promise<Refusal | undefined>
   /** One of the server's processes exited. */
   processExit?: (exit: {
@@ -226,7 +228,7 @@ export const hookedPeer =
 export class HookedModernChild implements ModernChild {
   onclose?: () => void
   onerror?: (error: Error) => void
-  onmessage?: (message: JSONRPCMessage) => void
+  onmessage?: (message: ModernMessage) => void
 
   constructor(
     private readonly child: ModernChild,
@@ -246,13 +248,13 @@ export class HookedModernChild implements ModernChild {
 
   private closed = false
 
-  async send(message: JSONRPCMessage) {
+  async send(message: ModernMessage) {
     const refusal = await this.hook('toServer', message)
     // Closed while the hook decided: there is no one to send it for.
     if (this.closed) return
     if (passes(message, refusal)) return this.child.send(message)
     if (isRequest(message))
-      this.onmessage?.(refused(message, refusal!) as JSONRPCMessage)
+      this.onmessage?.(refused(message, refusal!) as ModernMessage)
   }
 
   finish() {

@@ -97,7 +97,8 @@ export function startWatch(timeoutMs: number | undefined, late: () => void) {
   let timer: NodeJS.Timeout | undefined
   let done = timeoutMs === undefined
   return {
-    asked(message: JSONRPCMessage) {
+    // A message of either protocol era: only its shape is read.
+    asked(message: object) {
       if (done || timer || !('id' in message && 'method' in message)) return
       timer = setTimeout(() => {
         done = true

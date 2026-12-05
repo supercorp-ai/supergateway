@@ -1,6 +1,7 @@
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import type { ChildOwner, StartPeer } from './peer.js'
 import type { ModernChild } from './upstreamModernChild.js'
+import type { JSONRPCMessage as ModernMessage } from './modernSdk.js'
 
 /**
  * `requestTimeout`: a client's request that gets no answer in time is
@@ -120,7 +121,7 @@ export const timedPeer =
 export class TimedModernChild implements ModernChild {
   onclose?: () => void
   onerror?: (error: Error) => void
-  onmessage?: (message: JSONRPCMessage) => void
+  onmessage?: (message: ModernMessage) => void
   private readonly clock: Clock
 
   constructor(
@@ -129,7 +130,7 @@ export class TimedModernChild implements ModernChild {
   ) {
     this.clock = new Clock(ms, (id) => {
       void child.send(cancelled(id, ms)).catch(() => {})
-      this.onmessage?.(timedOut(id, ms) as JSONRPCMessage)
+      this.onmessage?.(timedOut(id, ms) as ModernMessage)
     })
     child.onmessage = (message) => {
       if (this.clock.answered(message)) this.onmessage?.(message)
@@ -145,7 +146,7 @@ export class TimedModernChild implements ModernChild {
     return this.child.start()
   }
 
-  send(message: JSONRPCMessage) {
+  send(message: ModernMessage) {
     this.clock.start(message)
     return this.child.send(message)
   }

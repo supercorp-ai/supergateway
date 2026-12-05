@@ -83,8 +83,11 @@ export interface Lease<P extends PoolProcess> {
  * decides which kept process fits, comes later.
  */
 export interface Reservation<P extends PoolProcess> {
-  /** The process for this handshake: a kept one that made it, or a new one. */
-  bind(key: string | undefined): Lease<P>
+  /**
+   * The process for this handshake: a kept one that made it, or a new one;
+   * for a client, one of its partition only.
+   */
+  bind(key: string | undefined, client?: PoolClient): Lease<P>
   /** Not needed after all: the room goes to the next client. */
   cancel(): void
 }
@@ -99,6 +102,8 @@ export const MEMORY_SAMPLE_MS = 5000
 
 interface Held<P extends PoolProcess> extends Slot<P> {
   process: P
+  /** A partitioned process's env, which a restart starts it with again. */
+  env?: Record<string, string>
   /** Leases, or clients on a shared process, holding it now. */
   holders: number
   uses: number
@@ -115,8 +120,11 @@ interface Waiter<P extends PoolProcess> {
 }
 
 export interface PoolOptions<P extends PoolProcess> {
-  /** Starts a process. */
-  spawn: () => P
+  /**
+   * Starts a process: with a client's env, for a process kept to that
+   * client's partition, or as configured.
+   */
+  spawn: (env?: Record<string, string>) => P
   /** Whether every client shares the processes (`all`). */
   shared: boolean
   /** Whether a released process is kept for the next client (`sequential`). */
@@ -138,6 +146,25 @@ export interface PoolOptions<P extends PoolProcess> {
   /** How often memory is measured. */
   memorySampleMs?: number
 }
+
+/**
+ * Who a process may serve, when the library's serverProcess hook said: only
+ * clients of the same partition, and started with its env.
+ */
+export interface PoolClient {
+  partition: string
+  env: Record<string, string>
+}
+
+// How long a process kept to one client's partition waits for another of
+// its clients, when processIdleTimeout doesn't say: such processes are not
+// the ones minProcesses keeps, and each partition must not hold one forever.
+export const PARTITION_IDLE_MS = 60_000
+
+// A key within a client's partition. Without a client, keys are as always,
+// and a process nobody has claimed (one started up front) is anyone's.
+const within = (key: string | undefined, client?: PoolClient) =>
+  client ? `${client.partition}\0${key ?? ''}` : key
 
 export class ProcessPool<P extends PoolProcess> {
   private readonly held = new Set<Held<P>>()
@@ -228,7 +255,8 @@ export class ProcessPool<P extends PoolProcess> {
    * claimed, a new one while there are fewer than `max` (one by default) for
    * this handshake, or else the least busy of them.
    */
-  share(key: string | undefined): Lease<P> {
+  share(given: string | undefined, client?: PoolClient): Lease<P> {
+    const key = within(given, client)
     if (this.closed) throw new PoolAborted('Shutting down')
     if (this.unhealthy)
       throw new PoolBusy(
@@ -236,12 +264,18 @@ export class ProcessPool<P extends PoolProcess> {
         Math.ceil(this.window / 1000),
       )
     const open = [...this.held].filter(
-      (slot) => !slot.retired && (slot.key === undefined || slot.key === key),
+      (slot) =>
+        !slot.retired &&
+        ((!client && slot.key === undefined) || slot.key === key),
     )
     const unclaimed = open.find((slot) => slot.key === undefined)
     if (unclaimed) return this.take(unclaimed, key, false)
-    if (open.length < (this.settings.max ?? 1))
-      return this.take(this.start(key), key, true)
+    if (open.length < (this.settings.max ?? 1)) {
+      // A partition's process counts against the server's cap: room is made
+      // from an idle one of another partition, or there is none.
+      if (client) this.makeRoom()
+      return this.take(this.start(key, client?.env), key, true)
+    }
     const least = open.reduce((a, b) => (b.holders < a.holders ? b : a))
     return this.take(least, key, false)
   }
@@ -256,15 +290,16 @@ export class ProcessPool<P extends PoolProcess> {
       return true
     }
     return {
-      bind: (key) => {
+      bind: (given, client) => {
+        const key = within(given, client)
         if (!done()) throw new Error('A reservation is bound once')
-        const kept = this.options.reuse ? this.idleFor(key) : undefined
+        const kept = this.options.reuse ? this.idleFor(key, !client) : undefined
         if (kept) return this.take(kept, key, false)
         // Busy and reserved processes are within the cap, so when the pool
         // holds as many as it may, one of them is idle and can go.
         const { max } = this.settings
         if (max !== undefined && this.held.size >= max) this.evictIdle()
-        return this.take(this.start(key), key, true)
+        return this.take(this.start(key, client?.env), key, true)
       },
       cancel: () => {
         if (done()) this.serveWaiting()
@@ -273,14 +308,29 @@ export class ProcessPool<P extends PoolProcess> {
   }
 
   // An idle, reusable process that made this handshake, or none yet.
-  private idleFor(key: string | undefined) {
+  private idleFor(key: string | undefined, unclaimed: boolean) {
     const idle = [...this.held].filter(
       (slot) => slot.holders === 0 && !slot.retired,
     )
     return (
       idle.find((slot) => slot.key !== undefined && slot.key === key) ??
-      idle.find((slot) => slot.key === undefined)
+      (unclaimed ? idle.find((slot) => slot.key === undefined) : undefined)
     )
+  }
+
+  // Room under the cap for one more process: an idle one is stopped, or,
+  // with every one busy, the client is turned away.
+  private makeRoom() {
+    const { max } = this.settings
+    if (max === undefined || this.held.size < max) return
+    const idle = [...this.held].find((slot) => slot.holders === 0)
+    if (!idle)
+      throw new PoolBusy(
+        `${this.options.label}: every server process is busy (maxProcesses ${max})`,
+        1,
+      )
+    this.remove(idle)
+    void idle.process.stop()
   }
 
   // Stops an idle process to make room for another. Only `bind` asks, when
@@ -292,9 +342,13 @@ export class ProcessPool<P extends PoolProcess> {
     void idle.process.stop()
   }
 
-  private start(key: string | undefined): Held<P> {
+  private start(
+    key: string | undefined,
+    env?: Record<string, string>,
+  ): Held<P> {
     const slot: Held<P> = {
-      process: this.options.spawn(),
+      process: this.options.spawn(env),
+      env,
       key,
       holders: 0,
       uses: 0,
@@ -320,7 +374,7 @@ export class ProcessPool<P extends PoolProcess> {
         if (restart && !slot.retired)
           this.afterBackoff(
             () => {
-              slot.process = this.options.spawn()
+              slot.process = this.options.spawn(slot.env)
               this.watch(slot)
               this.options.replaced(slot)
             },
@@ -403,7 +457,10 @@ export class ProcessPool<P extends PoolProcess> {
     // Gone already: it ended, or was stopped for its memory.
     if (!this.held.has(slot)) return
     if (this.options.shared) {
-      if (slot.retired && slot.holders === 0) this.stopSlot(slot)
+      if (slot.holders > 0) return
+      if (slot.retired) this.stopSlot(slot)
+      // A partition's process with no client left waits a while for one.
+      else if (slot.env) this.idleThenStop(slot)
       return
     }
     if (!this.options.reuse || !reusable || slot.retired) {
@@ -411,12 +468,22 @@ export class ProcessPool<P extends PoolProcess> {
       return
     }
     const { idleTimeout, min } = this.settings
-    if (idleTimeout !== undefined)
+    if (slot.env) this.idleThenStop(slot)
+    else if (idleTimeout !== undefined)
       slot.idle = setTimeout(() => {
         if (this.held.size > min) this.stopSlot(slot)
       }, idleTimeout)
     // Kept, and the room it held is free for a waiting client.
     this.serveWaiting()
+  }
+
+  // A partition's idle process, stopped unless a client takes it first.
+  private idleThenStop(slot: Held<P>) {
+    slot.idle = setTimeout(
+      () => this.stopSlot(slot),
+      this.settings.idleTimeout ?? PARTITION_IDLE_MS,
+    )
+    slot.idle.unref()
   }
 
   private retire(slot: Held<P>, why: string) {

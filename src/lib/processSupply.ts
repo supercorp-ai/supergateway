@@ -2,7 +2,7 @@ import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import type { Response } from 'express'
 import type { Logger } from '../types.js'
 import type { ProcessOptions } from '../config/configTypes.js'
-import type { ChildCommand } from './childCommand.js'
+import { type ChildCommand, withEnv } from './childCommand.js'
 import type { OwnedChildProcesses } from './ownedChildProcesses.js'
 import type { ChildOwner, Peer, StartPeer } from './peer.js'
 import { isHandshake, isResponseTo } from './childLink.js'
@@ -12,6 +12,7 @@ import {
   ProcessPool,
   PoolBusy,
   type Lease,
+  type PoolClient,
   type Reservation,
   type Slot,
 } from './processPool.js'
@@ -73,6 +74,11 @@ const idleOwner = (
  */
 export class ProcessSupply {
   readonly pool: ProcessPool<ServerProcess>
+  /**
+   * The client this view of the supply serves (see `as`): its processes are
+   * its partition's, started with its env. None for the supply itself.
+   */
+  client?: PoolClient
   readonly sharing: 'none' | 'sequential' | 'all'
   private readonly handshakes = new WeakMap<ServerProcess, Handshake>()
   private readonly shared = new WeakMap<Slot<ServerProcess>, SharedProcess>()
@@ -91,9 +97,9 @@ export class ProcessSupply {
     this.sharing = processes.processSharing ?? 'none'
     const started: ServerProcess[] = []
     this.pool = new ProcessPool<ServerProcess>({
-      spawn: () => {
+      spawn: (env) => {
         const server: ServerProcess = new ServerProcess(
-          command,
+          env ? withEnv(command, env) : command,
           children,
           processes,
           idleOwner(() => server, logger),
@@ -134,14 +140,27 @@ export class ProcessSupply {
    * process: a legacy one has made a handshake that a 2026-07-28 request
    * knows nothing of.
    */
+  /**
+   * The supply as one client of the library's serverProcess hook sees it:
+   * the same pool, cap and settings, but only processes of its partition,
+   * each started with its env.
+   */
+  as(client: PoolClient): ProcessSupply {
+    const view = Object.create(this) as ProcessSupply
+    view.client = client
+    return view
+  }
+
   async admit(era: Era, signal?: AbortSignal): Promise<Admission> {
-    if (this.sharing === 'all') return { lease: this.pool.share(era) }
+    if (this.sharing === 'all')
+      return { lease: this.pool.share(era, this.client) }
     return { reservation: await this.pool.reserve(signal) }
   }
 
   /** A session let in now, or why not: it waits for no one. */
   admitNow(era: Era): Admission {
-    if (this.sharing === 'all') return { lease: this.pool.share(era) }
+    if (this.sharing === 'all')
+      return { lease: this.pool.share(era, this.client) }
     return { reservation: this.pool.tryReserve() }
   }
 
@@ -179,7 +198,7 @@ export class ProcessSupply {
       return (owner) => {
         let lease: Lease<ServerProcess>
         try {
-          lease = admission?.lease ?? this.pool.share('legacy')
+          lease = admission?.lease ?? this.pool.share('legacy', this.client)
         } catch (error) {
           // A combined server, let in here: its pool has given up.
           return refused(owner, error as Error)
@@ -206,7 +225,7 @@ export class ProcessSupply {
    */
   modernChild(admission?: Admission): ModernChild {
     if (this.sharing === 'all') {
-      const lease = admission?.lease ?? this.pool.share('modern')
+      const lease = admission?.lease ?? this.pool.share('modern', this.client)
       const { slot } = lease
       return new SharedModernChild(
         () => this.sharedModernOf(slot),
@@ -339,7 +358,7 @@ class LeasedPeer implements Peer {
   private bind(message: JSONRPCMessage) {
     const key = isHandshake(message) ? canonical(message.params) : undefined
     if (isHandshake(message)) this.initialize = { id: message.id, key: key! }
-    this.lease = this.reservation!.bind(key)
+    this.lease = this.reservation!.bind(key, this.supply.client)
     this.lease.slot.process.owner = this.ownerOfProcess()
   }
 
@@ -440,7 +459,7 @@ class LeasedModernChild implements ModernChild {
 
   async start() {
     this.reservation ??= (await this.supply.admit('modern')).reservation
-    this.lease = this.reservation!.bind('modern')
+    this.lease = this.reservation!.bind('modern', this.supply.client)
     const { process } = this.lease.slot
     // Closing hands the process to its idle owner at once, so a failure
     // reaches this request only while it is open.
@@ -509,7 +528,13 @@ export const suppliesOf = (children: OwnedChildProcesses) => [
  * are started as they always were, one per client, and none is kept.
  */
 export function supplyOf(
-  source: { stdioCmd: ChildCommand; processes?: ProcessOptions },
+  source: {
+    stdioCmd: ChildCommand
+    processes?: ProcessOptions
+    /** One client's view of a server: its pool is the server's. */
+    client?: PoolClient
+    base?: { stdioCmd?: ChildCommand }
+  },
   children: OwnedChildProcesses,
   logger: Logger,
   queue: { maxQueuedRequests?: number; queueTimeout?: number } = {},
@@ -524,21 +549,23 @@ export function supplyOf(
     return undefined
   let bySource = supplies.get(children)
   if (!bySource) supplies.set(children, (bySource = new Map()))
-  // Keyed by the source object, which a mount builds once.
-  const key = source as unknown as ChildCommand & object
+  // Keyed by the server's source object, which a mount builds once; a
+  // client's view of it shares its pool.
+  const server = source.base ?? source
+  const key = server as unknown as ChildCommand & object
   let supply = bySource.get(key)
   if (!supply)
     bySource.set(
       key,
       (supply = new ProcessSupply(
-        source.stdioCmd,
+        server.stdioCmd!,
         processes,
         children,
         logger,
         queue,
       )),
     )
-  return supply
+  return source.client ? supply.as(source.client) : supply
 }
 
 /**

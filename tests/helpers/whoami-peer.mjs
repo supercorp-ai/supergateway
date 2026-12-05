@@ -1,6 +1,7 @@
 // A peer that tells who it is: its PID and ENV_PEER_VALUE, in its
 // initialize result's `instructions` and as the text of its `whoami` tool.
-// Answers any request, of any protocol version, the same way.
+// Answers any request, of any protocol version, the same way; with --slow,
+// its initialize answer takes a second, as a server slow to start.
 import { createInterface } from 'node:readline'
 
 const me = () =>
@@ -23,7 +24,11 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       : message.method === 'tools/list'
         ? { tools: [{ name: 'whoami', inputSchema: { type: 'object' } }] }
         : { content: [{ type: 'text', text: me() }] }
-  process.stdout.write(
-    JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\n',
-  )
+  const answer = () =>
+    process.stdout.write(
+      JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\n',
+    )
+  if (message.method === 'initialize' && process.argv.includes('--slow'))
+    setTimeout(answer, 1000)
+  else answer()
 })

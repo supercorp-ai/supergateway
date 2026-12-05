@@ -147,13 +147,25 @@ export class CombinedModernCatalog {
       this.logger.error(clashHint(this.entry.name, id, other))
   }
 
+  // A table's answer as one of this entry's own servers. The library's
+  // serverProcess hook gives each client an entry of its own, whose servers
+  // start with its env, all sharing one table: whoever filled it, the server
+  // a request goes to is its own client's.
+  private mine(found: { member: ModernMember; own: string } | undefined) {
+    if (!found) return undefined
+    const member = this.entry.members.find(
+      ({ name }) => name === found.member.name,
+    )!
+    return { ...found, member }
+  }
+
   // Who has what a request names: from the entry's table, or from a list
   // fetched when the table does not have it; the name may be new.
   private async owner(method: ListMethod, id: unknown, meta: unknown) {
     const known = this.entry.tables.get(method)?.get(id as string)
-    if (known) return known
+    if (known) return this.mine(known)
     await this.list(method, { _meta: meta })
-    return this.entry.tables.get(method)!.get(id as string)
+    return this.mine(this.entry.tables.get(method)!.get(id as string))
   }
 
   // The server with a template `uri` fits, by the same two looks.
@@ -164,9 +176,9 @@ export class CombinedModernCatalog {
           template === uri || templateMatches(template, String(uri)),
       )?.[1]
     const known = fits()
-    if (known) return known
+    if (known) return this.mine(known)
     await this.list('resources/templates/list', { _meta: meta })
-    return fits()
+    return this.mine(fits())
   }
 
   // The server a request is for: the one with the tool, prompt or resource

@@ -444,10 +444,16 @@ await startSupergateway(flags, {
 })
 ```
 
-- **Refusing:** `onRequest` and `onMessage` return `{ refuse: { message, status?, code? } }` to refuse. A refused request gets that HTTP status (403 by default) and a JSON-RPC error body; a refused message to the server is answered with that JSON-RPC error code (-32000 by default) if it is a request, and dropped if it is a notification. A client's answer to the server is never refused.
-- **Order:** messages to the server wait for `onMessage`, one after another, so none overtakes another. Messages to the client are only shown to it and are never held or changed.
+- **Refusing:** `onRequest` and `onMessage` return `{ refuse: { message, status?, code? } }` to refuse. A refused request gets that HTTP status (403 by default) and a JSON-RPC error body; a refused message to the server is answered with that JSON-RPC error code (-32000 by default) if it is a request, and dropped if it is a notification. A client's answer to the server is never refused. A refusal is `message`: a string, `status`: 400 to 599, `code`: an integer; anything else refuses with the fixed message below, and is logged.
+- **Order:** messages to the server wait for `onMessage`, one after another, so none overtakes another. Messages to the client are only shown to it and are never held. A hook gets a copy of each message and of the request's headers: what it does with them changes nothing.
 - **Errors:** a refusing hook that throws refuses with a fixed message (500 for a request, -32603 for a message), never its own error's, which goes to your `logger`. What `onProcessExit` and `onHealthChange` throw is logged.
-- **Processes per user:** clients whose `serverProcess` returns different keys never share or reuse a process. Without a key, the env is the key, so different credentials never meet in one process. `serverProcess` is synchronous and asked for every request; fetch what it needs in `onRequest`. A remote server has no process to give the env to.
+- **Processes per user:** clients whose `serverProcess` returns different keys never share or reuse a process. Without a key, the env is the key, so different credentials never meet in one process.
+  - Each process starts with the env of the client it was started for. Kept or shared processes ([Server processes](#server-processes)) serve only clients of their key. Those started up front (`minProcesses`) serve only clients with no key.
+  - `maxProcesses` counts every key's processes together. A new key's process takes the place of an idle one of another key, or, with every one busy, the client gets 503 with `Retry-After`. A key's process with no client left stops after `processIdleTimeout`, or a minute.
+  - A session (SSE, stateful Streamable HTTP) and a 2026-07-28 continuation belong to the key that opened them: a client of another key is told they don't exist.
+  - A client that leaves while its server is still starting doesn't hand it on to the next client, as it does without the hooks.
+  - `serverProcess` is synchronous and asked for every request; fetch what it needs in `onRequest`. It returns `{ env?: { [name]: string }, key?: string }`; anything else refuses the request. A remote server has no process to give the env to.
+- **Health endpoints** are never shown to `onRequest` or `serverProcess`: probes aren't clients, and an auth hook mustn't fail them.
 - **A server on stdio output** (a remote one bridged, or servers combined) gets `onMessage` too; it has no HTTP requests, so `onRequest` and `serverProcess` don't apply. A health check's process is started without `serverProcess`: it serves no client.
 
 `streamableHttpToStdio` and `sseToStdio` are still exported for programs that already use them. They take the process over and exit when the client goes away.

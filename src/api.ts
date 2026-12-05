@@ -30,7 +30,12 @@ import { jsonLine } from './lib/jsonLogger.js'
 import { watchProcess } from './lib/exitWithProcess.js'
 import { printableConfig } from './config/printableConfig.js'
 import type { ServerStatus } from './lib/serverStatus.js'
-import type { HookRequest, Refusal, ServerHooks } from './lib/hooks.js'
+import type {
+  HookRequest,
+  ProcessChoice,
+  Refusal,
+  ServerHooks,
+} from './lib/hooks.js'
 import { streamableHttpToStdio as streamableHttpBridge } from './gateways/streamableHttpToStdio.js'
 import { sseToStdio as sseBridge } from './gateways/sseToStdio.js'
 import type { Logger } from './types.js'
@@ -341,6 +346,32 @@ const loggerOf = (
   }
 }
 
+// What a refusing hook may return as its refusal.
+const validRefusal = (refusal: unknown): refusal is Refusal => {
+  const { message, status, code } = (refusal ?? {}) as Record<string, unknown>
+  return (
+    typeof message === 'string' &&
+    (status === undefined ||
+      (Number.isInteger(status) &&
+        (status as number) >= 400 &&
+        (status as number) <= 599)) &&
+    (code === undefined || Number.isInteger(code))
+  )
+}
+
+// What serverProcess may return: env as strings by name, a string key.
+const validChoice = (choice: unknown) => {
+  if (typeof choice !== 'object' || choice === null) return false
+  const { env, key } = choice as Record<string, unknown>
+  return (
+    (key === undefined || typeof key === 'string') &&
+    (env === undefined ||
+      (typeof env === 'object' &&
+        env !== null &&
+        Object.values(env).every((value) => typeof value === 'string')))
+  )
+}
+
 /** The caller's hooks for one server: named, and with their errors handled. */
 function hooksOf(
   hooks: SupergatewayHooks,
@@ -356,13 +387,20 @@ function hooksOf(
     call: () => SupergatewayVerdict | Promise<SupergatewayVerdict>,
     failure: Refusal,
   ): Promise<Refusal | undefined> => {
+    let refusal: unknown
     try {
       // Anything else returned lets it pass, as nothing does.
-      return ((await call()) as { refuse?: Refusal } | undefined)?.refuse
+      refusal = ((await call()) as { refuse?: unknown } | undefined)?.refuse
     } catch (error) {
       logger.error(`The ${hook} hook failed:`, error)
       return failure
     }
+    if (refusal === undefined || validRefusal(refusal)) return refusal
+    // A refusal the gateway can't send as given is still a refusal.
+    logger.error(
+      `The ${hook} hook refused with ${JSON.stringify(refusal)}: a refusal is { message: string, status?: 400 to 599, code?: an integer }`,
+    )
+    return failure
   }
   const observing = (hook: string, call: () => void) => {
     try {
@@ -383,11 +421,12 @@ function hooksOf(
       message: (direction: 'toServer' | 'toClient', message: object) =>
         refusing(
           'onMessage',
+          // A copy: what the hook does with it never changes what is sent.
           () =>
             onMessage({
               server,
               direction,
-              message: message as Record<string, unknown>,
+              message: structuredClone(message) as Record<string, unknown>,
             }),
           { code: -32603, message: 'The message could not be checked' },
         ),
@@ -402,12 +441,19 @@ function hooksOf(
     }),
     ...(serverProcess && {
       serverProcess: (request: HookRequest) => {
+        let choice: unknown
         try {
-          return serverProcess({ server, ...request }) ?? undefined
+          choice = serverProcess({ server, ...request }) ?? undefined
         } catch (error) {
           logger.error('The serverProcess hook failed:', error)
           throw error
         }
+        if (choice === undefined || validChoice(choice))
+          return choice as ProcessChoice | undefined
+        logger.error(
+          'The serverProcess hook returned what is not { env?: { [name]: string }, key?: string }',
+        )
+        throw new Error('serverProcess: not a process choice')
       },
     }),
     ...(onHealthChange && {

@@ -150,7 +150,7 @@ export async function launch(
   const hooked = (server: KeyedServer, mount: Mount) => {
     const hooks = host.hooksFor?.(server.name)
     return hooks?.request || hooks?.serverProcess
-      ? hookedMount(mount, hooks)
+      ? hookedMount(mount, hooks, server.argv.healthEndpoint as string[])
       : mount
   }
   let stopBridge: (() => Promise<void>) | undefined

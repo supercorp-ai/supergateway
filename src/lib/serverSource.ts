@@ -14,7 +14,7 @@ import { combinedPeer } from './combinedPeer.js'
 import type { ProcessOptions } from '../config/configTypes.js'
 import { supplyOf, type Admission } from './processSupply.js'
 import { timedPeer } from './requestTimeout.js'
-import { type ServerHooks, hookedPeer } from './hooks.js'
+import { type Client, type ServerHooks, hookedPeer } from './hooks.js'
 
 /**
  * The MCP server a listening gateway serves: a command it starts for each
@@ -40,6 +40,10 @@ export type ServerSource = (
   requestTimeout?: number
   /** The library's hooks, bound to this server; none from a command line. */
   hooks?: ServerHooks
+  /** The client this server is for, as the library's serverProcess chose. */
+  client?: Client
+  /** The server itself, when this is one client's view of it. */
+  base?: ServerSource
 }
 
 /** The servers combined on one entry's URL, in the order the config lists them. */

@@ -111,7 +111,7 @@ test(
     const base = `http://127.0.0.1:${gateway.port}`
     await fetch(`${base}${endpoint}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'x-user': 'bob' },
       body: JSON.stringify(initialize()),
     })
     let text = ''

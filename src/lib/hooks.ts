@@ -6,7 +6,7 @@ import type { StartPeer } from './peer.js'
 import type { ModernChild } from './upstreamModernChild.js'
 import type { Mount } from './serve.js'
 import type { ServerSource } from './serverSource.js'
-import type { ChildCommand } from './childCommand.js'
+import { withEnv } from './childCommand.js'
 
 /**
  * The library's hooks, as one server sees them: bound to its name, with the
@@ -45,39 +45,48 @@ export interface ProcessChoice {
 
 // Each request's answer, for whatever starts a process for its client.
 const choices = new WeakMap<object, ProcessChoice>()
-// Each server's sources by key: one per key, so processes, and the pools
-// that keep them, are never shared between keys.
-const keyed = new WeakMap<object, Map<string, ServerSource>>()
 
-// The key a choice's processes go by: its own, or its env, so clients given
-// different environments never share a process unless told they may.
-const keyOf = ({ env = {}, key }: ProcessChoice) =>
-  key ??
-  JSON.stringify(Object.entries(env).sort(([a], [b]) => (a < b ? -1 : 1)))
+/**
+ * Which processes a client may share or reuse, and the env a process
+ * started for it gets. The partition is its key, or else its env, each in a
+ * namespace of its own so that a key can never equal an env.
+ */
+export interface Client {
+  partition: string
+  env: Record<string, string>
+}
 
-// A command with env added over its own.
-const withEnv = (
-  command: ChildCommand,
-  env: Record<string, string>,
-): ChildCommand =>
-  typeof command === 'string'
-    ? { stdio: command, env }
-    : { ...command, env: { ...command.env, ...env } }
+const clientOf = ({ env = {}, key }: ProcessChoice): Client | undefined => {
+  const entries = Object.entries(env)
+  // Nothing chosen: as without the hook.
+  if (key === undefined && entries.length === 0) return undefined
+  return {
+    partition:
+      key === undefined
+        ? `env:${JSON.stringify(entries.sort(([a], [b]) => (a < b ? -1 : 1)))}`
+        : `key:${key}`,
+    env,
+  }
+}
 
-// A server's processes started with env: its own, or each combined local one.
-const sourceWith = (
-  source: ServerSource,
-  env: Record<string, string>,
-): ServerSource => {
+// A server as one client gets it: a process started for it has the client's
+// env, and a pool hands it only processes of its partition. `base` is the
+// server itself, whose pool it is.
+const sourceFor = (source: ServerSource, client: Client): ServerSource => {
   if (source.stdioCmd !== undefined)
-    return { ...source, stdioCmd: withEnv(source.stdioCmd, env) }
+    return {
+      ...source,
+      stdioCmd: withEnv(source.stdioCmd, client.env),
+      client,
+      base: source.base ?? source,
+    }
   if (source.combined)
     return {
       ...source,
       combined: {
         ...source.combined,
         members: source.combined.members.map((member) =>
-          sourceWith(member, env),
+          sourceFor(member, client),
         ) as typeof source.combined.members,
       },
     }
@@ -85,24 +94,44 @@ const sourceWith = (
   return source
 }
 
+// Who owns a session, by the partition of the client that opened it.
+const owners = new WeakMap<object, string>()
+
+/** A request's partition: '' unless the serverProcess hook chose one. */
+export const partitionOf = (request: object) => {
+  const choice = choices.get(request)
+  return (choice && clientOf(choice)?.partition) ?? ''
+}
+
+/**
+ * Records that `session` (a stateful session's transport, an SSE session,
+ * a kept 2026-07-28 child) is the client of `request`'s.
+ */
+export const claim = (session: object, request: object) => {
+  owners.set(session, partitionOf(request))
+}
+
+/**
+ * Whether `request` may use `session`: only a client of the partition that
+ * opened it. Someone who learns another key's session id is told it does
+ * not exist, as for any id that doesn't. Without the hook, everyone is in
+ * one partition, as always.
+ */
+export const belongs = (session: object, request: object) =>
+  (owners.get(session) ?? '') === partitionOf(request)
+
 /**
  * The server as a process for this request's client starts it: `source`
- * itself unless the library's `serverProcess` hook chose otherwise, else one
- * source per key, the first client's env in it.
+ * itself unless the library's `serverProcess` hook chose otherwise. Nothing
+ * is kept per client: what is, is in the pool, with its processes.
  */
 export function forClient<S extends ServerSource>(
   source: S,
   request: object | undefined,
 ): S {
   const choice = request && choices.get(request)
-  if (!choice || (choice.env === undefined && choice.key === undefined))
-    return source
-  let byKey = keyed.get(source)
-  if (!byKey) keyed.set(source, (byKey = new Map()))
-  const key = keyOf(choice)
-  let derived = byKey.get(key)
-  if (!derived) byKey.set(key, (derived = sourceWith(source, choice.env ?? {})))
-  return derived as S
+  const client = choice && clientOf(choice)
+  return client ? (sourceFor(source, client) as S) : source
 }
 
 export interface HookRequest {
@@ -153,6 +182,9 @@ export const hookedPeer =
   (start: StartPeer, hook: NonNullable<ServerHooks['message']>): StartPeer =>
   (owner) => {
     let queue = Promise.resolve()
+    // Once stopped, what is still waiting for the hook is not sent: its
+    // client is gone, and its process may be serving another.
+    let stopped = false
     const peer = start({
       ...owner,
       message: (message, line) => {
@@ -160,22 +192,26 @@ export const hookedPeer =
         owner.message(message, line)
       },
     })
+    const after = (step: () => Promise<void> | void) => {
+      queue = queue.then(() => (stopped ? undefined : step()))
+    }
     return {
       write: (message) => {
-        queue = queue
-          .then(() => hook('toServer', message))
-          .then((refusal) => {
-            if (passes(message, refusal)) peer.write(message)
-            else if (isRequest(message)) {
-              const answer = refused(message, refusal!)
-              owner.message(answer, JSON.stringify(answer))
-            }
-          })
+        after(async () => {
+          const refusal = await hook('toServer', message)
+          if (stopped) return
+          if (passes(message, refusal)) peer.write(message)
+          else if (isRequest(message)) {
+            const answer = refused(message, refusal!)
+            owner.message(answer, JSON.stringify(answer))
+          }
+        })
       },
-      end: () => {
-        queue = queue.then(() => peer.end())
+      end: () => after(() => peer.end()),
+      stop: () => {
+        stopped = true
+        return peer.stop()
       },
-      stop: () => peer.stop(),
       get gone() {
         return peer.gone
       },
@@ -204,8 +240,12 @@ export class HookedModernChild implements ModernChild {
     return this.child.start()
   }
 
+  private closed = false
+
   async send(message: JSONRPCMessage) {
     const refusal = await this.hook('toServer', message)
+    // Closed while the hook decided: there is no one to send it for.
+    if (this.closed) return
     if (passes(message, refusal)) return this.child.send(message)
     if (isRequest(message))
       this.onmessage?.(refused(message, refusal!) as JSONRPCMessage)
@@ -216,6 +256,7 @@ export class HookedModernChild implements ModernChild {
   }
 
   close() {
+    this.closed = true
     return this.child.close()
   }
 
@@ -227,7 +268,8 @@ export class HookedModernChild implements ModernChild {
 const requestOf = (req: IncomingMessage): HookRequest => ({
   method: req.method!,
   path: req.url!.split('?')[0],
-  headers: req.headers,
+  // A copy: what a hook does with it never changes the request.
+  headers: structuredClone(req.headers),
   remoteAddress: req.socket.remoteAddress,
 })
 
@@ -246,6 +288,8 @@ const refusalBody = (refusal: Refusal) =>
 export function hookedMount(
   mount: Mount,
   { request = async () => undefined, serverProcess }: ServerHooks,
+  /** Its health endpoints, never shown to the hooks: probes aren't clients. */
+  healthEndpoints: string[] = [],
 ): Mount {
   // Whether the request goes on: refused by the request hook, or by a
   // serverProcess hook that failed; otherwise its answer is kept for it.
@@ -266,6 +310,10 @@ export function hookedMount(
   }
   const app = express()
   app.use((req, res, next) => {
+    if (req.method === 'GET' && healthEndpoints.includes(req.path)) {
+      void mount.app(req, res, next)
+      return
+    }
     void check(req).then((refusal) => {
       if (refusal === undefined) {
         // See the createServer note in serve.ts.
@@ -286,7 +334,12 @@ export function hookedMount(
       upgrade: {
         path: upgrade.path,
         handle: (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+          // Node takes its own error listener off an upgrade's socket: one
+          // reset while the hook decides would otherwise be uncaught.
+          const ignore = () => {}
+          socket.on('error', ignore)
           void check(req).then((refusal) => {
+            socket.off('error', ignore)
             if (refusal === undefined) {
               upgrade.handle(req, socket, head)
               return

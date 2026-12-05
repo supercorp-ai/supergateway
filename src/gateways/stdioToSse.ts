@@ -1,5 +1,5 @@
 import type { Logger } from '../types.js'
-import { forClient } from '../lib/hooks.js'
+import { belongs, forClient } from '../lib/hooks.js'
 import { serverStatus } from '../lib/serverStatus.js'
 import cors, { type CorsOptions } from 'cors'
 import {
@@ -117,7 +117,11 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
 
   const children = new OwnedChildProcesses(logger, args.hooks?.processExit)
   prepareSupplies(args, children, logger)
-  const handoff = new ChildHandoff(logger)
+  const handoff = new ChildHandoff(
+    logger,
+    undefined,
+    !args.hooks?.message && !args.hooks?.serverProcess,
+  )
   const health = serverHealthOf(
     healthCheck,
     children,
@@ -265,8 +269,9 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
     }
 
     const session = sessions.get(sessionId)
-    // A session is stored with its transport, and kept only while it is open.
-    if (session) {
+    // A session is stored with its transport, and kept only while it is
+    // open; another key's is not this client's to use.
+    if (session && belongs(session.transport, req)) {
       logger.info(`POST to SSE transport (session ${sessionId})`)
       await session.transport.handlePostMessage(req, res)
     } else {

@@ -154,3 +154,49 @@ test('a 2026-07-28 server with no one listening yet: nothing is delivered, nothi
   child.onerror!(new Error('x'))
   child.onclose!()
 })
+
+test('a stopped server is sent nothing still waiting for the hook, nor ended after', async () => {
+  const written: unknown[] = []
+  let ended = false
+  const start: StartPeer = () => ({
+    write: (message) => written.push(message),
+    end: () => {
+      ended = true
+    },
+    stop: async () => {},
+    gone: false,
+  })
+  const client = owner()
+  const peer = hookedPeer(start, async () => {
+    await delay(30)
+    return undefined
+  })(client.it)
+  peer.write(request(1) as JSONRPCMessage)
+  peer.end()
+  await peer.stop()
+  await delay(60)
+  assert.deepEqual(written, [])
+  assert.equal(ended, false)
+  assert.deepEqual(client.delivered, [])
+})
+
+test('a 2026-07-28 server closed while the hook decides is sent nothing', async () => {
+  const sent: unknown[] = []
+  const child = {
+    start: async () => {},
+    send: async (message: unknown) => {
+      sent.push(message)
+    },
+    finish: async () => {},
+    close: async () => {},
+    hold: () => {},
+  } as ModernChild
+  const hooked = new HookedModernChild(child, async () => {
+    await delay(30)
+    return undefined
+  })
+  const sending = hooked.send(request(1) as JSONRPCMessage)
+  await hooked.close()
+  await sending
+  assert.deepEqual(sent, [])
+})

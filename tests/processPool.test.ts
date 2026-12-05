@@ -580,3 +580,70 @@ test('room now, or why not: a session waits for no one', async () => {
   await pool.close()
   assert.throws(() => pool.tryReserve(), PoolAborted)
 })
+
+// Partitions: the library's serverProcess hook keeps processes to one key,
+// each started with its env, under the server's one cap.
+const partitioned = (settings: Partial<PoolSettings>, shared: boolean) => {
+  const envs: (Record<string, string> | undefined)[] = []
+  const made = poolOf(settings, {
+    shared,
+    reuse: !shared,
+    spawn: (env) => {
+      envs.push(env)
+      const fake = new Fake()
+      made.spawned.push(fake)
+      return fake
+    },
+  })
+  return { ...made, envs }
+}
+const ann = { partition: 'key:ann', env: { TOKEN: 'ann' } }
+const bob = { partition: 'key:bob', env: { TOKEN: 'bob' } }
+
+test("a partition never gets a process started up front, nor another partition's", async () => {
+  const { pool, envs } = partitioned({ min: 1, max: 3 }, false)
+  pool.prestart()
+  const anns = (await pool.reserve()).bind('h', ann)
+  assert.deepEqual(envs, [undefined, { TOKEN: 'ann' }])
+  anns.release(true)
+  // Bob gets a process of his own, though Ann's is idle and made the same
+  // handshake; Ann gets hers back.
+  const bobs = (await pool.reserve()).bind('h', bob)
+  assert.notEqual(bobs.slot, anns.slot)
+  assert.equal((await pool.reserve()).bind('h', ann).slot, anns.slot)
+  // A client with no partition takes the one started up front.
+  assert.equal(envs.length, 3)
+  ;(await pool.reserve()).bind('h')
+  assert.equal(envs.length, 3)
+  await pool.close()
+})
+
+test('a shared partition: its process stops once idle, and a restart keeps its env', async () => {
+  const { pool, spawned, envs } = partitioned(
+    { idleTimeout: 20, restart: true },
+    true,
+  )
+  const first = pool.share('legacy', ann)
+  // Bob is never on Ann's process.
+  const other = pool.share('legacy', bob)
+  assert.notEqual(other.slot, first.slot)
+  spawned[0].crash()
+  await delay(30)
+  assert.deepEqual(envs[2], { TOKEN: 'ann' })
+  first.release(true)
+  other.release(true)
+  await delay(60)
+  assert.equal(pool.size, 0)
+  await pool.close()
+})
+
+test('a partition makes room under the cap from an idle process, or is turned away', async () => {
+  const { pool, spawned } = partitioned({ max: 1 }, true)
+  const anns = pool.share('legacy', ann)
+  assert.throws(() => pool.share('legacy', bob), PoolBusy)
+  anns.release(true)
+  pool.share('legacy', bob)
+  assert.equal(spawned[0].stopped, true)
+  assert.equal(pool.size, 1)
+  await pool.close()
+})

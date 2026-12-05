@@ -1,4 +1,5 @@
 import type { Route } from './modernAdmission.js'
+import { claim } from './hooks.js'
 import { ChildQuery } from './childQuery.js'
 import type { Request, Response } from 'express'
 import {
@@ -199,9 +200,11 @@ export class ModernRequest {
   // A result asking for input keeps this request's child for the client's
   // retry, which names it by the handle given in place of the server's state.
   private withHandle(message: Extract<JSONRPCMessage, { result: unknown }>) {
-    const { retained, child } = this.at
+    const { retained, child, req } = this.at
     const state = mintedState(message.result)
     if (!state) return message
+    // Kept for this client's key: no other may continue it.
+    claim(child, req)
     return {
       ...message,
       result: {

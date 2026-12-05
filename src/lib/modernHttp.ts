@@ -3,7 +3,12 @@ import type { OwnedChildProcesses } from './ownedChildProcesses.js'
 import type { Logger } from '../types.js'
 import type { ProcessOptions } from '../config/configTypes.js'
 import { TimedModernChild } from './requestTimeout.js'
-import { type ServerHooks, HookedModernChild, forClient } from './hooks.js'
+import {
+  type ServerHooks,
+  HookedModernChild,
+  belongs,
+  forClient,
+} from './hooks.js'
 import {
   admitOrRefuse,
   supplyOf,
@@ -75,6 +80,11 @@ export function createModernHttp(
     | { upstream: RemoteServer; stdioCmd?: undefined; combined?: undefined }
     | {
         combined: CombinedModernEntry
+        /**
+         * The servers as one request's client gets them, when the library's
+         * serverProcess hook may choose.
+         */
+        combinedFor?: (req: Request) => CombinedModernEntry
         stdioCmd?: undefined
         upstream?: undefined
       }
@@ -123,7 +133,11 @@ export function createModernHttp(
       params: paramHeaders(req),
     }
     return args.combined
-      ? new CombinedModernChild(args.combined, declared, logger)
+      ? new CombinedModernChild(
+          args.combinedFor?.(req) ?? args.combined,
+          declared,
+          logger,
+        )
       : new UpstreamModernChild(args.upstream!, declared, logger)
   }
   const active = new Set<() => Promise<void>>()
@@ -152,7 +166,10 @@ export function createModernHttp(
       let reused: Reused
       if (isContinuationHandle(continuation)) {
         const client = whileConnected(res)
-        reused = await retained.take(continuation, client.signal)
+        // Only a client of the key whose request left it may continue it.
+        reused = await retained.take(continuation, client.signal, (child) =>
+          belongs(child, req),
+        )
         client.done()
         if (!reused) {
           await transport.close()
@@ -231,18 +248,30 @@ export function modernRelayFor(
       }),
       ...common,
     })
-  if (source.combined)
+  if (source.combined) {
+    const entryOf = (
+      combined: NonNullable<ServerSource['combined']>,
+      tables: CombinedModernEntry['tables'],
+    ): CombinedModernEntry => ({
+      name: combined.name,
+      members: combined.members.map((member) =>
+        modernMember(member, children, logger),
+      ),
+      tables,
+      warned: combined.warned,
+    })
+    const entry = entryOf(source.combined, new Map())
     return createModernHttp({
-      combined: {
-        name: source.combined.name,
-        members: source.combined.members.map((member) =>
-          modernMember(member, children, logger),
-        ),
-        tables: new Map(),
-        warned: source.combined.warned,
-      },
+      combined: entry,
+      // Only the library's serverProcess hook chooses per client: each
+      // client's servers start with its env, sharing the entry's tables.
+      ...(source.hooks?.serverProcess && {
+        combinedFor: (req: Request) =>
+          entryOf(forClient(source, req).combined!, entry.tables),
+      }),
       ...common,
     })
+  }
   // Neither a command nor several servers: a remote one.
   const upstream = source.upstream!
   return upstream.type === 'streamableHttp'

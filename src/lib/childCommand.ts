@@ -61,6 +61,18 @@ export function spawnCommand(
   ) as ChildProcessWithoutNullStreams
 }
 
+/**
+ * A command with env added over its own: what the library's serverProcess
+ * hook gives one client's process.
+ */
+export const withEnv = (
+  command: ChildCommand,
+  env: Record<string, string>,
+): ChildCommand =>
+  typeof command === 'string'
+    ? { stdio: command, env }
+    : { ...command, env: { ...command.env, ...env } }
+
 /** The command as the startup log shows it. */
 export function describeCommand(command: ChildCommand): string {
   if (typeof command === 'string') return command

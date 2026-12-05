@@ -104,7 +104,11 @@ export function stdioToWsMount(args: StdioToWsMountArgs): Required<Mount> {
   const connections = new WsConnections(
     args,
     children,
-    new ChildHandoff(logger),
+    new ChildHandoff(
+      logger,
+      undefined,
+      !args.hooks?.message && !args.hooks?.serverProcess,
+    ),
     logger,
     args.limits,
   )

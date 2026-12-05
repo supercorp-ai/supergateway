@@ -96,7 +96,6 @@ export class ProcessSupply {
     queue: { maxQueuedRequests?: number; queueTimeout?: number },
   ) {
     this.sharing = processes.processSharing ?? 'none'
-    const started: ServerProcess[] = []
     this.pool = new ProcessPool<ServerProcess>({
       spawn: (env) => {
         const server: ServerProcess = new ServerProcess(
@@ -105,7 +104,6 @@ export class ProcessSupply {
           processes,
           idleOwner(() => server, logger),
         )
-        started.push(server)
         return server
       },
       shared: this.sharing === 'all',

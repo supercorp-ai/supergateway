@@ -173,7 +173,6 @@ export class ProcessSupply {
   async health(): Promise<Health> {
     if (this.pool.unhealthy)
       return { ok: false, reason: 'the server keeps stopping' }
-    if (this.sharing === 'all') return probeServer(this.peer(undefined))
     let admission: Admission
     try {
       admission = this.admitNow('legacy')

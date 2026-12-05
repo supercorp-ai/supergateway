@@ -423,6 +423,16 @@ test('health: a free process is probed; with every one busy it counts as answeri
   await busy.peer.stop()
 })
 
+test('health, all: with every process kept to a key and busy, it counts as answering', async (t) => {
+  const { supply } = setup(t, { processSharing: 'all', maxProcesses: 1 })
+  const alice = supply.as({ partition: 'key:alice', env: { WHO: 'alice' } })
+  const served = client(alice, await alice.admit('legacy'))
+  served.peer.write(initialize(1))
+  assert.ok((await served.answer(1)).result)
+  assert.deepEqual(await supply.health(), { ok: true })
+  await served.peer.stop()
+})
+
 // A response stand-in for the HTTP helpers.
 function response() {
   const handlers: Record<string, () => void> = {}

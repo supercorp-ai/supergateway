@@ -835,31 +835,42 @@ test('a client served from the queue is gone from it: its leaving or its timeout
   await pool.close()
 })
 
-test('memory is measured again once processes run again', async (t) => {
-  t.mock.timers.enable({ apis: ['setInterval'] })
-  let measured = 0
-  const { pool } = poolOf(
-    { maxMemory: 100 },
-    {
-      memoryOf: async () => {
-        measured++
-        return 1
+// Node 20's mocked timers keep firing an interval cleared inside its own
+// callback (real timers don't, and Node 22+ mocks don't), so what this test
+// measures can't be seen there.
+test(
+  'memory is measured again once processes run again',
+  {
+    skip:
+      process.versions.node.startsWith('20.') &&
+      "Node 20's mocked timers keep an interval cleared in its own callback",
+  },
+  async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
+    let measured = 0
+    const { pool } = poolOf(
+      { maxMemory: 100 },
+      {
+        memoryOf: async () => {
+          measured++
+          return 1
+        },
       },
-    },
-  )
-  const lease = await pool.lease(undefined)
-  t.mock.timers.tick(10)
-  assert.equal(measured, 1)
-  // Nothing runs: measuring stops.
-  lease.release(false)
-  t.mock.timers.tick(10)
-  t.mock.timers.tick(10)
-  assert.equal(measured, 1)
-  // A process again: measured once each time, as before.
-  await pool.lease(undefined)
-  t.mock.timers.tick(10)
-  assert.equal(measured, 2)
-  t.mock.timers.tick(10)
-  assert.equal(measured, 3)
-  await pool.close()
-})
+    )
+    const lease = await pool.lease(undefined)
+    t.mock.timers.tick(10)
+    assert.equal(measured, 1)
+    // Nothing runs: measuring stops.
+    lease.release(false)
+    t.mock.timers.tick(10)
+    t.mock.timers.tick(10)
+    assert.equal(measured, 1)
+    // A process again: measured once each time, as before.
+    await pool.lease(undefined)
+    t.mock.timers.tick(10)
+    assert.equal(measured, 2)
+    t.mock.timers.tick(10)
+    assert.equal(measured, 3)
+    await pool.close()
+  },
+)

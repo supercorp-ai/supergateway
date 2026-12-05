@@ -94,6 +94,9 @@ export class Upstream {
       process.stdout.write(JSON.stringify(message) + '\n')
     })
     transport.onerror = (err) => {
+      // Stopped in place: an older SDK still reports the event stream it is
+      // giving up on, which is no longer anyone's concern.
+      if (this.stopped) return
       this.logger.error('Streamable HTTP error:', err)
       if (err.message.includes('Maximum reconnection attempts')) {
         this.invalidate(transport)

@@ -76,11 +76,18 @@ export const openSseTransport = (
     process.stdout.write(JSON.stringify(message) + '\n')
   })
 
+  let stopping = false
   transport.onclose = () => {
+    if (stopping) return
     logger.error('SSE connection closed')
     exit(1)
   }
-  return { transport, stream }
+  // Closed on purpose, by the library: not a failure to report.
+  const stop = () => {
+    stopping = true
+    return transport.close()
+  }
+  return { transport, stream, stop }
 }
 
 /**

@@ -280,6 +280,51 @@ A client of `http://localhost:8000/dev/mcp` sees the tools, prompts and resource
 - **2026-07-28** is answered when every combined server speaks it (the gateway asks them once a minute). Each request then starts only the server it is for; `server/discover` and the lists go to every server. If one server doesn't speak it, the entry answers the earlier versions, and clients that negotiate fall back.
 - **Not yet:** tasks. Combined servers share one model context, so combine only servers you trust with each other's results.
 
+## From code
+
+Start a gateway inside your own Node program instead of spawning the command. `startSupergateway` takes the command line's flags, by the same names and with the values they take, and resolves once it listens:
+
+```js
+import { startSupergateway } from 'supergateway'
+
+// supergateway --stdio "uvx mcp-server-git" --outputTransport streamableHttp --port 0 --host 127.0.0.1
+const gateway = await startSupergateway({
+  stdio: 'uvx mcp-server-git',
+  outputTransport: 'streamableHttp',
+  port: 0, // the system picks a free port
+  host: '127.0.0.1',
+})
+
+gateway.port // the port it listens on
+gateway.servers // [{ name: 'default', path: '/', outputTransport: 'streamableHttp', url: 'http://127.0.0.1:53124/mcp' }]
+
+await gateway.close() // stops listening, every session and every server process
+```
+
+- **Flags as on the command line.** A flag you can repeat (`header`, `apiKey`, `cors`, `tools`, `toolName`, `healthEndpoint`) takes a string or an array of strings. A flag given without a value takes `true`: `stateful: true`, and `cors: true` for any origin. Unset flags have their usual defaults, so `port` is 8000 unless you give one.
+- **`config` takes a file's path, or the config itself** as the [config file](#several-servers-from-a-config-file) holds it. Beside it go the flags the command line allows there, such as `port`:
+
+  ```js
+  await startSupergateway({
+    port: 0,
+    config: {
+      mcpServers: { git: { command: 'uvx', args: ['mcp-server-git'] } },
+    },
+  })
+  ```
+
+- **It refuses what the command line refuses,** with the same messages, and also a flag it doesn't know or a value of the wrong type. A port in use rejects with `EADDRINUSE`. Nothing is left running after a rejection.
+- **It leaves your process alone.** It installs no signal handlers, never exits, and logs nothing unless you give a `logger`. `exitWithProcess` closes the gateway instead of exiting. `printConfig` and `checkConfig` belong to the command line: `configOf(flags)` returns the config the flags stand for, secrets included, and rejects as the gateway would.
+- **A remote server on stdio** (`{ streamableHttp: url }` or `{ sse: url }`) is served on your process's stdin and stdout, as the command does. The end of stdin closes the gateway, and `gateway.closed` resolves however it stops.
+- **Options**, both optional, as a second argument:
+  - `logger`: `{ info, error }`, which receives the lines the command line would log, warnings included, as `logLevel` and `logFormat` have them.
+  - `env`: where `${VAR}` in a config and `SUPERGATEWAY_API_KEY` / `SUPERGATEWAY_API_KEY_FILE` are read from. Defaults to `process.env`.
+- **Types:** `SupergatewayFlags`, `SupergatewayConfig`, `SupergatewayOptions` and `Supergateway` are exported.
+
+`streamableHttpToStdio` and `sseToStdio` are still exported for programs that already use them. They take the process over and exit when the client goes away.
+
+What `supergateway` exports follows semver, as the command line does. Files under `supergateway/dist/` keep importing as they do today, and the ones dependents use are tested to stay where they are, but the rest of `dist/` is the gateway's own and can change.
+
 ## Without Node: standalone executables
 
 Each release also ships Supergateway as a single executable with Node built in, so it runs where Node is not installed. It takes the same flags.

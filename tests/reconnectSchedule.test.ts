@@ -52,3 +52,15 @@ test('each failure doubles the wait, up to half a minute, and a success starts o
   schedule.reset()
   assert.deepEqual(after(1000), [3, 4])
 })
+
+test('a stopped schedule drops what is pending and runs nothing again', (t) => {
+  enableFakeTimers(t)
+  const schedule = new ReconnectSchedule()
+  const ran: string[] = []
+  schedule.schedule(() => ran.push('pending'))
+  schedule.stop()
+  // A connection that was under way ends, and asks for the next: none.
+  schedule.schedule(() => ran.push('after'))
+  t.mock.timers.tick(60_000)
+  assert.deepEqual(ran, [])
+})

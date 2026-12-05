@@ -292,3 +292,96 @@ test('messages without params, a send before start, and a server that asks anywa
   assert.equal(cancels.length, 1)
   assert.equal(cancels[0].params.requestId, process.written[0].id)
 })
+
+test('a request cancelled, or answered, is owed nothing more: a late answer or progress reaches no one', async () => {
+  const { process, shared, request } = setup()
+  const a = request()
+  await a.child.start()
+  await a.child.send(call(1, { progressToken: 'p' }) as never)
+  const sent = process.written[0]
+  await a.child.send({
+    jsonrpc: '2.0',
+    method: 'notifications/cancelled',
+    params: { requestId: 1 },
+  } as never)
+  assert.equal(shared.owes(a.child), false)
+  // The server answers anyway, and reports progress: nobody hears it.
+  process.say({ jsonrpc: '2.0', id: sent.id, result: {} })
+  process.say({
+    jsonrpc: '2.0',
+    method: 'notifications/progress',
+    params: { progressToken: sent.params._meta.progressToken, progress: 1 },
+  })
+  assert.deepEqual(a.received, [])
+  // Leaving later cancels nothing twice.
+  await a.child.close()
+  assert.equal(
+    process.written.filter((m) => m.method === 'notifications/cancelled')
+      .length,
+    1,
+  )
+  // Answered: its progress token is let go with it.
+  const b = request()
+  await b.child.start()
+  await b.child.send(call(2, { progressToken: 'q' }) as never)
+  const toB = process.written.at(-1)!
+  process.say({ jsonrpc: '2.0', id: toB.id, result: {} })
+  process.say({
+    jsonrpc: '2.0',
+    method: 'notifications/progress',
+    params: { progressToken: toB.params._meta.progressToken, progress: 1 },
+  })
+  assert.deepEqual(
+    b.received.map((m) => m.id),
+    [2],
+  )
+})
+
+test('a request that leaves is owed nothing and kept by nothing', async () => {
+  const { shared, request } = setup()
+  const a = request()
+  await a.child.start()
+  await a.child.send(call(1, { progressToken: 'p' }) as never)
+  await a.child.close()
+  assert.equal(shared.owes(a.child), false)
+  // Nothing of it is kept: requests come and go for the process's life.
+  const kept = shared as unknown as {
+    children: Set<unknown>
+    outbound: Map<unknown, unknown>
+    progress: Map<unknown, unknown>
+  }
+  assert.equal(kept.children.size, 0)
+  assert.equal(kept.outbound.size, 0)
+  assert.equal(kept.progress.size, 0)
+})
+
+test('a request of the server, against the revision, reaches the one request in flight', async () => {
+  const { process, request } = setup()
+  const a = request()
+  await a.child.start()
+  await a.child.send(call(1) as never)
+  process.say({ jsonrpc: '2.0', id: 'q', method: 'roots/list' })
+  assert.deepEqual(a.received, [
+    { jsonrpc: '2.0', id: 'q', method: 'roots/list' },
+  ])
+})
+
+test('a process that stops is sent nothing for the requests that failed with it', async () => {
+  const { process, shared, request } = setup()
+  const a = request()
+  await a.child.start()
+  await a.child.send(call(1, { progressToken: 'p' }) as never)
+  process.owner.exit(1, null)
+  assert.equal(a.errors.length, 1)
+  assert.deepEqual(
+    process.written.map((m) => m.method),
+    ['tools/call'],
+  )
+  // Nor is anything of them kept for the process that replaces it.
+  const kept = shared as unknown as {
+    outbound: Map<unknown, unknown>
+    progress: Map<unknown, unknown>
+  }
+  assert.equal(kept.outbound.size, 0)
+  assert.equal(kept.progress.size, 0)
+})

@@ -359,16 +359,38 @@ const validRefusal = (refusal: unknown): refusal is Refusal => {
   )
 }
 
-// What serverProcess may return: env as strings by name, a string key.
+// What a process's environment can hold: no NUL, and no "=" in a name.
+const envName = /^[^=\0]+$/
+const envValue = /^[^\0]*$/
+
+/**
+ * What serverProcess may return: `{ env?, key? }` and nothing else, env as
+ * strings by name. Anything else (a promise, a misspelt `envs`) is a hook
+ * that failed, never "no choice": that would start the client's process
+ * with the server's own env.
+ */
 const validChoice = (choice: unknown) => {
-  if (typeof choice !== 'object' || choice === null) return false
-  const { env, key } = choice as Record<string, unknown>
+  if (
+    typeof choice !== 'object' ||
+    choice === null ||
+    Array.isArray(choice) ||
+    // A promise has no keys of its own: it would pass as "no choice".
+    typeof (choice as { then?: unknown }).then === 'function'
+  )
+    return false
+  const { env, key, ...rest } = choice as Record<string, unknown>
   return (
+    Object.keys(rest).length === 0 &&
     (key === undefined || typeof key === 'string') &&
     (env === undefined ||
       (typeof env === 'object' &&
         env !== null &&
-        Object.values(env).every((value) => typeof value === 'string')))
+        Object.entries(env).every(
+          ([name, value]) =>
+            envName.test(name) &&
+            typeof value === 'string' &&
+            envValue.test(value),
+        )))
   )
 }
 
@@ -448,10 +470,18 @@ function hooksOf(
           logger.error('The serverProcess hook failed:', error)
           throw error
         }
-        if (choice === undefined || validChoice(choice))
-          return choice as ProcessChoice | undefined
+        if (choice === undefined) return undefined
+        if (validChoice(choice)) {
+          // A copy: what the caller later does with its object changes no
+          // process, as it was checked.
+          const { env, key } = choice as ProcessChoice
+          return {
+            ...(env && { env: { ...env } }),
+            ...(key !== undefined && { key }),
+          }
+        }
         logger.error(
-          'The serverProcess hook returned what is not { env?: { [name]: string }, key?: string }',
+          'The serverProcess hook returned what is not { env?: { [name]: string }, key?: string } (it must not be async)',
         )
         throw new Error('serverProcess: not a process choice')
       },

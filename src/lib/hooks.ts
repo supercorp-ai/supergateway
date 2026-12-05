@@ -192,8 +192,12 @@ export const hookedPeer =
         owner.message(message, line)
       },
     })
+    // A step that throws (a process that can't be started for the client)
+    // fails the client's server, as a failed spawn does; the queue goes on.
     const after = (step: () => Promise<void> | void) => {
-      queue = queue.then(() => (stopped ? undefined : step()))
+      queue = queue
+        .then(() => (stopped ? undefined : step()))
+        .catch((error: Error) => owner.failure('process', error))
     }
     return {
       write: (message) => {

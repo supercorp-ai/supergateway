@@ -450,7 +450,7 @@ await startSupergateway(flags, {
 - **Processes per user:** clients whose `serverProcess` returns different keys never share or reuse a process. Without a key, the env is the key, so different credentials never meet in one process.
   - Each process starts with the env of the client it was started for. Kept or shared processes ([Server processes](#server-processes)) serve only clients of their key. Those started up front (`minProcesses`) serve only clients with no key.
   - `maxProcesses` counts every key's processes together. A new key's process takes the place of an idle one of another key, or, with every one busy, the client gets 503 with `Retry-After`. A key's process with no client left stops after `processIdleTimeout`, or a minute.
-  - A session (SSE, stateful Streamable HTTP) and a 2026-07-28 continuation belong to the key that opened them: a client of another key is told they don't exist.
+  - A session (SSE, stateful Streamable HTTP) and a 2026-07-28 continuation belong to the key that opened them: a client of another key is told they don't exist. Without a key the env is the key, so if the env varies per request (a short-lived token), give a `key` that doesn't, or a session opened under one env is refused under the next.
   - A client that leaves while its server is still starting doesn't hand it on to the next client, as it does without the hooks.
   - `serverProcess` is synchronous and asked for every request; fetch what it needs in `onRequest`. It returns `{ env?: { [name]: string }, key?: string }`; anything else refuses the request. A remote server has no process to give the env to.
 - **Health endpoints** are never shown to `onRequest` or `serverProcess`: probes aren't clients, and an auth hook mustn't fail them.

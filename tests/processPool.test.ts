@@ -647,3 +647,27 @@ test('a partition makes room under the cap from an idle process, or is turned aw
   assert.equal(pool.size, 1)
   await pool.close()
 })
+
+test('with partitions, the cap holds for everyone: a partition shares its own, others wait', async () => {
+  const { pool } = partitioned({ max: 2 }, true)
+  const anns = pool.share('legacy', ann)
+  pool.share('legacy', bob)
+  // Ann's next client joins her process rather than being turned away.
+  assert.equal(pool.share('legacy', ann).slot, anns.slot)
+  // A client with no key would be a third process: it waits.
+  assert.throws(() => pool.share('legacy'), PoolBusy)
+  assert.equal(pool.size, 2)
+  await pool.close()
+})
+
+test('a process restarting after its slot stopped while it waited is not started', async () => {
+  const { pool, spawned } = partitioned({ idleTimeout: 5, restart: true }, true)
+  const lease = pool.share('legacy', ann)
+  lease.release(true)
+  // It crashes, and its idle slot stops during the restart's wait (10 ms).
+  spawned[0].crash()
+  await delay(60)
+  assert.equal(spawned.length, 1, 'no process restarted for a stopped slot')
+  assert.equal(pool.size, 0)
+  await pool.close()
+})

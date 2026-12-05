@@ -200,3 +200,25 @@ test('a 2026-07-28 server closed while the hook decides is sent nothing', async 
   await sending
   assert.deepEqual(sent, [])
 })
+
+test("a server that can't take a message fails, and the next still waits its turn", async () => {
+  const failures: string[] = []
+  let calls = 0
+  const start: StartPeer = () => ({
+    write: () => {
+      calls++
+      if (calls === 1) throw new Error('could not start it')
+    },
+    end: () => {},
+    stop: async () => {},
+    gone: false,
+  })
+  const client = owner()
+  client.it.failure = (_kind, error) => failures.push(error.message)
+  const peer = hookedPeer(start, async () => undefined)(client.it)
+  peer.write(request(1) as JSONRPCMessage)
+  peer.write(request(2) as JSONRPCMessage)
+  await delay(20)
+  assert.deepEqual(failures, ['could not start it'])
+  assert.equal(calls, 2)
+})

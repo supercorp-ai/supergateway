@@ -264,10 +264,11 @@ export function modernRelayFor(
     return createModernHttp({
       combined: entry,
       // Only the library's serverProcess hook chooses per client: each
-      // client's servers start with its env, sharing the entry's tables.
+      // client's servers start with its env, and its tools are found from
+      // its own servers' lists, which its env may make different.
       ...(source.hooks?.serverProcess && {
         combinedFor: (req: Request) =>
-          entryOf(forClient(source, req).combined!, entry.tables),
+          entryOf(forClient(source, req).combined!, new Map()),
       }),
       ...common,
     })

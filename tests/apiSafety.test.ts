@@ -289,6 +289,11 @@ test(
       { key: 5 },
       'a string',
       { env: 'a string' },
+      ['an array'],
+      { envs: { A: 'misspelt' } },
+      { env: { 'A=B': 'x' } },
+      { env: { A: 'nul\0inside' } },
+      Promise.resolve({ env: { A: 'async' } }),
     ]
     let choice = 0
     const processes = await started(

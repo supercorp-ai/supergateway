@@ -270,14 +270,26 @@ export class ProcessPool<P extends PoolProcess> {
     )
     const unclaimed = open.find((slot) => slot.key === undefined)
     if (unclaimed) return this.take(unclaimed, key, false)
-    if (open.length < (this.settings.max ?? 1)) {
-      // A partition's process counts against the server's cap: room is made
-      // from an idle one of another partition, or there is none.
-      if (client) this.makeRoom()
+    const least = () => open.reduce((a, b) => (b.holders < a.holders ? b : a))
+    if (open.length >= (this.settings.max ?? 1))
+      return this.take(least(), key, false)
+    // Without partitions, as always: a new process per handshake up to max.
+    if (!client && !this.partitioned)
+      return this.take(this.start(key), key, true)
+    // With them, max counts every process of the server: room comes from an
+    // idle one, or this client shares its partition's least busy, or waits.
+    if (this.roomForOne())
       return this.take(this.start(key, client?.env), key, true)
-    }
-    const least = open.reduce((a, b) => (b.holders < a.holders ? b : a))
-    return this.take(least, key, false)
+    if (open.length > 0) return this.take(least(), key, false)
+    throw new PoolBusy(
+      `${this.options.label}: every server process is busy (maxProcesses ${this.settings.max})`,
+      1,
+    )
+  }
+
+  // Whether any process is kept to a partition.
+  private get partitioned() {
+    return [...this.held].some((slot) => slot.env !== undefined)
   }
 
   private grant(): Reservation<P> {
@@ -318,19 +330,16 @@ export class ProcessPool<P extends PoolProcess> {
     )
   }
 
-  // Room under the cap for one more process: an idle one is stopped, or,
-  // with every one busy, the client is turned away.
-  private makeRoom() {
+  // Whether there is room under the cap for one more process: there is, or
+  // an idle one is stopped to make it.
+  private roomForOne() {
     const { max } = this.settings
-    if (max === undefined || this.held.size < max) return
+    if (max === undefined || this.held.size < max) return true
     const idle = [...this.held].find((slot) => slot.holders === 0)
-    if (!idle)
-      throw new PoolBusy(
-        `${this.options.label}: every server process is busy (maxProcesses ${max})`,
-        1,
-      )
+    if (!idle) return false
     this.remove(idle)
     void idle.process.stop()
+    return true
   }
 
   // Stops an idle process to make room for another. Only `bind` asks, when
@@ -374,6 +383,8 @@ export class ProcessPool<P extends PoolProcess> {
         if (restart && !slot.retired)
           this.afterBackoff(
             () => {
+              // Stopped while it waited (idle, evicted, retired): not again.
+              if (!this.held.has(slot)) return
               slot.process = this.options.spawn(slot.env)
               this.watch(slot)
               this.options.replaced(slot)

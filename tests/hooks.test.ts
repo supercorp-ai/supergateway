@@ -294,3 +294,48 @@ test('a 2026-07-28 server: a send that fails is the caller’s, and the next sti
   assert.equal(second.status, 'fulfilled')
   assert.deepEqual(sent, [2])
 })
+
+test('an answer to the server with no id, an error it could not place, is never refused', async () => {
+  const written: unknown[] = []
+  let ended!: () => void
+  const end = new Promise<void>((resolve) => (ended = resolve))
+  const start: StartPeer = () => ({
+    write: (message) => written.push(message),
+    end: () => ended(),
+    stop: async () => {},
+    gone: false,
+  })
+  const client = owner()
+  const peer = hookedPeer(start, async () => ({ message: 'no' }))(client.it)
+  const unplaced = {
+    jsonrpc: '2.0',
+    error: { code: -32700, message: 'Parse error' },
+  }
+  peer.write(unplaced as JSONRPCMessage)
+  // The end follows once the hook has decided on what came before it.
+  peer.end()
+  await end
+  assert.deepEqual(written, [unplaced])
+  assert.deepEqual(client.delivered, [])
+})
+
+test('stopping a server whose messages pass the hook waits until it is gone', async () => {
+  let gone!: () => void
+  const start: StartPeer = () => ({
+    write: () => {},
+    end: () => {},
+    stop: () => new Promise<void>((resolve) => (gone = resolve)),
+    gone: false,
+  })
+  const peer = hookedPeer(start, async () => undefined)(owner().it)
+  let stopped = false
+  const stopping = Promise.resolve(peer.stop()).then(() => {
+    stopped = true
+  })
+  // However long the caller waits, the stop is not over before the server.
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(stopped, false)
+  gone()
+  await stopping
+  assert.equal(stopped, true)
+})

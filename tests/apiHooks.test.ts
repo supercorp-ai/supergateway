@@ -539,3 +539,29 @@ test(
     assert.equal(gateway.status().servers[0].processes.running, 0)
   },
 )
+
+test(
+  'a WebSocket the onRequest hook let in is closed by close() as without the hook',
+  options,
+  async () => {
+    const codes: number[] = []
+    for (const hooks of [{}, { onRequest: async () => undefined }]) {
+      const gateway = await startSupergateway(
+        { stdio: mockCommand, outputTransport: 'ws', ...local },
+        hooks,
+      )
+      const ws = new WebSocket(gateway.servers[0].url!)
+      await new Promise((resolve, reject) =>
+        ws.once('open', resolve).once('error', reject),
+      )
+      const closed = new Promise<number>((resolve) =>
+        ws.once('close', (code) => resolve(code)),
+      )
+      await gateway.close()
+      codes.push(await closed)
+    }
+    // Told why, with a close frame, both times: not cut off as if the
+    // network failed (1006), as a socket still counted as deciding would be.
+    assert.deepEqual(codes, [1011, 1011])
+  },
+)

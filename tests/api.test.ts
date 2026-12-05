@@ -817,15 +817,12 @@ for (const [flag, output] of [
     },
   )
 
-// close() stops a Streamable HTTP bridge twice over: through the cleanup it
-// registered and through the stop it gave. Each ends the upstream session, so
-// the second DELETE finds it gone and the caller's logger gets an error.
+// close() stopped a Streamable HTTP bridge twice over: through the cleanup it
+// registered and through the stop it gave. Each ended the upstream session, so
+// the second DELETE found it gone and the caller's logger got an error.
 test(
   'close() ends a stateful upstream session once, without an error',
-  {
-    ...options,
-    todo: 'suspected bug: launch.ts shutdown and stopBridge both end the session',
-  },
+  options,
   async (t) => {
     let deletes = 0
     const stateful = await started(
@@ -843,6 +840,46 @@ test(
       },
     )
     const gateway = onStdio({ streamableHttp: stateful.servers[0].url })
+    await listsTools(gateway)
+    gateway.child.stdin.end()
+    assert.deepEqual(await gateway.exited, { code: 0, signal: null })
+    assert.equal(deletes, 1)
+    assert.doesNotMatch(gateway.stderr(), /Failed to end the upstream session/)
+  },
+)
+
+test(
+  'close() ends a stateful upstream session once with servers beside it too',
+  options,
+  async (t) => {
+    let deletes = 0
+    const stateful = await started(
+      t,
+      {
+        stdio: mockCommand,
+        outputTransport: 'streamableHttp',
+        stateful: true,
+        ...local,
+      },
+      {
+        onRequest: ({ method }) => {
+          if (method === 'DELETE') deletes++
+        },
+      },
+    )
+    const gateway = onStdio({
+      config: {
+        ...local,
+        mcpServers: {
+          web: { ...mock, outputTransport: 'sse', apiKey: 'k' },
+          remote: {
+            url: stateful.servers[0].url,
+            type: 'http',
+            outputTransport: 'stdio',
+          },
+        },
+      },
+    })
     await listsTools(gateway)
     gateway.child.stdin.end()
     assert.deepEqual(await gateway.exited, { code: 0, signal: null })

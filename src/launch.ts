@@ -103,7 +103,12 @@ export type Launched = {
   listening?: Promise<AddressInfo>
   /** The server on stdio, if one is. */
   bridged?: KeyedServer
-  /** What a shutdown stops: exactly what was given to `registerShutdown`. */
+  /**
+   * Stops the servers that listen, for the library. A server on stdio is
+   * stopped by `stopBridge`, which ends everything its registered cleanup
+   * would: run both, and an upstream session is ended twice. The CLI stops
+   * through what it gave `registerShutdown`, which is unchanged.
+   */
   shutdown: () => Promise<void>
   /** Stops the server on stdio in place, for the library. */
   stopBridge: () => Promise<void>
@@ -206,21 +211,18 @@ export async function launch(
     if (input === 'stdio' && !argv.combined)
       host.fail(logger, `Error: ${input}→${argv.outputTransport} not supported`)
     // A remote server bridged to stdio, or servers combined on it.
-    let cleanup: (() => Promise<void>) | undefined
     await onStdio(
       input,
       argv,
       logger,
       bridgeLifecycle(
-        (registered) => {
-          cleanup = registered
-          host.registerShutdown(registered, false)
-        },
+        (registered) => host.registerShutdown(registered, false),
         undefined,
         server.name,
       ),
     )
-    return { ...launched, shutdown: async () => cleanup?.() }
+    // Nothing listens: the bridge is all there is, and stopBridge stops it.
+    return { ...launched, shutdown: async () => {} }
   }
 
   // Several servers, each mounted at its path, on one port, and at most one
@@ -243,10 +245,12 @@ export async function launch(
       return mount
     })
   let closeStdio: (() => Promise<void>) | undefined
-  const shutdown = async () => {
-    await Promise.all([...mounts.map((mount) => mount.close()), closeStdio?.()])
+  const closeMounts = async () => {
+    await Promise.all(mounts.map((mount) => mount.close()))
   }
-  host.registerShutdown(shutdown, !bridged)
+  host.registerShutdown(async () => {
+    await Promise.all([closeMounts(), closeStdio?.()])
+  }, !bridged)
   let listener!: Server
   const listening = new Promise<AddressInfo>((resolve) => {
     listener = serveMounts({
@@ -276,7 +280,7 @@ export async function launch(
       ),
     )
   }
-  return { ...launched, listener, listening, shutdown }
+  return { ...launched, listener, listening, shutdown: closeMounts }
 }
 
 export const isOnStdio = (server: { argv: Cli }) =>

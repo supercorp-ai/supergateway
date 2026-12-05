@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assetChanges } from '../scripts/check-release-assets.mjs'
@@ -50,7 +50,7 @@ test('the script exits 1 on a change and 0 on none', () => {
         encoding: 'utf8',
       },
     )
-  spawnSync('mkdir', [assets])
+  mkdirSync(assets)
   for (const name of [...v440, 'sbom.spdx.json'])
     writeFileSync(join(assets, name), '')
   assert.equal(run().status, 0)

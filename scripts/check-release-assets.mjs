@@ -3,6 +3,7 @@
 // asset name the previous one had, and add none but those listed here.
 // Usage: node scripts/check-release-assets.mjs <previous-names.txt> <assets dir>
 import { readdirSync, readFileSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
 
 export const ADDED_ALLOWED = ['sbom.spdx.json']
 
@@ -14,7 +15,11 @@ export function assetChanges(before, after) {
   return { missing, added }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Run directly (on Windows too, where argv[1] is a C:\ path).
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
   const [list, dir] = process.argv.slice(2)
   const before = readFileSync(list, 'utf8').split('\n').filter(Boolean)
   const { missing, added } = assetChanges(before, readdirSync(dir))

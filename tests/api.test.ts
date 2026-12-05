@@ -797,7 +797,7 @@ for (const [flag, output] of [
   ['streamableHttp', 'streamableHttp'],
 ] as const)
   test(
-    `a { ${flag}: url } bridge on stdio closed by its caller lets go of stdin`,
+    `a { ${flag}: url } bridge on stdio closed by its caller lets go of stdin, quietly`,
     options,
     async (t) => {
       const upstream = await started(t, {
@@ -813,7 +813,13 @@ for (const [flag, output] of [
       )
       t.after(() => gateway.child.kill())
       assert.deepEqual(await gateway.exited, { code: 0, signal: null })
-      assert.match(gateway.stderr(), /closed\n$/)
+      // Closed on purpose: nothing reported as lost on the way.
+      const lines = gateway.stderr().trimEnd().split('\n')
+      assert.deepEqual(
+        lines.filter((line) => !/^(started \[|closed$)/.test(line)),
+        [],
+      )
+      assert.equal(lines.at(-1), 'closed')
     },
   )
 

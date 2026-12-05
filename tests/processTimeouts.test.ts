@@ -225,6 +225,59 @@ test('a server that answers in time is not stopped', async () => {
   await children.close()
 })
 
+test('a modern server that answers in time is never failed for it later', async (t) => {
+  enableFakeTimers(t)
+  const children = new OwnedChildProcesses(quiet)
+  const transport = new OwnedStdioTransport(
+    {
+      command: process.execPath,
+      args: ['tests/helpers/slow-start-peer.mjs', '0'],
+    },
+    children,
+    quiet,
+    { processStartTimeout: 1000 },
+  )
+  const errors: string[] = []
+  transport.onerror = (error) => errors.push(error.message)
+  const answered = new Promise<void>((resolve) => {
+    transport.onmessage = () => resolve()
+  })
+  await transport.start()
+  await transport.send(request)
+  await answered
+  // Long past the start timeout: the answer stopped its clock.
+  t.mock.timers.tick(5000)
+  assert.deepEqual(errors, [])
+  t.mock.timers.reset()
+  await transport.close()
+  await children.close()
+})
+
+// The timers this process has pending.
+const pendingTimers = () =>
+  process.getActiveResourcesInfo().filter((kind) => kind === 'Timeout').length
+
+test('a modern server closed before it answers leaves no start clock running', async () => {
+  const before = pendingTimers()
+  const children = new OwnedChildProcesses(quiet)
+  const transport = new OwnedStdioTransport(
+    {
+      command: process.execPath,
+      args: ['tests/helpers/slow-start-peer.mjs', '5000'],
+    },
+    children,
+    quiet,
+    { processStartTimeout: 60000 },
+  )
+  await transport.start()
+  await transport.send(request)
+  await transport.close()
+  await children.close()
+  // Nothing is left to hold the caller's process open for the timeout. (At
+  // most: a timer from an earlier test may end meanwhile, never one more.)
+  assert.ok(pendingTimers() <= before, `${pendingTimers()} > ${before}`)
+})
+
 test('a config file sets the start timeout of the servers it starts', async (t) => {
   const { launchGateway, unusedPort, initialize, rpc } =
     await import('./helpers/gateway-process.js')

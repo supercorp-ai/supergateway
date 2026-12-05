@@ -565,3 +565,33 @@ test(
     assert.deepEqual(codes, [1011, 1011])
   },
 )
+
+test(
+  'close() is not held up by a refused client that keeps its side open',
+  options,
+  async (t) => {
+    const gateway = await startSupergateway(
+      { stdio: mockCommand, outputTransport: 'ws', ...local },
+      { onRequest: async () => ({ refuse: { status: 401, message: 'no' } }) },
+    )
+    // A client that reads the refusal and never ends its side.
+    const socket = connect({
+      port: gateway.port!,
+      host: '127.0.0.1',
+      allowHalfOpen: true,
+    })
+    t.after(() => socket.destroy())
+    socket.on('error', () => {})
+    socket.write(
+      'GET /message HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n',
+    )
+    let refusal = ''
+    socket.on('data', (chunk) => (refusal += chunk))
+    await until(() => refusal.includes('401'), 'the refusal arrived')
+    const closed = await Promise.race([
+      gateway.close().then(() => true),
+      delay(2000).then(() => false),
+    ])
+    assert.ok(closed, 'close() waited for the client')
+  },
+)

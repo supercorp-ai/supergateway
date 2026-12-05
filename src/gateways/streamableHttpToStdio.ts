@@ -40,7 +40,13 @@ export async function streamableHttpToStdio(args: StreamableHttpToStdioArgs) {
   toolNames?.describe().forEach((setting) => logger.info(`  - ${setting}`))
   logger.info('Connecting to Streamable HTTP...')
 
-  const upstream = new Upstream(upstreamUrl, headers, logger, lifecycle.exit)
+  const upstream = new Upstream(
+    upstreamUrl,
+    headers,
+    logger,
+    lifecycle.exit,
+    (message) => void lifecycle.message?.('toClient', message),
+  )
 
   // A stateful upstream keeps this session, and the server process behind it,
   // until the session is ended or times out (30 minutes by default). Ending
@@ -61,6 +67,7 @@ export async function streamableHttpToStdio(args: StreamableHttpToStdioArgs) {
   await stdioServer.connect(stdioTransport)
 
   bridgeStdioMessages(stdioServer.transport!, {
+    hook: lifecycle.message,
     toolNames,
     label: 'Streamable HTTP',
     logger,

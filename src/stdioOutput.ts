@@ -36,6 +36,12 @@ export const onStdio = async (
   lifecycle?: BridgeLifecycle,
 ) => {
   if (argv.combined)
-    combinedToStdio({ ...serverOf(argv, logger), logger, lifecycle })
+    combinedToStdio({
+      ...serverOf(argv, logger),
+      // The library's message hook, on the combined server's peer.
+      hooks: { message: lifecycle?.message },
+      logger,
+      lifecycle,
+    })
   else await bridge[input as keyof typeof bridge](argv, logger, lifecycle)
 }

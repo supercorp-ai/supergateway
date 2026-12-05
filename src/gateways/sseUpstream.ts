@@ -1,3 +1,4 @@
+import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import type { Logger } from '../types.js'
@@ -40,6 +41,8 @@ export const openSseTransport = (
   headers: Record<string, string>,
   logger: Logger,
   exit: BridgeLifecycle['exit'],
+  /** Shown each message the server sends: the library's hook. */
+  seen: (message: JSONRPCMessage) => void = () => {},
 ) => {
   const stream: EventStream = { opened: false }
   // Redirects followed by the rule in redirects.ts, on the event stream and
@@ -73,6 +76,7 @@ export const openSseTransport = (
 
   relayServerMessages(transport, (message) => {
     logger.info('SSE → Stdio:', message)
+    seen(message)
     process.stdout.write(JSON.stringify(message) + '\n')
   })
 

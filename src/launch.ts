@@ -167,7 +167,9 @@ export async function launch(
   }
   const bridgeLifecycle = (
     register: BridgeLifecycle['register'],
+    // Named for bridgeExited only when beside other servers.
     server: string | undefined,
+    name: string,
   ): BridgeLifecycle => ({
     register,
     exit: (code) => host.bridgeExited(code, server),
@@ -177,6 +179,7 @@ export async function launch(
     owns: (children) => {
       bridgeChildren = children
     },
+    message: host.hooksFor?.(name).message,
   })
 
   if (!several) {
@@ -208,10 +211,14 @@ export async function launch(
       input,
       argv,
       logger,
-      bridgeLifecycle((registered) => {
-        cleanup = registered
-        host.registerShutdown(registered, false)
-      }, undefined),
+      bridgeLifecycle(
+        (registered) => {
+          cleanup = registered
+          host.registerShutdown(registered, false)
+        },
+        undefined,
+        server.name,
+      ),
     )
     return { ...launched, shutdown: async () => cleanup?.() }
   }
@@ -260,9 +267,13 @@ export async function launch(
       own.input,
       bridged.argv,
       bridged.logger,
-      bridgeLifecycle((registered) => {
-        closeStdio = registered
-      }, bridged.name),
+      bridgeLifecycle(
+        (registered) => {
+          closeStdio = registered
+        },
+        bridged.name,
+        bridged.name,
+      ),
     )
   }
   return { ...launched, listener, listening, shutdown }

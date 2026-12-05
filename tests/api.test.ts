@@ -671,11 +671,14 @@ test('configOf: the config the flags stand for, nothing redacted', async () => {
 // A gateway on stdio output takes this process's stdin and stdout, so each
 // runs in a child of its own. Its process ends at the end of stdin only if
 // the gateway stopped everything it started.
-const onStdio = (flags: SupergatewayFlags) => {
+const onStdio = (
+  flags: SupergatewayFlags,
+  env: Record<string, string> = {},
+) => {
   const child = spawn(
     process.execPath,
     ['tests/helpers/api-start.mjs', JSON.stringify(flags)],
-    { stdio: ['pipe', 'pipe', 'pipe'] },
+    { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env } },
   )
   let stderr = ''
   child.stderr.on('data', (chunk) => (stderr += chunk))
@@ -864,3 +867,76 @@ test(
     assert.equal(code, 1)
   },
 )
+
+// onMessage on a server on stdio output: a remote one bridged, and servers
+// combined. The helper's hook refuses the tool named "denied".
+const hooked = async (flags: SupergatewayFlags, tool: string) => {
+  const gateway = onStdio(flags, { HOOKS: '1' })
+  await listsTools(gateway)
+  gateway.send({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tools/call',
+    params: { name: 'denied', arguments: {} },
+  })
+  assert.deepEqual(await gateway.answer(3), {
+    jsonrpc: '2.0',
+    id: 3,
+    error: { code: -32010, message: 'Not on your plan' },
+  })
+  gateway.send({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'tools/call',
+    params: { name: tool, arguments: { a: 1, b: 2 } },
+  })
+  assert.ok((await gateway.answer(4)).result, gateway.stderr())
+  gateway.child.stdin.end()
+  await gateway.exited
+  return gateway
+    .stderr()
+    .split('\n')
+    .filter((line) => line.startsWith('hook '))
+}
+
+for (const [flag, output] of [
+  ['sse', 'sse'],
+  ['streamableHttp', 'streamableHttp'],
+] as const)
+  test(
+    `onMessage on a { ${flag}: url } bridge: both ways, and refusing`,
+    options,
+    async (t) => {
+      const upstream = await started(t, {
+        stdio: mockCommand,
+        outputTransport: output,
+        ...local,
+      })
+      const seen = await hooked({ [flag]: upstream.servers[0].url }, 'add')
+      assert.deepEqual(seen, [
+        'hook default toServer initialize',
+        'hook default toClient answer 1',
+        'hook default toServer notifications/initialized',
+        'hook default toServer tools/list',
+        'hook default toClient answer 2',
+        'hook default toServer tools/call',
+        'hook default toServer tools/call',
+        'hook default toClient answer 4',
+      ])
+    },
+  )
+
+test('onMessage on servers combined on stdio', options, async () => {
+  const seen = await hooked(
+    {
+      config: {
+        mcpServers: {
+          both: { outputTransport: 'stdio', mcpServers: { a: mock } },
+        },
+      },
+    },
+    'add',
+  )
+  assert.ok(seen.includes('hook both toServer initialize'), seen.join('\n'))
+  assert.ok(seen.includes('hook both toClient answer 4'), seen.join('\n'))
+})

@@ -448,7 +448,7 @@ await startSupergateway(flags, {
 - **Order:** messages to the server wait for `onMessage`, one after another, so none overtakes another. Messages to the client are only shown to it and are never held or changed.
 - **Errors:** a refusing hook that throws refuses with a fixed message (500 for a request, -32603 for a message), never its own error's, which goes to your `logger`. What `onProcessExit` and `onHealthChange` throw is logged.
 - **Processes per user:** clients whose `serverProcess` returns different keys never share or reuse a process. Without a key, the env is the key, so different credentials never meet in one process. `serverProcess` is synchronous and asked for every request; fetch what it needs in `onRequest`. A remote server has no process to give the env to.
-- **Not yet:** a server on stdio output gets no message hooks, and health checks start their processes without `serverProcess`.
+- **A server on stdio output** (a remote one bridged, or servers combined) gets `onMessage` too; it has no HTTP requests, so `onRequest` and `serverProcess` don't apply. A health check's process is started without `serverProcess`: it serves no client.
 
 `streamableHttpToStdio` and `sseToStdio` are still exported for programs that already use them. They take the process over and exit when the client goes away.
 

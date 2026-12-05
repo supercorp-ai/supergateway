@@ -212,7 +212,7 @@ export interface SupergatewayHooks {
    * request is then answered with an error under its id, and a notification
    * dropped. Messages to the server wait for it, in order; messages to the
    * client are delivered without waiting, and can't be refused or changed.
-   * A server on stdio output is not shown yet.
+   * A server on stdio output is shown too.
    */
   onMessage?(message: {
     server: string

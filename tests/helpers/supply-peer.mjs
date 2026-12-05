@@ -10,14 +10,19 @@
 //   noisy answers, then at once and 100 ms later says what is not a message
 //         (a line that is not JSON, stderr, a bare JSON object) and a
 //         notification
+//   handshakes  answers how many initialize requests and
+//         notifications/initialized it has had, as "<initialize> <initialized>"
 // A client named "refuse" has its initialize refused. With ASK_AT_START set,
-// it asks the client roots/list as soon as it starts.
+// it asks the client roots/list as soon as it starts. With ONE_INITIALIZE
+// set, a second initialize is refused, as many real servers do.
 // A 2026-07-28 request is answered the same way.
 import { createInterface } from 'node:readline'
 
 const send = (message) =>
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
 let asked
+let initializes = 0
+let initialized = 0
 if (process.env.ASK_AT_START) send({ id: 'early', method: 'roots/list' })
 const noise = () => {
   process.stdout.write('not json\n{"jsonrpc":"2.0"}\n')
@@ -36,7 +41,11 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     }
     return
   }
+  if (method === 'notifications/initialized') initialized++
   if (id === undefined) return
+  if (method === 'initialize') initializes++
+  if (method === 'initialize' && process.env.ONE_INITIALIZE && initializes > 1)
+    return send({ id, error: { code: -32600, message: 'already initialized' } })
   if (method === 'initialize' && params.clientInfo?.name === 'refuse')
     return send({ id, error: { code: -32602, message: 'refused' } })
   if (method === 'initialize')
@@ -54,6 +63,13 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (method === 'tools/call') {
     const { name } = params
     if (name === 'hang') return
+    if (name === 'handshakes')
+      return send({
+        id,
+        result: {
+          content: [{ type: 'text', text: `${initializes} ${initialized}` }],
+        },
+      })
     if (name === 'crash') process.exit(3)
     if (name === 'ask') {
       asked = id

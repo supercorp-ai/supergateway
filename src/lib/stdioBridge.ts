@@ -135,8 +135,10 @@ export function bridgeStdioMessages<Attempt extends object>(
   // The hook's decisions, one message after another, so none overtakes
   // another; what happens after each decision runs as it always has.
   let decided: Promise<unknown> = Promise.resolve()
-  const refused = async (message: JSONRPCMessage) => {
-    if (!hook) return false
+  const refused = async (
+    message: JSONRPCMessage,
+    hook: NonNullable<ServerHooks['message']>,
+  ) => {
     const turn = decided.then(() => hook('toServer', message))
     decided = turn
     const refusal = await turn
@@ -154,7 +156,8 @@ export function bridgeStdioMessages<Attempt extends object>(
   }
 
   const handleStdioMessage = async (message: JSONRPCMessage) => {
-    if (await refused(message)) return
+    // Without a hook nothing waits: the command line's bridge is as it was.
+    if (hook && (await refused(message, hook))) return
     const isRequest = 'method' in message && 'id' in message
     if (isRequest) {
       logger.info(`Stdio → ${label}:`, message)

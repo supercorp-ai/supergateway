@@ -660,3 +660,26 @@ test('all: a shared process with only 2026-07-28 requests is restarted, or lost,
     assert.equal(errors.length, 1)
   }
 })
+
+test('a 2026-07-28 request closed while it waits for room gives the room back', async (t) => {
+  const { supply } = setup(t, { maxProcesses: 1 }, { queueTimeout: 2000 })
+  const first = supply.modernChild()
+  await first.start()
+  const second = supply.modernChild()
+  const starting = second.start()
+  await delay(20)
+  // Its client left while it waited; then the room is freed.
+  await second.close()
+  await first.close()
+  await starting
+  await assert.rejects(second.send(call(1, 'ping') as never), /closed/)
+  // The process is free for the next.
+  const third = supply.modernChild()
+  const heard: Message[] = []
+  third.onmessage = (message) => heard.push(message)
+  await third.start()
+  await third.send(call(2, 'ping') as never)
+  for (let i = 0; i < 100 && !heard.length; i++) await delay(10)
+  assert.equal(heard[0]?.id, 2)
+  await third.close()
+})

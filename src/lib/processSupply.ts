@@ -459,7 +459,15 @@ class LeasedModernChild implements ModernChild {
   }
 
   async start() {
-    this.reservation ??= (await this.supply.admit('modern')).reservation
+    if (!this.reservation) {
+      const { reservation } = await this.supply.admit('modern')
+      // Closed while it waited for room: the room goes back.
+      if (this.closed) {
+        reservation.cancel()
+        return
+      }
+      this.reservation = reservation
+    }
     this.lease = this.reservation!.bind('modern', this.supply.client)
     const { process } = this.lease.slot
     // Closing hands the process to its idle owner at once, so a failure

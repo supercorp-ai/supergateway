@@ -761,6 +761,40 @@ for (const [flag, output] of [
     },
   )
 
+// close() stops a Streamable HTTP bridge twice over: through the cleanup it
+// registered and through the stop it gave. Each ends the upstream session, so
+// the second DELETE finds it gone and the caller's logger gets an error.
+test(
+  'close() ends a stateful upstream session once, without an error',
+  {
+    ...options,
+    todo: 'suspected bug: launch.ts shutdown and stopBridge both end the session',
+  },
+  async (t) => {
+    let deletes = 0
+    const stateful = await started(
+      t,
+      {
+        stdio: mockCommand,
+        outputTransport: 'streamableHttp',
+        stateful: true,
+        ...local,
+      },
+      {
+        onRequest: ({ method }) => {
+          if (method === 'DELETE') deletes++
+        },
+      },
+    )
+    const gateway = onStdio({ streamableHttp: stateful.servers[0].url })
+    await listsTools(gateway)
+    gateway.child.stdin.end()
+    assert.deepEqual(await gateway.exited, { code: 0, signal: null })
+    assert.equal(deletes, 1)
+    assert.doesNotMatch(gateway.stderr(), /Failed to end the upstream session/)
+  },
+)
+
 test(
   'a remote Streamable HTTP server never reached closes the gateway',
   options,

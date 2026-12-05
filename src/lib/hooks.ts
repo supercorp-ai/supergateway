@@ -347,12 +347,12 @@ export function hookedMount(
   // Upgrades whose hook is still deciding: a stop ends them, rather than
   // waiting for a hook that may never settle.
   const deciding = new Set<Duplex>()
-  let closing = false
   return {
     ...mount,
     app,
     close: async () => {
-      closing = true
+      // A socket destroyed here is not upgraded once its hook settles: ws
+      // takes only a socket it can still read and write.
       deciding.forEach((socket) => socket.destroy())
       await mount.close()
     },
@@ -368,10 +368,6 @@ export function hookedMount(
           deciding.add(socket)
           void check(req).then((refusal) => {
             deciding.delete(socket)
-            if (closing) {
-              socket.destroy()
-              return
-            }
             if (refusal === undefined) {
               socket.off('error', ignore)
               upgrade.handle(req, socket, head)

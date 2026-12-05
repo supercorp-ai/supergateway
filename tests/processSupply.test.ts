@@ -779,3 +779,32 @@ test('a 2026-07-28 request closed in the moment room comes gives it back', async
   await third.start()
   await third.close()
 })
+
+test('a legacy client that leaves in the moment room comes gives it back', async (t) => {
+  const { supply } = setup(t, { maxProcesses: 1 }, { queueTimeout: 2000 })
+  const busy = client(supply)
+  busy.peer.write(initialize(1))
+  await busy.answer(1)
+  const left = client(supply)
+  await delay(10)
+  // Room comes and the waiting client leaves before it hears of it.
+  void busy.peer.stop()
+  void left.peer.stop()
+  await delay(10)
+  const next = client(supply)
+  next.peer.write(initialize(1))
+  assert.ok((await next.answer(1)).result)
+  await next.peer.stop()
+})
+
+test('a 2026-07-28 request that waits too long for room fails to start', async (t) => {
+  const { supply } = setup(t, { maxProcesses: 1 }, { queueTimeout: 50 })
+  const first = supply.modernChild()
+  await first.start()
+  const second = supply.modernChild()
+  await assert.rejects(
+    second.start(),
+    /no server process was free within 50 ms/,
+  )
+  await first.close()
+})

@@ -514,3 +514,28 @@ test(
     assert.equal(await answer, '')
   },
 )
+
+test(
+  'an upgrade the onRequest hook lets in after close() is not served',
+  options,
+  async () => {
+    let asked = false
+    let allow!: () => void
+    const gateway = await startSupergateway(
+      { stdio: mockCommand, outputTransport: 'ws', ...local },
+      {
+        onRequest: () => {
+          asked = true
+          return new Promise((resolve) => (allow = () => resolve(undefined)))
+        },
+      },
+    )
+    const answer = upgrade(gateway.port!, '/message')
+    await until(() => asked, 'the hook was asked')
+    await gateway.close()
+    allow()
+    assert.equal(await answer, '')
+    await delay(50)
+    assert.equal(gateway.status().servers[0].processes.running, 0)
+  },
+)

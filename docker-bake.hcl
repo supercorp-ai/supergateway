@@ -18,6 +18,11 @@ target "common" {
   args = { VERSION = VERSION, PACKAGE_SHA256 = PACKAGE_SHA256 }
   context   = "."
   platforms = ["linux/amd64", "linux/arm64"]
+  # Stored beside each image in the attestation entries the index already has
+  # (buildx added minimal provenance before): full provenance (base image
+  # digests, build args, commit) and an SBOM of every package inside. A pull
+  # or run never fetches them; the image itself does not change.
+  attest = ["type=provenance,mode=max", "type=sbom"]
 }
 
 group "default" {

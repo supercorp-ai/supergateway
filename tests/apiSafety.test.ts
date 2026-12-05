@@ -9,6 +9,10 @@ import {
   type Logger,
 } from 'supergateway'
 import { initialize, rpc } from './helpers/gateway-process.js'
+import { WebSocket } from 'ws'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 // What the library's hooks must never allow, whatever a client or a hook
 // does: one key's process or session reaching another, the caller's process
@@ -103,6 +107,51 @@ test(
     const { value } = JSON.parse(JSON.parse(answer).result.instructions)
     assert.equal(value, 'token-of-bob')
     bob.controller.abort()
+  },
+)
+
+test(
+  'a WebSocket client who left mid-initialize leaves its process to no one of another key',
+  options,
+  async (t) => {
+    const gateway = await started(
+      t,
+      {
+        ...local,
+        config: {
+          mcpServers: { a: { ...whoami('--slow'), outputTransport: 'ws' } },
+        },
+      },
+      // The serverProcess hook alone: no onMessage.
+      { serverProcess: byUser },
+    )
+    const [server] = gateway.servers
+    const status = () => gateway.status().servers[0]
+    const until = async (check: () => boolean, what: string) => {
+      for (let i = 0; i < 400 && !check(); i++) await delay(25)
+      assert.ok(check(), what)
+    }
+    const open = async (user: string) => {
+      const ws = new WebSocket(server.url!, { headers: { 'x-user': user } })
+      await new Promise((resolve, reject) =>
+        ws.once('open', resolve).once('error', reject),
+      )
+      return ws
+    }
+    const ann = await open('ann')
+    ann.send(JSON.stringify(initialize()))
+    await until(() => status().processes.running === 1, "ann's process runs")
+    // She leaves before her slow server has answered.
+    ann.close()
+    await until(() => status().connections === 0, 'ann is gone')
+    const bob = await open('bob')
+    const reply = new Promise<string>((resolve) =>
+      bob.once('message', (data) => resolve(String(data))),
+    )
+    bob.send(JSON.stringify(initialize()))
+    const { value } = JSON.parse(JSON.parse(await reply).result.instructions)
+    assert.equal(value, 'token-of-bob')
+    bob.close()
   },
 )
 
@@ -591,3 +640,84 @@ test('errors about a secret flag never repeat its value', async () => {
       (error: Error) => !error.message.includes(secret),
     )
 })
+
+test(
+  'a stateful 2026-07-28 request refused past the cap leaves the caller running',
+  options,
+  async (t) => {
+    const uncaught: unknown[] = []
+    const record = (error: unknown) => uncaught.push(error)
+    process.on('uncaughtException', record)
+    process.on('unhandledRejection', record)
+    t.after(() => {
+      process.off('uncaughtException', record)
+      process.off('unhandledRejection', record)
+    })
+    const pids = mkdtempSync(join(tmpdir(), 'sg-refused-'))
+    t.after(() =>
+      rmSync(pids, { recursive: true, force: true, maxRetries: 10 }),
+    )
+    const gateway = await started(
+      t,
+      {
+        ...local,
+        config: {
+          mcpServers: {
+            s: {
+              command: process.execPath,
+              args: ['tests/helpers/stubborn-peer.mjs'],
+              env: { CLEANUP_PIDS: pids },
+              outputTransport: 'streamableHttp',
+              stateful: true,
+              maxProcesses: 1,
+              maxQueuedRequests: 0,
+            },
+          },
+        },
+      },
+      {},
+    )
+    const url = gateway.servers[0].url!
+    const modern = (id: number, name: string, signal?: AbortSignal) =>
+      fetch(url, {
+        method: 'POST',
+        signal,
+        headers: {
+          ...mcp,
+          'mcp-protocol-version': '2026-07-28',
+          'mcp-method': 'tools/call',
+          'mcp-name': name,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id,
+          method: 'tools/call',
+          params: {
+            name,
+            arguments: {},
+            _meta: {
+              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+              'io.modelcontextprotocol/clientInfo': { name: 'c', version: '1' },
+              'io.modelcontextprotocol/clientCapabilities': {},
+            },
+          },
+        }),
+      })
+    // One request holds the only process, and never gets an answer.
+    const holding = new AbortController()
+    t.after(() => holding.abort())
+    void modern(1, 'hang', holding.signal).catch(() => {})
+    for (
+      let i = 0;
+      i < 200 && gateway.status().servers[0].processes.running < 1;
+      i++
+    )
+      await delay(25)
+    const refused = await modern(2, 'ping')
+    assert.equal(refused.status, 503)
+    await refused.text()
+    // Answered once, and nothing else tried to answer it again.
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(uncaught, [])
+  },
+)

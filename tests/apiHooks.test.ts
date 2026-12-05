@@ -391,3 +391,65 @@ test(
     )
   },
 )
+
+test(
+  'onMessage on SSE and WebSocket servers: refusing a call on each',
+  options,
+  async (t) => {
+    const refusing: SupergatewayOptions = {
+      onMessage: ({ direction, message }) => {
+        if (direction === 'toServer' && message.method === 'tools/call')
+          return { refuse: { message: 'No calls' } }
+      },
+    }
+    const gateway = await started(
+      t,
+      {
+        ...local,
+        config: {
+          mcpServers: {
+            events: { ...mock, outputTransport: 'sse' },
+            socket: { ...mock, outputTransport: 'ws' },
+          },
+        },
+      },
+      refusing,
+    )
+    const [events, socket] = gateway.servers
+    const toolCall = {
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'tools/call',
+      params: { name: 'add', arguments: { a: 1, b: 2 } },
+    }
+    // SSE: the refusal comes back on the event stream.
+    const stream = await fetch(events.url!)
+    const reader = stream.body!.getReader()
+    let text = new TextDecoder().decode((await reader.read()).value)
+    const endpoint = /data: (\/\S+)/.exec(text)![1]
+    await fetch(`http://127.0.0.1:${gateway.port}${endpoint}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(toolCall),
+    })
+    while (!text.includes('No calls'))
+      text += new TextDecoder().decode((await reader.read()).value)
+    assert.match(text, /"id":7,"error":\{"code":-32000,"message":"No calls"\}/)
+    await reader.cancel()
+    // WebSocket: on the socket.
+    const ws = new WebSocket(socket.url!)
+    await new Promise((resolve, reject) =>
+      ws.once('open', resolve).once('error', reject),
+    )
+    const reply = new Promise<string>((resolve) =>
+      ws.once('message', (data) => resolve(String(data))),
+    )
+    ws.send(JSON.stringify(toolCall))
+    assert.deepEqual(JSON.parse(await reply), {
+      jsonrpc: '2.0',
+      id: 7,
+      error: { code: -32000, message: 'No calls' },
+    })
+    ws.close()
+  },
+)

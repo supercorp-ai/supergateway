@@ -55,7 +55,7 @@ export class Upstream {
     private readonly logger: Logger,
     private readonly exit: BridgeLifecycle['exit'],
     /** Shown each message the server sends: the library's hook. */
-    private readonly seen: (message: JSONRPCMessage) => void = () => {},
+    private readonly seen: (message: JSONRPCMessage) => void,
   ) {
     this.send = redirectSafeFetch(headers, logger)
   }

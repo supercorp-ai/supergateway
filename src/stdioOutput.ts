@@ -33,13 +33,13 @@ export const onStdio = async (
   input: InputTransport,
   argv: Cli,
   logger: Logger,
-  lifecycle?: BridgeLifecycle,
+  lifecycle: BridgeLifecycle,
 ) => {
   if (argv.combined)
     combinedToStdio({
       ...serverOf(argv, logger),
       // The library's message hook, on the combined server's peer.
-      hooks: { message: lifecycle?.message },
+      hooks: { message: lifecycle.message },
       logger,
       lifecycle,
     })

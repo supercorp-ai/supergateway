@@ -222,3 +222,23 @@ test("a server that can't take a message fails, and the next still waits its tur
   assert.deepEqual(failures, ['could not start it'])
   assert.equal(calls, 2)
 })
+
+test('a server stopped while the hook decides is sent nothing', async () => {
+  const written: unknown[] = []
+  const start: StartPeer = () => ({
+    write: (message) => written.push(message),
+    end: () => {},
+    stop: async () => {},
+    gone: false,
+  })
+  const peer = hookedPeer(start, async () => {
+    await delay(30)
+    return undefined
+  })(owner().it)
+  peer.write(request(1) as JSONRPCMessage)
+  // The hook has started deciding.
+  await delay(5)
+  await peer.stop()
+  await delay(50)
+  assert.deepEqual(written, [])
+})

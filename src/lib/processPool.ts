@@ -164,7 +164,8 @@ export const PARTITION_IDLE_MS = 60_000
 // A key within a client's partition. Without a client, keys are as always,
 // and a process nobody has claimed (one started up front) is anyone's.
 const within = (key: string | undefined, client?: PoolClient) =>
-  client ? `${client.partition}\0${key ?? ''}` : key
+  // A key that is undefined is "undefined" there: still the partition's own.
+  client ? `${client.partition}\0${key}` : key
 
 export class ProcessPool<P extends PoolProcess> {
   private readonly held = new Set<Held<P>>()

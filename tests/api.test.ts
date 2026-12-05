@@ -941,3 +941,30 @@ test('onMessage on servers combined on stdio', options, async () => {
   assert.ok(seen.includes('hook both toServer initialize'), seen.join('\n'))
   assert.ok(seen.includes('hook both toClient answer 4'), seen.join('\n'))
 })
+
+for (const [flag, output] of [
+  ['sse', 'sse'],
+  ['streamableHttp', 'streamableHttp'],
+] as const)
+  test(
+    `onMessage on a { ${flag}: url } bridge sees what the server says of its own`,
+    options,
+    async (t) => {
+      const upstream = await started(t, {
+        stdio: `"${process.execPath}" tests/helpers/whoami-peer.mjs --notify`,
+        outputTransport: output,
+        ...local,
+      })
+      const gateway = onStdio(
+        { [flag]: upstream.servers[0].url },
+        { HOOKS: '1' },
+      )
+      await listsTools(gateway)
+      gateway.child.stdin.end()
+      await gateway.exited
+      assert.match(
+        gateway.stderr(),
+        /hook default toClient notifications\/message/,
+      )
+    },
+  )

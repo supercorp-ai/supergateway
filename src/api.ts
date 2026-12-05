@@ -371,8 +371,8 @@ const envValue = /^[^\0]*$/
  */
 const validChoice = (choice: unknown) => {
   if (
+    // Never null: what the hook returns is taken `?? undefined` first.
     typeof choice !== 'object' ||
-    choice === null ||
     Array.isArray(choice) ||
     // A promise has no keys of its own: it would pass as "no choice".
     typeof (choice as { then?: unknown }).then === 'function'

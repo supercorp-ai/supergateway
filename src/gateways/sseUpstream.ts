@@ -42,7 +42,7 @@ export const openSseTransport = (
   logger: Logger,
   exit: BridgeLifecycle['exit'],
   /** Shown each message the server sends: the library's hook. */
-  seen: (message: JSONRPCMessage) => void = () => {},
+  seen: (message: JSONRPCMessage) => void,
 ) => {
   const stream: EventStream = { opened: false }
   // Redirects followed by the rule in redirects.ts, on the event stream and

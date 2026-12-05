@@ -671,3 +671,11 @@ test('a process restarting after its slot stopped while it waited is not started
   assert.equal(pool.size, 0)
   await pool.close()
 })
+
+test('with partitions and room under the cap, a client with no key gets a process as configured', async () => {
+  const { pool, envs } = partitioned({ max: 3 }, true)
+  pool.share('legacy', ann)
+  pool.share('legacy')
+  assert.deepEqual(envs, [{ TOKEN: 'ann' }, undefined])
+  await pool.close()
+})

@@ -45,8 +45,9 @@ export interface ProcessChoice {
   key?: string
 }
 
-// Each request's answer, for whatever starts a process for its client.
-const choices = new WeakMap<object, ProcessChoice>()
+// Each request's client, as its serverProcess answer made it, for whatever
+// starts a process for it; none for a request with no choice.
+const clients = new WeakMap<object, Client>()
 
 /**
  * Which processes a client may share or reuse, and the env a process
@@ -80,7 +81,8 @@ const sourceFor = (source: ServerSource, client: Client): ServerSource => {
       ...source,
       stdioCmd: withEnv(source.stdioCmd, client.env),
       client,
-      base: source.base ?? source,
+      // The one each client's view is of: views are only made of it.
+      base: source,
     }
   if (source.combined)
     return {
@@ -100,10 +102,8 @@ const sourceFor = (source: ServerSource, client: Client): ServerSource => {
 const owners = new WeakMap<object, string>()
 
 /** A request's partition: '' unless the serverProcess hook chose one. */
-export const partitionOf = (request: object) => {
-  const choice = choices.get(request)
-  return (choice && clientOf(choice)?.partition) ?? ''
-}
+export const partitionOf = (request: object) =>
+  clients.get(request)?.partition ?? ''
 
 /**
  * Records that `session` (a stateful session's transport, an SSE session,
@@ -120,7 +120,9 @@ export const claim = (session: object, request: object) => {
  * one partition, as always.
  */
 export const belongs = (session: object, request: object) =>
-  (owners.get(session) ?? '') === partitionOf(request)
+  // Every session is claimed before its id is out; one that somehow is not
+  // belongs to no one.
+  owners.get(session) === partitionOf(request)
 
 /**
  * The server as a process for this request's client starts it: `source`
@@ -131,8 +133,7 @@ export function forClient<S extends ServerSource>(
   source: S,
   request: object | undefined,
 ): S {
-  const choice = request && choices.get(request)
-  const client = choice && clientOf(choice)
+  const client = request && clients.get(request)
   return client ? (sourceFor(source, client) as S) : source
 }
 
@@ -295,7 +296,7 @@ export function hookedMount(
   mount: Mount,
   { request = async () => undefined, serverProcess }: ServerHooks,
   /** Its health endpoints, never shown to the hooks: probes aren't clients. */
-  healthEndpoints: string[] = [],
+  healthEndpoints: string[],
 ): Mount {
   // Whether the request goes on: refused by the request hook, or by a
   // serverProcess hook that failed; otherwise its answer is kept for it.
@@ -305,7 +306,8 @@ export function hookedMount(
     if (refusal || !serverProcess) return refusal
     try {
       const choice = serverProcess(asked)
-      if (choice) choices.set(req, choice)
+      const client = choice && clientOf(choice)
+      if (client) clients.set(req, client)
       return undefined
     } catch {
       return {

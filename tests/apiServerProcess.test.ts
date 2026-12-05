@@ -374,3 +374,49 @@ test(
     )
   },
 )
+
+test(
+  "servers combined on the 2026-07-28 path start with the client's env",
+  options,
+  async (t) => {
+    const gateway = await started(
+      t,
+      {
+        ...local,
+        config: {
+          mcpServers: {
+            both: {
+              outputTransport: 'streamableHttp',
+              mcpServers: {
+                a: {
+                  command: process.execPath,
+                  args: ['tests/helpers/modern-whoami-peer.mjs'],
+                },
+              },
+            },
+          },
+        },
+      },
+      { serverProcess: perUser },
+    )
+    const { Client, StreamableHTTPClientTransport } =
+      await import('@modelcontextprotocol/client')
+    const client = new Client(
+      { name: 'combined', version: '1.0.0' },
+      { versionNegotiation: { mode: { pin: '2026-07-28' } } },
+    )
+    t.after(() => client.close())
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(gateway.servers[0].url!), {
+        requestInit: { headers: { 'x-user': 'gus' } },
+      }),
+    )
+    const result = (await client.callTool({
+      name: 'whoami',
+      arguments: {},
+    })) as {
+      content: { text: string }[]
+    }
+    assert.equal(result.content[0].text, 'token-of-gus')
+  },
+)

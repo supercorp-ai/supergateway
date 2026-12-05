@@ -390,6 +390,23 @@ Pull any of these pre-built Supergateway images for various dependencies you mig
     --stdio "deno run -A jsr:@omedia/mcp-server-drupal --drupal-url https://your-drupal-server.com"
   ```
 
+#### Debian (glibc) images
+
+The images above are built on Alpine Linux, which uses musl. Some servers need glibc instead. Examples are Python packages that publish only `manylinux` wheels, and npm packages whose prebuilt native binaries are glibc-only. For those, each image has a Debian counterpart, built on `node:24-trixie-slim`:
+
+| Alpine (default) | Debian (glibc) |
+| ---------------- | -------------- |
+| `latest`         | `debian`       |
+| `uvx`            | `uvx-debian`   |
+| `deno`           | `deno-debian`  |
+
+```bash
+docker run -it --rm -p 8000:8000 supercorp/supergateway:uvx-debian \
+  --stdio "uvx mcp-server-fetch"
+```
+
+Each version is also tagged on its own, as `<version>-debian`, `<version>-uvx-debian` and `<version>-deno-debian`, and release candidates get `next-debian`, `next-uvx-debian` and `next-deno-debian`. To add system packages to a Debian image, use `apt-get` rather than `apk`.
+
 ### Building the Image Yourself
 
 Build from this checkout:

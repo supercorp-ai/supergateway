@@ -4,7 +4,6 @@ import type { AddressInfo } from 'node:net'
 import { createServer } from 'http'
 import express from 'express'
 import type { Logger } from '../types.js'
-import { onSignals } from './onSignals.js'
 import { keepConnectionsAlive } from './keepConnectionsAlive.js'
 import { listenOn, type ListenerOptions } from './listenHost.js'
 
@@ -55,41 +54,6 @@ export function mountFor<M extends Pick<Mount, 'path'>>(
   return found
 }
 
-/**
- * Listens on `port` for several servers, and owns what is the gateway's
- * rather than one server's: the shutdown, keep-alive and the gateway's own
- * health endpoints. One Express app answers those and sends every other
- * request to its mount; a request no mount takes gets Express's 404.
- *
- * A server alone on the port doesn't come here: each gateway's own function
- * listens for it, exactly as before there could be more than one.
- */
-export function serve({
-  logger,
-  mounts,
-  healthEndpoints,
-  stdio,
-  ...listener
-}: ServeOptions & {
-  /**
-   * The entry served on stdio beside the mounts, if one is: what stops it.
-   * It reads stdin itself, so the gateway leaves stdin to it.
-   */
-  stdio?: { close: () => Promise<void> }
-}): Server {
-  onSignals({
-    logger,
-    cleanup: async () => {
-      await Promise.all([
-        ...mounts.map((mount) => mount.close()),
-        stdio?.close(),
-      ])
-    },
-    drainStdin: !stdio,
-  })
-  return serveMounts({ logger, mounts, healthEndpoints, ...listener })
-}
-
 export type ServeOptions = ListenerOptions & {
   logger: Logger
   mounts: Mount[]
@@ -100,8 +64,11 @@ export type ServeOptions = ListenerOptions & {
 }
 
 /**
- * What `serve` does, without the process's signals and stdin: the listener
- * alone, for a gateway started from code, which its caller stops.
+ * Listens on `port` for several servers, and owns what is the gateway's
+ * rather than one server's: keep-alive and the gateway's own health
+ * endpoints. One Express app answers those and sends every other request to
+ * its mount; a request no mount takes gets Express's 404. The shutdown is the
+ * caller's (see launch.ts).
  */
 export function serveMounts({
   logger,
@@ -142,6 +109,30 @@ export function serveMounts({
     target.upgrade!.handle(req, socket, head)
   })
   return listenOn(httpServer, listener, onListening)
+}
+
+/**
+ * A server alone on the port, listened on exactly as each gateway's own
+ * function listens for it: its own app, and its own upgrades for WebSocket.
+ */
+export function listenAlone(
+  mount: Mount,
+  listener: ListenerOptions,
+  logger: Logger,
+  onListening: (bound: AddressInfo) => void,
+): Server {
+  const ready = (bound: AddressInfo) => {
+    logger.info(`Listening on port ${bound.port}`)
+    mount.listening(listener.host, bound.port)
+    onListening(bound)
+  }
+  if (!mount.upgrade)
+    return keepConnectionsAlive(listenOn(mount.app, listener, ready))
+  // See the createServer note in serveMounts.
+  // eslint-disable-next-line @typescript-eslint/no-misused-promises
+  const httpServer = keepConnectionsAlive(createServer(mount.app))
+  httpServer.on('upgrade', mount.upgrade.handle)
+  return listenOn(httpServer, listener, ready)
 }
 
 function shared(mounts: Mount[], healthEndpoints: string[]) {

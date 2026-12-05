@@ -278,6 +278,26 @@ test('a server unhealthy from the first probe is logged once', async () => {
   ])
 })
 
+test('the last probe, and when it was made, are told without probing again', async () => {
+  let probes = 0
+  const health = new ServerHealth(
+    async () => {
+      probes++
+      return { ok: false, reason: 'down' }
+    },
+    { info: () => {}, error: () => {} },
+    5000,
+    () => 1234,
+  )
+  assert.equal(health.latest, undefined)
+  await health.check()
+  assert.deepEqual(health.latest, {
+    at: 1234,
+    health: { ok: false, reason: 'down' },
+  })
+  assert.equal(probes, 1)
+})
+
 test('the default interval is ten seconds of Date.now', async (t) => {
   enableFakeTimers(t, ['Date'])
   assert.equal(HEALTH_INTERVAL_MS, 10_000)

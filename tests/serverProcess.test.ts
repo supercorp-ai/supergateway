@@ -103,3 +103,81 @@ test('an answer, not a request, starts no clock', async () => {
   await delay(25)
   assert.equal(late, 0)
 })
+
+test('a server that answers, or exits, in processStartTimeout is not failed for it later', async (t) => {
+  const children = new OwnedChildProcesses(quiet)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  // One that answers its first request and keeps running.
+  const answering = recorder()
+  const heard = new Promise<void>((resolve) => {
+    const { message } = answering.owner
+    answering.owner.message = (...args) => {
+      message(...args)
+      resolve()
+    }
+  })
+  const server = new ServerProcess(
+    script(
+      'process.stdin.once("data", () => console.log(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }))); setInterval(() => {}, 1000)',
+    ),
+    children,
+    { processStartTimeout: 100 },
+    answering.owner,
+  )
+  // One that exits on its first request without a word.
+  const exiting = recorder()
+  const quitter = new ServerProcess(
+    script('process.stdin.once("data", () => process.exit(0))'),
+    children,
+    { processStartTimeout: 100 },
+    exiting.owner,
+  )
+  const exited = new Promise<void>((resolve) => quitter.onExit(resolve))
+  await server.write({ jsonrpc: '2.0', id: 1, method: 'ping' })
+  await quitter.write({ jsonrpc: '2.0', id: 1, method: 'ping' })
+  await heard
+  await exited
+  t.mock.timers.tick(100)
+  assert.deepEqual(answering.events, [
+    'message {"jsonrpc":"2.0","id":1,"result":{}}',
+  ])
+  assert.deepEqual(exiting.events, ['exit 0'])
+  assert.equal(server.gone, false)
+  t.mock.timers.reset()
+  await children.close()
+})
+
+test('its output is not read while its owner, or a hold, waits for a client to catch up', async () => {
+  const children = new OwnedChildProcesses(quiet)
+  const { owner, events } = recorder()
+  let caughtUp!: () => void
+  const behind = new Promise<void>((resolve) => (caughtUp = resolve))
+  let output: Promise<void> | undefined = behind
+  owner.output = () => output
+  const server = new ServerProcess(
+    script(
+      'console.log(JSON.stringify({ jsonrpc: "2.0", method: "one" })); setTimeout(() => console.log(JSON.stringify({ jsonrpc: "2.0", method: "two" })), 50); setInterval(() => {}, 1000)',
+    ),
+    children,
+    {},
+    owner,
+  )
+  for (let i = 0; i < 200 && !events.length; i++) await delay(10)
+  assert.equal(events.length, 1)
+  // Its owner is behind: nothing more is read until it has caught up.
+  assert.equal(server.child.stdout.isPaused(), true)
+  output = undefined
+  caughtUp()
+  for (let i = 0; i < 200 && events.length < 2; i++) await delay(10)
+  assert.equal(events[1], 'message {"jsonrpc":"2.0","method":"two"}')
+  assert.equal(server.child.stdout.isPaused(), false)
+  // A hold, as a client's own stream asks for, does the same.
+  let released!: () => void
+  server.hold(new Promise<void>((resolve) => (released = resolve)))
+  assert.equal(server.child.stdout.isPaused(), true)
+  released()
+  for (let i = 0; i < 200 && server.child.stdout.isPaused(); i++)
+    await delay(10)
+  assert.equal(server.child.stdout.isPaused(), false)
+  await children.close()
+})

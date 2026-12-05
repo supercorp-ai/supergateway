@@ -32,6 +32,9 @@ test("a Windows server's memory is its tree's", () => {
   assert.equal(treeMemory(listing, 77), undefined)
   // A parent id reused into a loop is followed once.
   assert.equal(treeMemory(`1 2 ${mb}\n2 1 ${mb}`, 1), 2)
+  // A process listed without its size (PowerShell prints none for one it
+  // may not read) adds nothing, rather than making the total unknown.
+  assert.equal(treeMemory(`10 1 ${5 * mb}\n11 10`, 10), 5)
 })
 
 test('the memory of a real server, measured here', async (t) => {

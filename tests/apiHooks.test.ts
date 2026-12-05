@@ -384,11 +384,14 @@ test(
         /The onHealthChange hook failed: .*observer broke/.test(line),
       ),
     )
-    assert.ok(
+    // The health check can answer before the exited child's exit event
+    // reaches the observer.
+    const exitLogged = () =>
       lines.some((line) =>
         /The onProcessExit hook failed: .*exit observer broke/.test(line),
-      ),
-    )
+      )
+    for (let i = 0; i < 200 && !exitLogged(); i++) await delay(25)
+    assert.ok(exitLogged())
   },
 )
 

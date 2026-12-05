@@ -610,6 +610,39 @@ test('admissions given up: a reservation, or a place on a shared process', async
   assert.ok(exclusive.admitNow('legacy'))
 })
 
+test('all: a 2026-07-28 request sent while the shared process is down fails at once, and the restarted process serves the next', async (t) => {
+  const { supply } = setup(t, { processSharing: 'all' })
+  // A long gap between the stop and the restart.
+  ;(supply.pool as any).options.backoff = [1500]
+  const first = supply.modernChild()
+  const stopped: Error[] = []
+  first.onerror = (error) => stopped.push(error)
+  await first.start()
+  await first.send(call(1, 'crash') as never)
+  for (let i = 0; i < 100 && !stopped.length; i++) await delay(10)
+  assert.equal(stopped.length, 1)
+  // In the gap: the request is not left waiting for an answer.
+  const during = supply.modernChild()
+  const heard: Message[] = []
+  during.onmessage = (message) => heard.push(message)
+  await during.start()
+  const started = Date.now()
+  await assert.rejects(during.send(call(2, 'ping') as never))
+  assert.ok(Date.now() - started < 1000, 'the send waited for the restart')
+  assert.deepEqual(heard, [])
+  await during.close()
+  // Once it is started again, a new request is answered.
+  const after = supply.modernChild()
+  const answers: Message[] = []
+  after.onmessage = (message) => answers.push(message)
+  await delay(1700)
+  await after.start()
+  await after.send(call(3, 'ping') as never)
+  for (let i = 0; i < 200 && !answers.length; i++) await delay(10)
+  assert.equal(answers[0]?.id, 3)
+  await after.close()
+})
+
 test('all: a shared process with only 2026-07-28 requests is restarted, or lost, quietly', async (t) => {
   for (const restart of ['onFailure', 'never'] as const) {
     const { supply } = setup(t, {

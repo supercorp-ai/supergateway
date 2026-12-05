@@ -51,8 +51,14 @@ test('the memory of a real server, measured here', async (t) => {
       child.kill('SIGKILL')
     } catch {}
   })
-  await delay(500)
-  const mb = await memoryOf(child.pid!)
+  // It fills 64 MB as it starts, which can take a while on a busy machine:
+  // measured until it shows, rather than once after a fixed wait.
+  let mb: number | undefined
+  for (let i = 0; i < 100; i++) {
+    mb = await memoryOf(child.pid!)
+    if (mb !== undefined && mb >= 40) break
+    await delay(100)
+  }
   assert.ok(mb !== undefined && mb >= 40, `measured ${mb} MB`)
 })
 

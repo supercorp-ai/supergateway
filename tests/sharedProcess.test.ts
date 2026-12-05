@@ -439,6 +439,22 @@ test('tasks belong to the session that started them', async () => {
     result: { tasks: [{ taskId: 't1' }, { taskId: 't2' }] },
   })
   assert.deepEqual(b.answer(4).result.tasks, [])
+  // A task's status goes to its owner, even while another session is the
+  // only one busy; one for a task nobody started goes nowhere.
+  b.send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: {} })
+  const status = (taskId: string) => ({
+    jsonrpc: '2.0',
+    method: 'notifications/tasks/status',
+    params: { taskId, status: 'completed' },
+  })
+  process.say(status('t1'))
+  process.say(status('t9'))
+  const statuses = (s: typeof a) =>
+    s.received
+      .filter((m) => m.method === 'notifications/tasks/status')
+      .map((m) => m.params.taskId)
+  assert.deepEqual(statuses(a), ['t1'])
+  assert.deepEqual(statuses(b), [])
 })
 
 test('roots changes and other notifications from a session', async () => {

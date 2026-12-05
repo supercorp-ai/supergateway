@@ -408,6 +408,11 @@ export class SharedProcess {
       this.sessions.forEach((session) => session.deliver(message))
       return
     }
+    // A task's status, for the session that started it.
+    if (method === 'notifications/tasks/status') {
+      this.tasks.get(String(params.taskId))?.deliver(message)
+      return
+    }
     if (method === 'notifications/elicitation/complete') {
       this.elicitations.get(String(params.elicitationId))?.deliver(message)
       return

@@ -404,6 +404,44 @@ docker build -f docker/base.Dockerfile -t supergateway \
 docker run -it --rm -p 8000:8000 supergateway --stdio "npx -y @modelcontextprotocol/server-filesystem ."
 ```
 
+## Verifying what you downloaded
+
+Everything we publish can be traced to the exact commit and GitHub workflow that built it. You don't have to check, and nothing changes if you don't. These steps are for anyone who wants to, or whose company requires it.
+
+**npm package.** It is published from CI with npm provenance:
+
+```bash
+npm audit signatures
+```
+
+**Standalone executables.** Each archive is listed in the release's `SHA256SUMS` and has a build attestation. Releases after 4.4.0 also carry `sbom.spdx.json`, the list of npm packages the executables bundle:
+
+```bash
+gh attestation verify supergateway-linux-x64.tar.gz -R supercorp-ai/supergateway
+```
+
+**Docker images.** These steps apply to images released after 4.4.0. Older images carry only buildx's minimal provenance and can't be checked this way.
+
+- Each image is signed with cosign, keyless, by the publishing workflow.
+- The signatures are kept in `ghcr.io/supercorp-ai/supergateway-signatures`, so the image repositories' tags are unchanged.
+- Each image also carries full build provenance and an SBOM of every package inside.
+
+```bash
+# The signature: made by this repository's publishing workflow
+COSIGN_REPOSITORY=ghcr.io/supercorp-ai/supergateway-signatures \
+  cosign verify supercorp/supergateway:uvx \
+  --certificate-identity-regexp '^https://github.com/supercorp-ai/supergateway/\.github/workflows/docker-publish\.yaml@refs/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+# The build attestation: which commit and workflow run built it
+gh attestation verify oci://supercorp/supergateway:uvx -R supercorp-ai/supergateway
+
+# The SBOM: every package inside, for vulnerability scanners
+docker buildx imagetools inspect supercorp/supergateway:uvx --format '{{ json .SBOM }}'
+```
+
+The same commands work for `ghcr.io/supercorp-ai/supergateway`. It is the same image, with the same digest. In Kubernetes, a Sigstore policy (Kyverno or policy-controller) with the identity above admits only images we signed.
+
 ## Using with Claude Desktop (SSE → stdio mode)
 
 Claude Desktop can use Supergateway’s SSE→stdio mode.

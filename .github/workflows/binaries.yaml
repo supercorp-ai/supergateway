@@ -62,15 +62,15 @@ jobs:
       SUPERGATEWAY_TEST_READY_TIMEOUT: '30000'
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event_name == 'pull_request' && github.sha || env.TAG }}
       - name: Set up Node 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.13'
       - name: Install the Python MCP SDK the tests use
@@ -117,7 +117,7 @@ jobs:
           & ".binary\${{ matrix.target }}\supergateway.exe" --version
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: supergateway-${{ matrix.target }}
           path: .binary/supergateway-${{ matrix.target }}.${{ matrix.archive }}
@@ -145,7 +145,7 @@ jobs:
           - { target: linux-musl-arm64, runner: ubuntu-24.04-arm }
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event_name == 'pull_request' && github.sha || env.TAG }}
       - name: Build and test in node:24-alpine
@@ -164,7 +164,7 @@ jobs:
           docker run --rm -v "$PWD/.binary/${{ matrix.target }}:/sg:ro" alpine:3 \
             sh -c 'apk add --no-cache libstdc++ >/dev/null && ! command -v node && /sg/supergateway --version'
       - name: Upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: supergateway-${{ matrix.target }}
           path: .binary/supergateway-${{ matrix.target }}.tar.gz
@@ -188,7 +188,7 @@ jobs:
       attestations: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ env.TAG }}
       - name: The release is the version this commit carries
@@ -198,7 +198,7 @@ jobs:
           [ "$version" = "$carried" ] || { echo "v$version carries $carried"; exit 1; }
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - name: Download
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: assets
           merge-multiple: true
@@ -206,9 +206,35 @@ jobs:
         working-directory: assets
         run: sha256sum supergateway-* | tee SHA256SUMS
       - name: Attest how each archive was built
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: 'assets/supergateway-*'
+      - name: Set up Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      # The npm packages every executable bundles, from the lockfile of this
+      # commit. Named so no `supergateway-*` pattern (scripts, SHA256SUMS)
+      # picks it up.
+      - name: SBOM of what the executables bundle
+        run: npm sbom --package-lock-only --omit dev --sbom-format spdx > assets/sbom.spdx.json
+      - name: Attest the SBOM to each archive
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: 'assets/supergateway-*'
+          sbom-path: 'assets/sbom.spdx.json'
+      # Scripts download assets by name: every name the last release had must
+      # be here, and nothing new but the SBOM.
+      - name: Asset names stay what they were
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          previous=$(gh release list --exclude-drafts --exclude-pre-releases --limit 30 --json tagName,publishedAt \
+            --jq 'sort_by(.publishedAt) | reverse | .[].tagName' | grep -vx "v$VERSION" | head -1)
+          gh release view "$previous" --json assets --jq '.assets[].name' > before.txt
+          echo "Compared with $previous"
+          node scripts/check-release-assets.mjs before.txt assets
       - name: Upload to the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -224,11 +250,11 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ env.TAG }}
       - name: Set up Node 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
       - name: Update the formula

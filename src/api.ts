@@ -9,32 +9,26 @@
 import './lib/webCrypto.js'
 import { readFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
-import type { Server } from 'node:http'
-import { parseCli, inputTransportOf, sessionTimeoutOf } from './cli.js'
+import { parseCli, sessionTimeoutOf } from './cli.js'
 import {
   type Invocation,
   type Sources,
   checkRun,
-  keyedServers,
   resolveInvocation,
   routesOf,
-  announceStart,
 } from './invocation.js'
+import {
+  type Host,
+  type Launched,
+  isOnStdio,
+  launch,
+  prepare,
+} from './launch.js'
 import { argsOf, CLI_ONLY, misread } from './flags.js'
-import { mountOf } from './serverOptions.js'
-import { serveMounts } from './lib/serve.js'
 import { endpointHost } from './lib/listenHost.js'
-import { corsOrigin } from './lib/corsOrigin.js'
 import { jsonLine } from './lib/jsonLogger.js'
 import { watchProcess } from './lib/exitWithProcess.js'
 import { printableConfig } from './config/printableConfig.js'
-import type { BridgeLifecycle } from './lib/stdioBridge.js'
-import { onStdio } from './startOne.js'
-import { isOnStdio } from './startSeveral.js'
-import {
-  browserWarning,
-  unauthenticatedWarning,
-} from './lib/unauthenticatedWarning.js'
 import { streamableHttpToStdio as streamableHttpBridge } from './gateways/streamableHttpToStdio.js'
 import { sseToStdio as sseBridge } from './gateways/sseToStdio.js'
 import type { Logger } from './types.js'
@@ -277,19 +271,35 @@ export async function startSupergateway(
   const run = (resolution as { run: Invocation }).run
   // The gateway-wide settings, which every entry's command line carries alike.
   const argv = 'argv' in run ? run.argv : run.servers[0].argv
-  const several = 'servers' in run
   const logger = loggerOf(given, argv)
-  const loggerFor = (server: string) => loggerOf(given, argv, server)
-  for (const note of run.notes) logger.info(note)
-  const checked = checkRun(run, argv, { env, readFile: files })
-  if ('error' in checked) throw failure(checked.error)
-  const { input, host, pid } = checked
-  const servers = keyedServers(run, argv, logger, loggerFor, checked.apiKeys)
-  if (!several && isOnStdio(servers[0]) && input === 'stdio' && !argv.combined)
-    throw failure(`stdio→${argv.outputTransport} not supported`)
+
+  let closing: Promise<void> | undefined
+  const close = () => (closing ??= stop())
+  const host: Host = {
+    fail: (_logger, message) => {
+      throw failure(message)
+    },
+    // Nothing to register: the caller stops it with close().
+    registerShutdown: () => {},
+    // The server on stdio stopped serving: the gateway closes, as the
+    // command line exits.
+    bridgeExited: () => void close(),
+  }
+  const prepared = prepare(
+    run,
+    argv,
+    { env, readFile: files },
+    {
+      logger,
+      loggerFor: (server) => loggerOf(given, argv, server),
+      // The warnings the command line gives even with its logs off.
+      warn: loggerOf(given, { ...argv, logLevel: 'info' }).error,
+    },
+    host,
+  )
   // The command line checks this as it starts the server, and exits; the
   // library refuses it before starting anything instead.
-  const timeout = servers
+  const timeout = prepared.servers
     .filter(
       (server) =>
         server.argv.outputTransport === 'streamableHttp' &&
@@ -298,113 +308,44 @@ export async function startSupergateway(
     .map((server) => sessionTimeoutOf(server.argv))
     .find((checked) => 'error' in checked)
   if (timeout) throw failure((timeout as { error: string }).error)
-  announceStart(logger, run, argv, host, pid)
 
-  const bridged = servers.find(isOnStdio)
-  const listening = servers.filter((server) => server !== bridged)
-  // The warnings the command line gives even with its logs off.
-  const warn = loggerOf(given, { ...argv, logLevel: 'info' }).error
-  const open = listening.filter((server) => server.apiKeys.length === 0)
-  const names = (list: typeof servers) =>
-    several ? list.map((server) => server.name) : undefined
-  const browsable = open.filter(
-    (server) =>
-      server.argv.outputTransport === 'ws' &&
-      !corsOrigin({ argv: server.argv }),
-  )
-  const mounts = listening.map((server) => {
-    if (several) {
-      server.logger.info(`  - path: ${server.path}`)
-      server.logger.info(`  - outputTransport: ${server.argv.outputTransport}`)
-    }
-    return mountOf(server.argv, server.logger, {
-      host,
-      apiKeys: server.apiKeys,
-      path: server.path,
-    })
-  })
-
-  let listener: Server | undefined
-  let bound: AddressInfo | undefined
-  if (mounts.length > 0)
-    bound = await new Promise<AddressInfo>((resolve, reject) => {
-      listener = serveMounts({
-        logger,
-        mounts,
-        healthEndpoints: several ? run.healthEndpoints : [],
-        port: argv.port,
-        host,
-        warnUnauthenticated:
-          open.length === 0
-            ? undefined
-            : (at) => warn(unauthenticatedWarning(at, names(open))),
-        warnBrowsers:
-          browsable.length === 0
-            ? undefined
-            : () => warn(browserWarning(names(browsable))),
-        onListening: resolve,
-      })
-      listener.once('error', reject)
-    }).catch(async (error: Error) => {
-      await Promise.all(mounts.map((mount) => mount.close()))
-      throw error
-    })
-
+  let launched: Launched | undefined
   let watcher: NodeJS.Timeout | undefined
-  let stopBridge: (() => Promise<void>) | undefined
-  let bridgeCleanup: (() => Promise<void>) | undefined
-  let closing: Promise<void> | undefined
   let done!: () => void
   const closed = new Promise<void>((resolve) => {
     done = resolve
   })
   const endOfStdin = () => void close()
-  const close = () =>
-    (closing ??= (async () => {
-      if (watcher) clearInterval(watcher)
-      process.stdin.off('end', endOfStdin)
-      const stopped =
-        listener &&
-        new Promise<void>((resolve) => listener!.close(() => resolve()))
-      listener?.closeAllConnections()
-      await Promise.all([
-        ...mounts.map((mount) => mount.close()),
-        stopBridge?.(),
-        bridgeCleanup?.(),
-      ])
-      await stopped
-      done()
-    })())
-
-  if (bridged) {
-    const lifecycle: BridgeLifecycle = {
-      register: (cleanup) => {
-        bridgeCleanup = cleanup
-      },
-      // The bridge has stopped serving: the gateway closes, as the command
-      // line exits.
-      exit: () => void close(),
-      stopWith: (stop) => {
-        stopBridge = stop
-      },
-    }
-    if (several) bridged.logger.info('  - outputTransport: stdio')
-    process.stdin.once('end', endOfStdin)
-    // Its own input: beside others, the first server's is another's.
-    const own = inputTransportOf(bridged.argv) as { input: typeof input }
-    try {
-      await onStdio(
-        own.input,
-        bridged.argv,
-        several ? bridged.logger : logger,
-        lifecycle,
-      )
-    } catch (error) {
-      await close()
-      throw error
-    }
+  async function stop() {
+    if (watcher) clearInterval(watcher)
+    process.stdin.off('end', endOfStdin)
+    const listener = launched?.listener
+    const stopped =
+      listener &&
+      new Promise<void>((resolve) => listener.close(() => resolve()))
+    listener?.closeAllConnections()
+    await Promise.all([launched?.shutdown(), launched?.stopBridge()])
+    await stopped
+    done()
   }
 
+  const bridged = prepared.servers.some(isOnStdio)
+  if (bridged) process.stdin.once('end', endOfStdin)
+  let bound: AddressInfo | undefined
+  try {
+    launched = await launch(prepared, host)
+    const { listener, listening } = launched
+    if (listening)
+      bound = await new Promise<AddressInfo>((resolve, reject) => {
+        listener!.once('error', reject)
+        void listening.then(resolve)
+      })
+  } catch (error) {
+    await close()
+    throw error
+  }
+
+  const { pid } = prepared.checked
   if (pid !== undefined)
     watcher = watchProcess(pid, {
       logger,
@@ -414,15 +355,15 @@ export async function startSupergateway(
       },
     })
 
-  const urlHost = endpointHost(host)
+  const { host: listenHost } = prepared.checked
+  const urlHost = endpointHost(listenHost)
   return {
     ...(bound && { port: bound.port }),
-    ...(host !== undefined && { host }),
-    servers: servers.map(({ name, path, argv: server }) => {
+    ...(listenHost !== undefined && { host: listenHost }),
+    servers: prepared.servers.map(({ name, path, argv: server }) => {
       const output =
         server.outputTransport as SupergatewayServer['outputTransport']
-      if (server === bridged?.argv)
-        return { name, path, outputTransport: output }
+      if (output === 'stdio') return { name, path, outputTransport: output }
       const scheme = output === 'ws' ? 'ws' : 'http'
       return {
         name,

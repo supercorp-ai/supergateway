@@ -456,3 +456,61 @@ test(
     ws.close()
   },
 )
+
+test(
+  'a client that resets a refused upgrade cannot crash the caller',
+  options,
+  async (t) => {
+    const gateway = await started(
+      t,
+      { stdio: mockCommand, outputTransport: 'ws', ...local },
+      { onRequest: async () => ({ refuse: { status: 401, message: 'no' } }) },
+    )
+    const uncaught: unknown[] = []
+    const record = (error: unknown) => uncaught.push(error)
+    process.on('uncaughtException', record)
+    t.after(() => process.off('uncaughtException', record))
+    for (let i = 0; i < 5; i++) {
+      await new Promise<void>((resolve) => {
+        const socket = connect(gateway.port!, '127.0.0.1', () =>
+          socket.write(
+            'GET /message HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n',
+          ),
+        )
+        socket.on('error', () => {})
+        socket.once('data', () => {
+          // Reset as soon as the refusal arrives: the gateway is still
+          // writing or closing its side.
+          socket.resetAndDestroy()
+          resolve()
+        })
+      })
+    }
+    await delay(300)
+    assert.deepEqual(uncaught, [])
+  },
+)
+
+test(
+  'close() ends an upgrade whose onRequest hook never settles',
+  options,
+  async () => {
+    let asked = false
+    const gateway = await startSupergateway(
+      { stdio: mockCommand, outputTransport: 'ws', ...local },
+      {
+        onRequest: () => {
+          asked = true
+          return new Promise(() => {})
+        },
+      },
+    )
+    const answer = upgrade(gateway.port!, '/message')
+    await until(() => asked, 'the hook was asked')
+    const started = Date.now()
+    await gateway.close()
+    assert.ok(Date.now() - started < 1000, 'close() waited for the hook')
+    // The client is let go, with no answer.
+    assert.equal(await answer, '')
+  },
+)

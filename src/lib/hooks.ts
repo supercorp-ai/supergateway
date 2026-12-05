@@ -335,24 +335,42 @@ export function hookedMount(
     })
   })
   const { upgrade } = mount
+  // Upgrades whose hook is still deciding: a stop ends them, rather than
+  // waiting for a hook that may never settle.
+  const deciding = new Set<Duplex>()
+  let closing = false
   return {
     ...mount,
     app,
+    close: async () => {
+      closing = true
+      deciding.forEach((socket) => socket.destroy())
+      await mount.close()
+    },
     ...(upgrade && {
       upgrade: {
         path: upgrade.path,
         handle: (req: IncomingMessage, socket: Duplex, head: Buffer) => {
           // Node takes its own error listener off an upgrade's socket: one
-          // reset while the hook decides would otherwise be uncaught.
+          // reset while the hook decides, or while a refusal is written,
+          // would otherwise be uncaught.
           const ignore = () => {}
           socket.on('error', ignore)
+          deciding.add(socket)
           void check(req).then((refusal) => {
-            socket.off('error', ignore)
+            deciding.delete(socket)
+            if (closing) {
+              socket.destroy()
+              return
+            }
             if (refusal === undefined) {
+              socket.off('error', ignore)
               upgrade.handle(req, socket, head)
               return
             }
             const body = refusalBody(refusal)
+            // Once the refusal is written the socket goes; its listener stays.
+            socket.once('finish', () => socket.destroy())
             socket.end(
               `HTTP/1.1 ${refusal.status ?? 403} Refused\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
             )

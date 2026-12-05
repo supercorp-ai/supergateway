@@ -346,12 +346,20 @@ test('all: sessions share a process; one let in by its server too', async (t) =>
 test('all: a process that keeps stopping turns the server unhealthy, and new clients are refused', async (t) => {
   const { supply } = setup(t, { processSharing: 'all' })
   ;(supply.pool as any).options.backoff = [5]
-  for (let i = 0; i <= 5; i++) {
+  const pool = supply.pool as any
+  for (let i = 0; i <= 5 && !pool.unhealthy; i++) {
+    const before = pool.restarted
     const a = client(supply)
     a.peer.write(initialize(1))
     await a.answer(1).catch(() => {})
     a.peer.write(call(2, 'crash'))
-    await delay(60)
+    // Each crash is counted before the next client comes, however slow.
+    for (
+      let w = 0;
+      w < 400 && pool.restarted === before && !pool.unhealthy;
+      w++
+    )
+      await delay(10)
   }
   assert.equal(supply.pool.unhealthy, true)
   assert.deepEqual(await supply.health(), {

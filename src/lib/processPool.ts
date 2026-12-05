@@ -104,6 +104,8 @@ interface Held<P extends PoolProcess> extends Slot<P> {
   process: P
   /** A partitioned process's env, which a restart starts it with again. */
   env?: Record<string, string>
+  /** The partition it is kept to, whose restarts it counts against. */
+  partition?: string
   /** Leases, or clients on a shared process, holding it now. */
   holders: number
   uses: number
@@ -172,7 +174,11 @@ export class ProcessPool<P extends PoolProcess> {
   private readonly waiting: Waiter<P>[] = []
   // Room given to clients that have not yet bound a process.
   private reserved = 0
-  private readonly restarts: number[] = []
+  // Restarts within the window, by partition: a client key's processes
+  // count against their own, so they can't use up everyone else's.
+  private readonly restarts = new Map<string | undefined, number[]>()
+  // Partitions given up on, until when.
+  private readonly givenUp = new Map<string, number>()
   private restarted = 0
   private memoryTimer?: NodeJS.Timeout
   private closed = false
@@ -264,6 +270,15 @@ export class ProcessPool<P extends PoolProcess> {
         `${this.options.label}: the server keeps stopping; not taking clients`,
         Math.ceil(this.window / 1000),
       )
+    const until = client && this.givenUp.get(client.partition)
+    if (until !== undefined) {
+      if (Date.now() < until)
+        throw new PoolBusy(
+          `${this.options.label}: the server keeps stopping for this client; not taking it for now`,
+          Math.ceil((until - Date.now()) / 1000),
+        )
+      this.givenUp.delete(client!.partition)
+    }
     const open = [...this.held].filter(
       (slot) =>
         !slot.retired &&
@@ -279,8 +294,7 @@ export class ProcessPool<P extends PoolProcess> {
       return this.take(this.start(key), key, true)
     // With them, max counts every process of the server: room comes from an
     // idle one, or this client shares its partition's least busy, or waits.
-    if (this.roomForOne())
-      return this.take(this.start(key, client?.env), key, true)
+    if (this.roomForOne()) return this.take(this.start(key, client), key, true)
     if (open.length > 0) return this.take(least(), key, false)
     throw new PoolBusy(
       `${this.options.label}: every server process is busy (maxProcesses ${this.settings.max})`,
@@ -312,7 +326,7 @@ export class ProcessPool<P extends PoolProcess> {
         // holds as many as it may, one of them is idle and can go.
         const { max } = this.settings
         if (max !== undefined && this.held.size >= max) this.evictIdle()
-        return this.take(this.start(key, client?.env), key, true)
+        return this.take(this.start(key, client), key, true)
       },
       cancel: () => {
         if (done()) this.serveWaiting()
@@ -352,13 +366,11 @@ export class ProcessPool<P extends PoolProcess> {
     void idle.process.stop()
   }
 
-  private start(
-    key: string | undefined,
-    env?: Record<string, string>,
-  ): Held<P> {
+  private start(key: string | undefined, client?: PoolClient): Held<P> {
     const slot: Held<P> = {
-      process: this.options.spawn(env),
-      env,
+      process: this.options.spawn(client?.env),
+      env: client?.env,
+      partition: client?.partition,
       key,
       holders: 0,
       uses: 0,
@@ -383,6 +395,7 @@ export class ProcessPool<P extends PoolProcess> {
         // A shared slot keeps its clients: its process is started again.
         if (restart && !slot.retired)
           this.afterBackoff(
+            slot.partition,
             () => {
               // Stopped while it waited (idle, evicted, retired): not again.
               if (!this.held.has(slot)) return
@@ -406,6 +419,7 @@ export class ProcessPool<P extends PoolProcess> {
       this.remove(slot)
       if (restart && this.held.size < min)
         this.afterBackoff(
+          undefined,
           () => this.refill(),
           () => {},
         )
@@ -414,22 +428,36 @@ export class ProcessPool<P extends PoolProcess> {
   }
 
   // Runs `again` after the restart backoff, or `giveUp` once restarts have
-  // failed too often: the pool is then unhealthy.
-  private afterBackoff(again: () => void, giveUp: () => void) {
+  // failed too often: the pool is then unhealthy, or, for a partition, its
+  // clients are refused for the window.
+  private afterBackoff(
+    partition: string | undefined,
+    again: () => void,
+    giveUp: () => void,
+  ) {
     const now = Date.now()
-    while (this.restarts.length && now - this.restarts[0] > this.window)
-      this.restarts.shift()
-    if (this.restarts.length >= RESTART_LIMIT) {
-      this.options.logger.error(
-        `${this.options.label}: the server stopped ${RESTART_LIMIT + 1} times within ${this.window / 1000} s; not starting it again`,
-      )
-      this.unhealthy = true
+    const restarts = this.restarts.get(partition) ?? []
+    this.restarts.set(partition, restarts)
+    while (restarts.length && now - restarts[0] > this.window) restarts.shift()
+    if (restarts.length >= RESTART_LIMIT) {
+      this.restarts.delete(partition)
+      if (partition === undefined) {
+        this.options.logger.error(
+          `${this.options.label}: the server stopped ${RESTART_LIMIT + 1} times within ${this.window / 1000} s; not starting it again`,
+        )
+        this.unhealthy = true
+      } else {
+        this.options.logger.error(
+          `${this.options.label}: the server stopped ${RESTART_LIMIT + 1} times within ${this.window / 1000} s for one serverProcess key; not taking that key's clients for ${this.window / 1000} s`,
+        )
+        this.givenUp.set(partition, now + this.window)
+      }
       giveUp()
       return
     }
     const backoff = this.options.backoff ?? RESTART_BACKOFF_MS
-    const wait = backoff[Math.min(this.restarts.length, backoff.length - 1)]
-    this.restarts.push(now)
+    const wait = backoff[Math.min(restarts.length, backoff.length - 1)]
+    restarts.push(now)
     this.restarted++
     this.options.logger.error(
       `${this.options.label}: the server stopped; starting it again in ${wait} ms`,

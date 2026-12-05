@@ -384,6 +384,47 @@ test('all: a process that keeps stopping turns the server unhealthy, and new cli
   await refused.peer.stop()
 })
 
+test('all: a key whose process keeps stopping is refused for a while; other keys are served', async (t) => {
+  const { supply } = setup(t, { processSharing: 'all' })
+  const pool = supply.pool as any
+  pool.options.backoff = [5]
+  pool.options.restartWindowMs = 1500
+  const mallory = supply.as({ partition: 'key:mallory', env: { WHO: 'm' } })
+  const alice = supply.as({ partition: 'key:alice', env: { WHO: 'a' } })
+  let refusal: string | undefined
+  for (let i = 0; i <= 5 && !refusal; i++) {
+    const before = pool.restarted
+    const m = client(mallory)
+    await delay(5)
+    refusal = m.events.find((event) => /keeps stopping/.test(event))
+    if (refusal) break
+    m.peer.write(initialize(1))
+    await m.answer(1).catch(() => {})
+    m.peer.write(call(2, 'crash'))
+    for (let w = 0; w < 400 && pool.restarted === before; w++) {
+      // The sixth stop gives the key up rather than restarting it.
+      if (m.events.includes('exit')) break
+      await delay(10)
+    }
+  }
+  const m = client(mallory)
+  await delay(5)
+  assert.match(m.events[0], /keeps stopping for this client/)
+  // The server, and every other key, are fine.
+  assert.equal(pool.unhealthy, false)
+  assert.deepEqual(await supply.health(), { ok: true })
+  const a = client(alice)
+  a.peer.write(initialize(1))
+  assert.ok((await a.answer(1)).result)
+  await a.peer.stop()
+  // Once the window has passed, the key is tried again.
+  await delay(1600)
+  const again = client(mallory)
+  again.peer.write(initialize(1))
+  assert.ok((await again.answer(1)).result)
+  await again.peer.stop()
+})
+
 test('all: a restarted process makes its handshake again for its sessions', async (t) => {
   const { supply } = setup(t, { processSharing: 'all' })
   ;(supply.pool as any).options.backoff = [5]

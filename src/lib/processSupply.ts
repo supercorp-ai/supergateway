@@ -459,7 +459,8 @@ class LeasedModernChild implements ModernChild {
 
   async start() {
     if (!this.reservation) {
-      const { reservation } = await this.supply.admit('modern')
+      // Leased, not "all": admitted with a reservation.
+      const reservation = (await this.supply.admit('modern')).reservation!
       // Closed while it waited for room: the room goes back.
       if (this.closed) {
         reservation.cancel()

@@ -858,8 +858,10 @@ test('restart counts are kept only within the window', async (t) => {
   assert.equal(pool.restarts.size, 1)
   // A key given up on, and its time up.
   pool.givenUp.set('key:gone', Date.now() - 1)
+  // And one whose time is not up.
+  pool.givenUp.set('key:still', Date.now() + 60_000)
   await delay(150)
   await crash(supply.as({ partition: 'key:b', env: { WHO: 'b' } }))
   assert.deepEqual([...pool.restarts.keys()], ['key:b'])
-  assert.equal(pool.givenUp.size, 0)
+  assert.deepEqual([...pool.givenUp.keys()], ['key:still'])
 })

@@ -374,30 +374,31 @@ test(
   },
 )
 
-test('without a logger, nothing is logged anywhere', options, async (t) => {
-  const written: string[] = []
-  const write = (stream: NodeJS.WriteStream) => {
-    const original = stream.write.bind(stream)
-    stream.write = ((chunk: string) => {
-      written.push(String(chunk))
-      return true
-    }) as typeof stream.write
-    return () => {
-      stream.write = original
-    }
-  }
-  const restore = [write(process.stdout), write(process.stderr)]
-  try {
-    await started(t, {
-      stdio: mockCommand,
-      port: 0,
-      host: '0.0.0.0',
-      header: 'x: y',
-    })
-  } finally {
-    restore.forEach((undo) => undo())
-  }
-  assert.deepEqual(written, [])
+// In a child of its own: the test runner writes to this process's stdout
+// too, and on Windows its reports land inside any window watched here.
+test('without a logger, nothing is logged anywhere', options, async () => {
+  const child = spawn(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `import { startSupergateway } from 'supergateway'
+       const gateway = await startSupergateway({
+         stdio: ${JSON.stringify(mockCommand)},
+         port: 0,
+         host: '0.0.0.0',
+         header: 'x: y',
+       })
+       await gateway.close()`,
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  )
+  let written = ''
+  child.stdout.on('data', (chunk) => (written += chunk))
+  child.stderr.on('data', (chunk) => (written += chunk))
+  const code = await new Promise((resolve) => child.once('exit', resolve))
+  assert.equal(code, 0)
+  assert.equal(written, '')
 })
 
 const refused = async (

@@ -248,8 +248,17 @@ export class HookedModernChild implements ModernChild {
   }
 
   private closed = false
+  // Each message waits for the ones before it: a slow decision on one never
+  // lets a later one (its cancellation, say) reach the server first.
+  private queue: Promise<unknown> = Promise.resolve()
 
-  async send(message: ModernMessage) {
+  send(message: ModernMessage) {
+    const step = this.queue.then(() => this.pass(message))
+    this.queue = step.catch(() => {})
+    return step
+  }
+
+  private async pass(message: ModernMessage) {
     const refusal = await this.hook('toServer', message)
     // Closed while the hook decided: there is no one to send it for.
     if (this.closed) return

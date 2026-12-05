@@ -242,3 +242,55 @@ test('a server stopped while the hook decides is sent nothing', async () => {
   await delay(50)
   assert.deepEqual(written, [])
 })
+
+test('a 2026-07-28 server: a message never overtakes one still with the hook', async () => {
+  const sent: unknown[] = []
+  const child = {
+    start: async () => {},
+    send: async (message: JSONRPCMessage) => {
+      sent.push((message as Message).method)
+    },
+    finish: async () => {},
+    close: async () => {},
+    hold: () => {},
+  } as unknown as ModernChild
+  let first = true
+  const hooked = new HookedModernChild(child, async () => {
+    if (first) {
+      first = false
+      await delay(30)
+    }
+    return undefined
+  })
+  await Promise.all([
+    hooked.send(request(1) as JSONRPCMessage),
+    hooked.send({
+      jsonrpc: '2.0',
+      method: 'notifications/cancelled',
+      params: { requestId: 1 },
+    } as JSONRPCMessage),
+  ])
+  assert.deepEqual(sent, ['tools/call', 'notifications/cancelled'])
+})
+
+test('a 2026-07-28 server: a send that fails is the caller’s, and the next still goes', async () => {
+  const sent: unknown[] = []
+  const child = {
+    start: async () => {},
+    send: async (message: JSONRPCMessage) => {
+      if ((message as Message).id === 1) throw new Error('write failed')
+      sent.push((message as Message).id)
+    },
+    finish: async () => {},
+    close: async () => {},
+    hold: () => {},
+  } as unknown as ModernChild
+  const hooked = new HookedModernChild(child, async () => undefined)
+  const [first, second] = await Promise.allSettled([
+    hooked.send(request(1) as JSONRPCMessage),
+    hooked.send(request(2) as JSONRPCMessage),
+  ])
+  assert.equal(first.status, 'rejected')
+  assert.equal(second.status, 'fulfilled')
+  assert.deepEqual(sent, [2])
+})

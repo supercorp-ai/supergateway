@@ -63,10 +63,18 @@ export class RetainedChildren {
   async take(
     handle: string,
     signal?: AbortSignal,
+    /** Whether this client may use the child: one of its own key's. */
+    mayUse: (child: ModernChild) => boolean = () => true,
   ): Promise<{ child: ModernChild; state: string | undefined } | undefined> {
     for (;;) {
       const binding = this.entries.get(handle)
-      if (!binding || this.closed || signal?.aborted) return undefined
+      if (
+        !binding ||
+        this.closed ||
+        signal?.aborted ||
+        !mayUse(binding.flow.child)
+      )
+        return undefined
       const flow = binding.flow
       if (!flow.busy) {
         flow.busy = true

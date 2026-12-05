@@ -9,9 +9,14 @@ export type InputTransport = 'stdio' | 'sse' | 'streamableHttp'
 // sessionTimeoutOf for why "never" was the wrong default.
 export const defaultSessionTimeout = 30 * 60 * 1000
 
-/** The command line, as every gateway reads it. */
-export function parseCli(args: string[]) {
-  const argv = cli(args).parseSync()
+/**
+ * The command line, as every gateway reads it. The library's process is its
+ * caller's, so yargs never exits it. Nothing yargs would refuse reaches it
+ * from there: the only checks yargs makes are `choices`, which the library
+ * makes first.
+ */
+export function parseCli(args: string[], { library = false } = {}) {
+  const argv = cli(args).exitProcess(!library).parseSync()
   argv.outputTransport ??= defaultOutputTransport(argv)
   return argv
 }

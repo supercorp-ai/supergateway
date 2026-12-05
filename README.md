@@ -280,6 +280,186 @@ A client of `http://localhost:8000/dev/mcp` sees the tools, prompts and resource
 - **2026-07-28** is answered when every combined server speaks it (the gateway asks them once a minute). Each request then starts only the server it is for; `server/discover` and the lists go to every server. If one server doesn't speak it, the entry answers the earlier versions, and clients that negotiate fall back.
 - **Not yet:** tasks. Combined servers share one model context, so combine only servers you trust with each other's results.
 
+### Server processes
+
+By default every client gets a server process of its own: one per SSE or WebSocket connection, one per stateful Streamable HTTP session, and one per request in stateless mode and for 2026-07-28 requests. When the client is done, its process stops. That keeps clients apart, but each process costs memory, and a server that is slow to start is slow for every request.
+
+These settings change that. They go in a [config file](#several-servers-from-a-config-file): on a server, on a combined server, or at the top level as a default. There are no flags for them yet.
+
+```jsonc
+{
+  "mcpServers": {
+    "fetch": {
+      "command": "uvx",
+      "args": ["mcp-server-fetch"],
+      "outputTransport": "streamableHttp",
+      "processSharing": "sequential", // reuse warm processes, one client at a time
+      "maxProcesses": 4, // at most 4; further requests wait
+      "processIdleTimeout": 300000, // an idle one is stopped after 5 minutes
+    },
+    "backlog": {
+      "command": "backlog",
+      "args": ["mcp", "start"],
+      "outputTransport": "streamableHttp",
+      "stateful": true,
+      "processSharing": "all", // one process for every client
+    },
+  },
+}
+```
+
+- **`"processSharing"`**: who may use a server process.
+  - `"none"` (the default): every client gets its own, as described above.
+  - `"sequential"`: a process serves one client at a time and is then kept for the next. A client gets a kept process only if that process was started with the same handshake (protocol version and client details), and only if it was left owing nothing: every request answered both ways. A kept process answers the next client's `initialize` with what it answered the first time. This removes the start-up cost of each request.
+  - `"all"`: every client of the server shares its processes at once. The process sees one client, the gateway: it is initialized once, with no client capabilities, and each client's `initialize` is answered from that.
+    - Each client still sees a server of its own: its request ids, progress, cancellations, subscriptions, log level and tasks stay its own.
+    - What the server asks a client during a call (sampling, elicitation, roots) goes to the one client with a call in flight; with none or several, the server is told no client can answer.
+    - A process that stops fails the requests it had, and is started again (see `processRestart`); its clients stay connected.
+    - Legacy clients and 2026-07-28 requests use separate shared processes.
+- **`"maxProcesses"`**: the most processes the server runs at once. For `"all"`, how many shared processes (1 by default), with clients spread across them; legacy and 2026-07-28 clients each have up to this many.
+  - A stateless or 2026-07-28 request past it waits for a process (see `queueTimeout`), then gets `503` with `Retry-After`.
+  - A new session past it (SSE, stateful HTTP) gets `503` with `Retry-After` at once; a WebSocket is closed with code 1013 (try again later).
+- **`"minProcesses"`**: processes started up front and kept running (`"sequential"` or `"all"`). It also shows at startup whether the server starts at all.
+- **`"processIdleTimeout"`**: ms an idle kept process waits before it is stopped (`"sequential"`). Never below `minProcesses`.
+- **`"maxQueuedRequests"`**: how many requests may wait for a process (Streamable HTTP, with `maxProcesses`). Past it, `503` at once.
+- **`"queueTimeout"`**: ms a request waits for a process. 30000 by default.
+- **`"processMaxRequests"`**: replace a process after it has served this many clients (`"sequential"` or `"all"`). It finishes with the clients it has.
+- **`"processMaxAge"`**: replace a process after this many ms (`"sequential"` or `"all"`), the same way.
+- **`"processMaxMemory"`**: MB a server's processes (the whole process tree, wrapper included) may use. Past it, the process is stopped at once: what it was doing fails. In `"all"` it is then started again.
+- **`"processRestart"`**: `"onFailure"` (the default) or `"never"`. Whether a process kept running (`"all"`, or `"sequential"` with `minProcesses`) is started again when it stops by itself. The wait doubles from 1 s up to 30 s. After 5 restarts within a minute it gives up: the health check (`"healthCheck": "server"`) fails, and with `"all"` new clients get `503`. A process started for a `serverProcess` key or env counts its restarts on its own: when it gives up, only the clients of that key or env get `503`, for a minute. Neither it nor a process started with the server's own env affects the other's clients.
+- **`"processStartTimeout"`**: ms from a process's first request until it says anything. Past it, the request fails and the process is stopped.
+- **`"processStopTimeout"`**: ms a stopped process has between SIGTERM and SIGKILL. 5000 by default. On Windows a server's process tree is ended at once.
+- **`"maxSessions"`**: the most live sessions (SSE, WebSocket, stateful Streamable HTTP) a server's URL takes. Past it, `503` with `Retry-After`, or WebSocket close code 1013.
+- **`"requestTimeout"`**: ms a client's request may take. Past it, the request is cancelled at the server and answered with error `-32001`. Any server, local or remote; `initialize` is left to `processStartTimeout`.
+
+A setting that can't do anything where it is set is an error: `processIdleTimeout` without `"sequential"`, `maxSessions` on stateless HTTP, any process setting on a remote server. A top-level setting is a default, so it applies to the servers it can.
+
+With `"healthCheck": "server"`, a server whose processes are pooled is checked through a process its clients use (the shared one with `"all"`); with every process busy, it counts as answering, and the check never makes a client wait.
+
+#### Which servers can be shared
+
+`"sequential"` and `"all"` let a server's processes serve more than one client, so whatever a process keeps between requests is shared too: an open browser page, a logged-in account, files it wrote, the "current" project or cluster. Every client also acts with the process's one set of credentials. Before you set either, check the server:
+
+| Kind of server                | Examples                                                                                                                                 | Sharing                                                                                                               |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Stateless lookups             | fetch, time, context7, aws-documentation, duckduckgo                                                                                     | Safe                                                                                                                  |
+| API wrappers with one token   | GitHub or GitLab (with a personal access token), Notion, Atlassian, Slack (bot token), Supabase, Firecrawl, Brave, Exa, Tavily, Postgres | Safe if every client may act as that one identity, and share its quota                                                |
+| Browser automation            | Playwright, Chrome DevTools, Puppeteer                                                                                                   | Not safe: clients share tabs, cookies and logins, and drive the same page                                             |
+| Memory, notes and history     | server-memory, sequential-thinking                                                                                                       | Not safe unless every client should see the same memory                                                               |
+| Shells, projects and contexts | Desktop Commander, Serena, Kubernetes, MongoDB `connect`                                                                                 | Not safe: one client changes what the others act on                                                                   |
+| Servers that log in by OAuth  | GitHub or GitLab in OAuth mode                                                                                                           | Not safe: the first client to log in is who everyone acts as                                                          |
+| Servers that ask the client   | filesystem with roots from the client, servers that need elicitation or sampling                                                         | Not with `"all"`: the process asks no client for roots, and a question with several clients in flight can't be routed |
+
+`"sequential"` shares less than `"all"`: one client at a time, never two at once. It still carries state from one client to the next, so the same table applies.
+
+## From code
+
+Start a gateway inside your own Node program instead of spawning the command. `startSupergateway` takes the command line's flags, by the same names and with the values they take, and resolves once it listens:
+
+```js
+import { startSupergateway } from 'supergateway'
+
+// supergateway --stdio "uvx mcp-server-git" --outputTransport streamableHttp --port 0 --host 127.0.0.1
+const gateway = await startSupergateway({
+  stdio: 'uvx mcp-server-git',
+  outputTransport: 'streamableHttp',
+  port: 0, // the system picks a free port
+  host: '127.0.0.1',
+})
+
+gateway.port // the port it listens on
+gateway.servers // [{ name: 'default', path: '/', outputTransport: 'streamableHttp', url: 'http://127.0.0.1:53124/mcp' }]
+
+await gateway.close() // stops listening, every session and every server process
+```
+
+- **Flags as on the command line.** A flag you can repeat (`header`, `apiKey`, `cors`, `tools`, `toolName`, `healthEndpoint`) takes a string or an array of strings. A flag given without a value takes `true`: `stateful: true`, and `cors: true` for any origin. Unset flags have their usual defaults, so `port` is 8000 unless you give one.
+- **`config` takes a file's path, or the config itself** as the [config file](#several-servers-from-a-config-file) holds it. Beside it go the flags the command line allows there, such as `port`:
+
+  ```js
+  await startSupergateway({
+    port: 0,
+    config: {
+      mcpServers: { git: { command: 'uvx', args: ['mcp-server-git'] } },
+    },
+  })
+  ```
+
+- **It refuses what the command line refuses,** with the same messages, and also a flag it doesn't know or a value of the wrong type. A port in use rejects with `EADDRINUSE`. Nothing is left running after a rejection.
+- **It leaves your process alone.** It installs no signal handlers, never exits, and logs nothing unless you give a `logger`. `exitWithProcess` closes the gateway instead of exiting. `printConfig` and `checkConfig` belong to the command line: `configOf(flags)` returns the config the flags stand for, secrets included, and rejects as the gateway would.
+- **A remote server on stdio** (`{ streamableHttp: url }` or `{ sse: url }`) is served on your process's stdin and stdout, as the command does. The end of stdin closes the gateway, and `gateway.closed` resolves however it stops.
+- **Options**, both optional, as a second argument:
+  - `logger`: `{ info, error }`, which receives the lines the command line would log, warnings included, as `logLevel` and `logFormat` have them.
+  - `env`: where `${VAR}` in a config and `SUPERGATEWAY_API_KEY` / `SUPERGATEWAY_API_KEY_FILE` are read from. Defaults to `process.env`.
+- **Types:** `SupergatewayFlags`, `SupergatewayConfig`, `SupergatewayOptions` and `Supergateway` are exported.
+
+### Status
+
+`gateway.status()` says what the gateway is doing now, as plain JSON. It starts and probes nothing, and holds no env, arguments, headers or keys:
+
+```js
+gateway.status()
+// {
+//   state: 'running', // then 'closing', 'closed'
+//   port: 53124, host: '127.0.0.1',
+//   servers: [{
+//     name: 'default', path: '/', outputTransport: 'streamableHttp', url: 'http://127.0.0.1:53124/mcp',
+//     connections: 2, // open SSE and WebSocket connections, stateful sessions
+//     health: { state: 'healthy', checkedAt: '2026-12-05T10:00:00.000Z' }, // or 'unknown', 'unhealthy' with error
+//     processes: { running: 2, idle: 1, queued: 0, restarts: 0, lastExit: { code: 0, signal: null, at: '…' } },
+//   }],
+// }
+```
+
+`health` is the last health check's result (`healthCheck: 'server'`), or `unhealthy` once a server's processes keep stopping; `unknown` until something has told. `idle`, `queued` and `restarts` count the processes [kept or shared](#server-processes).
+
+### Hooks
+
+Functions given with the options, called as the gateway serves. None is a command-line flag. Each is told which server it is about.
+
+```js
+await startSupergateway(flags, {
+  // Every HTTP request and WebSocket upgrade, before it is served.
+  onRequest: ({ server, method, path, headers, remoteAddress }) => {
+    if (!isAllowed(headers))
+      return { refuse: { status: 401, message: 'Sign in first' } }
+  },
+  // Every JSON-RPC message, both ways. A request to the server can be refused:
+  // the client gets an error under its id.
+  onMessage: async ({ server, direction, message }) => {
+    if (
+      direction === 'toServer' &&
+      message.method === 'tools/call' &&
+      !(await hasCredit())
+    )
+      return { refuse: { code: -32000, message: 'Out of credit' } }
+  },
+  // A process for this request's client: env added to its environment, and the
+  // key of the processes it may share or reuse.
+  serverProcess: ({ headers }) => ({
+    env: { GITHUB_TOKEN: tokenFor(headers.authorization) },
+  }),
+  onProcessExit: ({ server, pid, code, signal }) => {},
+  onHealthChange: ({ server, healthy, error }) => {},
+})
+```
+
+- **Refusing:** `onRequest` and `onMessage` return `{ refuse: { message, status?, code? } }` to refuse. A refused request gets that HTTP status (403 by default) and a JSON-RPC error body; a refused message to the server is answered with that JSON-RPC error code (-32000 by default) if it is a request, and dropped if it is a notification. A client's answer to the server is never refused. A refusal is `message`: a string, `status`: 400 to 599, `code`: an integer; anything else refuses with the fixed message below, and is logged.
+- **Order:** messages to the server wait for `onMessage`, one after another, so none overtakes another. Messages to the client are only shown to it and are never held. A hook gets a copy of each message and of the request's headers: what it does with them changes nothing.
+- **Errors:** a refusing hook that throws refuses with a fixed message (500 for a request, -32603 for a message), never its own error's, which goes to your `logger`. What `onProcessExit` and `onHealthChange` throw is logged.
+- **Processes per user:** clients whose `serverProcess` returns different keys never share or reuse a process. Without a key, the env is the key, so different credentials never meet in one process.
+  - Each process starts with the env of the client it was started for. Kept or shared processes ([Server processes](#server-processes)) serve only clients of their key. Those started up front (`minProcesses`) serve only clients with no key.
+  - `maxProcesses` counts every key's processes together. A new key's process takes the place of an idle one of another key, or, with every one busy, the client gets 503 with `Retry-After`. A key's process with no client left stops after `processIdleTimeout`, or a minute.
+  - A session (SSE, stateful Streamable HTTP) and a 2026-07-28 continuation belong to the key that opened them: a client of another key is told they don't exist. Without a key the env is the key, so if the env varies per request (a short-lived token), give a `key` that doesn't, or a session opened under one env is refused under the next.
+  - A client that leaves while its server is still starting doesn't hand it on to the next client, as it does without the hooks.
+  - `serverProcess` is synchronous and asked for every request; fetch what it needs in `onRequest`. It returns `{ env?: { [name]: string }, key?: string }`; anything else refuses the request. A remote server has no process to give the env to.
+- **Health endpoints** are never shown to `onRequest` or `serverProcess`: probes aren't clients, and an auth hook mustn't fail them.
+- **A server on stdio output** (a remote one bridged, or servers combined) gets `onMessage` too; it has no HTTP requests, so `onRequest` and `serverProcess` don't apply. A health check's process is started without `serverProcess`: it serves no client.
+
+`streamableHttpToStdio` and `sseToStdio` are still exported for programs that already use them. They take the process over and exit when the client goes away.
+
+What `supergateway` exports follows semver, as the command line does. Files under `supergateway/dist/` keep importing as they do today, and the ones dependents use are tested to stay where they are, but the rest of `dist/` is the gateway's own and can change.
+
 ## Without Node: standalone executables
 
 Each release also ships Supergateway as a single executable with Node built in, so it runs where Node is not installed. It takes the same flags.

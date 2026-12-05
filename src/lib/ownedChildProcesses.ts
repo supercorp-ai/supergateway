@@ -1,6 +1,7 @@
 import type { ChildProcessWithoutNullStreams } from 'child_process'
 import childProcess from 'node:child_process'
 import type { Logger } from '../types.js'
+import type { ServerHooks } from './hooks.js'
 
 // A wrapper's exit does not imply its descendants exited. Keep ownership until
 // the process group disappears, or until the bounded escalation has run.
@@ -20,18 +21,32 @@ const UNREAPED_GRACE_MS = 1000
 const TASKKILL_TIMEOUT_MS = 15000
 const TASKKILL_ATTEMPTS = 3
 const TASKKILL_RETRY_MS = 250
+// How long a stopped server has between SIGTERM and SIGKILL, unless its
+// `processStopTimeout` says otherwise.
+export const STOP_GRACE_MS = 5000
 
 export class OwnedChildProcesses {
   private readonly children = new Set<() => Promise<void>>()
+  // The server processes not yet seen to exit.
+  private readonly started = new Set<ChildProcessWithoutNullStreams>()
   closing = false
+  /** The last server process to exit, for `status()`. */
+  lastExit?: { code: number | null; signal: string | null; at: string }
   readonly spawnOptions = {
     shell: true,
     detached: process.platform !== 'win32',
   }
 
-  constructor(private readonly logger: Logger) {}
+  constructor(
+    private readonly logger: Logger,
+    /** Told of each process's exit: the library's hook, if it has one. */
+    private readonly exited: NonNullable<ServerHooks['processExit']> = () => {},
+  ) {}
 
-  own(child: ChildProcessWithoutNullStreams): () => Promise<void> {
+  own(
+    child: ChildProcessWithoutNullStreams,
+    stopGraceMs = STOP_GRACE_MS,
+  ): () => Promise<void> {
     const grouped = this.spawnOptions.detached
     const pid = child.pid
     let stopped: Promise<void> | undefined
@@ -79,7 +94,7 @@ export class OwnedChildProcesses {
         return
       }
       if (signal('SIGTERM')) {
-        const deadline = Date.now() + 5000
+        const deadline = Date.now() + stopGraceMs
         while (signal(0)) {
           if (Date.now() >= deadline) {
             signal('SIGKILL')
@@ -92,11 +107,21 @@ export class OwnedChildProcesses {
     }
     const stop = () => (stopped ??= terminate())
     this.children.add(stop)
+    this.started.add(child)
     // Do not wait for 'close': a descendant may retain the wrapper's pipes.
-    child.once('exit', () => {
+    child.once('exit', (code, exitSignal) => {
+      this.started.delete(child)
+      this.lastExit = { code, signal: exitSignal, at: new Date().toISOString() }
+      this.exited({ pid, code, signal: exitSignal })
       void stop()
     })
     return stop
+  }
+
+  /** How many server processes run now: started, and not yet exited. */
+  get running() {
+    // One that failed to spawn has no PID: it never ran.
+    return [...this.started].filter((child) => child.pid !== undefined).length
   }
 
   /** One taskkill of server `pid`'s tree: whether it is over. */

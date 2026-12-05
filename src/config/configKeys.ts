@@ -2,6 +2,8 @@ import type {
   Fail,
   GatewaySettings,
   EndpointOptions,
+  ProcessOptions,
+  ProcessSharing,
   Transport,
 } from './configTypes.js'
 import {
@@ -36,6 +38,39 @@ export const GATEWAY_READERS: Readers<GatewaySettings> = {
     oneOf(value, path, ['text', 'json'], fail) as GatewaySettings['logFormat'],
   exitWithProcess: (value, path, fail) => integer(value, path, fail, 2),
   healthEndpoint: paths,
+}
+
+// `apiKey` is a value saved for a later release, so it gets its own answer.
+const SHARING = ['none', 'sequential', 'all']
+
+// A whole number of at least `min`: a count, or a time in milliseconds.
+const atLeast =
+  (min: number) => (value: unknown, path: (string | number)[], fail: Fail) =>
+    integer(value, path, fail, min)
+
+/**
+ * How a local server's processes are run. A combined server takes them too,
+ * so they are read alike on an entry, a combined server and the top level.
+ */
+export const PROCESS_READERS: Readers<ProcessOptions> = {
+  processSharing: (value, path, fail) => {
+    if (value === 'apiKey')
+      fail(
+        path,
+        '"apiKey" is reserved for a later release. Use "none", "sequential" or "all"',
+      )
+    return oneOf(value, path, SHARING, fail) as ProcessSharing
+  },
+  maxProcesses: atLeast(1),
+  minProcesses: atLeast(0),
+  processIdleTimeout: atLeast(1),
+  processMaxRequests: atLeast(1),
+  processMaxAge: atLeast(1),
+  processMaxMemory: atLeast(1),
+  processRestart: (value, path, fail) =>
+    oneOf(value, path, ['onFailure', 'never'], fail) as 'onFailure' | 'never',
+  processStartTimeout: atLeast(1),
+  processStopTimeout: atLeast(0),
 }
 
 export const ENDPOINT_READERS: Readers<EndpointOptions> = {
@@ -74,6 +109,11 @@ export const ENDPOINT_READERS: Readers<EndpointOptions> = {
   protocolVersion: text,
   headers: stringMap,
   oauth2Bearer: text,
+  maxSessions: atLeast(1),
+  maxQueuedRequests: atLeast(0),
+  queueTimeout: atLeast(1),
+  requestTimeout: atLeast(1),
+  ...PROCESS_READERS,
 }
 
 // `toolNames`: each of the server's tools to rename, by its own name, and
@@ -146,8 +186,12 @@ export const ENTRY_KEYS = new Set<string>([
 ])
 // A combined server has what is about the server itself: how to reach a
 // remote one, and which of its tools are seen, under which names.
+export const PROCESS_KEYS = Object.keys(
+  PROCESS_READERS,
+) as (keyof ProcessOptions)[]
 export const INNER_KEYS = new Set<string>([
   ...SERVER_KEYS,
+  ...PROCESS_KEYS,
   'headers',
   'oauth2Bearer',
   'toolPrefix',

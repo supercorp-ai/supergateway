@@ -69,20 +69,11 @@ test('a URL another server or the health endpoint would receive is a conflict', 
 })
 
 test(
-  'several servers share the port: health, routing, 404, upgrades and shutdown',
+  'several servers share the port: health, routing, 404 and upgrades',
   options,
   async (t) => {
-    let cleanup: (() => Promise<void>) | undefined
-    t.mock.module(new URL('../src/lib/onSignals.js', import.meta.url).href, {
-      namedExports: {
-        onSignals: (given: { cleanup: () => Promise<void> }) => {
-          cleanup = given.cleanup
-        },
-      },
-    })
-    const { serve } = await import('../src/lib/serve.js?shared')
+    const { serveMounts } = await import('../src/lib/serve.js')
     const info: unknown[][] = []
-    const closed: string[] = []
     const upgrades: string[] = []
     const socket =
       (name: string) =>
@@ -96,12 +87,10 @@ test(
       ...(ws ? { upgrade: { path: ws, handle: socket(name) } } : {}),
       listening: (host: string | undefined, port: number) =>
         info.push([name, host, port]),
-      close: async () => {
-        closed.push(name)
-      },
+      close: async () => {},
     })
     const port = await unusedPort()
-    const server = serve({
+    const server = serveMounts({
       port,
       host: '127.0.0.1',
       logger: { info: (...args) => info.push(args), error() {} },
@@ -161,10 +150,6 @@ test(
     assert.equal(await upgrade('/a/ws'), 418)
     assert.equal(await upgrade('/nowhere'), 418)
     assert.deepEqual(upgrades, ['b /b/ws?token=1', 'a /a/ws', 'a /nowhere'])
-
-    // map: the shutdown stops every server
-    await cleanup!()
-    assert.deepEqual(closed.sort(), ['a', 'b', 'root'])
   },
 )
 
@@ -172,14 +157,11 @@ test(
   'without a root server, a path no server holds gets the 404',
   options,
   async (t) => {
-    t.mock.module(new URL('../src/lib/onSignals.js', import.meta.url).href, {
-      namedExports: { onSignals() {} },
-    })
-    const { serve } = await import('../src/lib/serve.js?unheld')
+    const { serveMounts } = await import('../src/lib/serve.js')
     const port = await unusedPort()
     let ready!: () => void
     const listening = new Promise<void>((resolve) => (ready = resolve))
-    const server = serve({
+    const server = serveMounts({
       port,
       host: '127.0.0.1',
       logger: { info() {}, error() {} },

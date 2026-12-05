@@ -488,6 +488,29 @@ test('an already disconnected response starts no child', async () => {
   assert.equal(s.closes, 1)
 })
 
+test('a client already gone when its process is asked for is not left waiting for one', async () => {
+  const s = setup()
+  s.response.destroyed = true
+  // A pool with no room: it waits for a process unless the client has left.
+  const asked: (boolean | undefined)[] = []
+  const bridge = createModernHttp({
+    stdioCmd: 'peer --stdio',
+    supply: {
+      admit: (_era: string, signal?: AbortSignal) => {
+        asked.push(signal?.aborted)
+        return Promise.reject(new Error('The client left'))
+      },
+    } as never,
+    children: s.children,
+    logger: s.logger,
+  })
+  assert.equal(await bridge.handle(s.request, s.response), true)
+  // Told at once that its client has left, so it never queues for one.
+  assert.deepEqual(asked, [true])
+  assert.equal(s.starts, 0)
+  await bridge.close()
+})
+
 for (const reason of ['disconnect', 'shutdown'] as const) {
   test(`${reason} during startup releases a late child without dispatching`, async () => {
     const s = setup()

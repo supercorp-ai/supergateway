@@ -1,4 +1,5 @@
 import type { Logger } from '../types.js'
+import { serverStatus } from '../lib/serverStatus.js'
 import cors, { type CorsOptions } from 'cors'
 import {
   type HealthCheck,
@@ -17,6 +18,8 @@ import {
 import type { Mount } from '../lib/serve.js'
 import { announceGateway } from '../lib/gatewayListing.js'
 import { OwnedChildProcesses } from '../lib/ownedChildProcesses.js'
+import { pooledHealth, prepareSupplies } from '../lib/processSupply.js'
+import type { UrlLimits } from '../config/cliForEntry.js'
 import { WsConnections } from './wsConnections.js'
 import { ChildHandoff } from '../lib/childHandoff.js'
 import express from 'express'
@@ -33,6 +36,8 @@ interface StdioToWsOptions extends ListenerOptions {
   healthEndpoints: string[]
   /** What the health endpoints check; the gateway alone by default. */
   healthCheck?: HealthCheck
+  /** A config file's limits on the entry's URL. */
+  limits?: UrlLimits
   // The keys a client must present; none, or left out, means no check.
   apiKeys?: string[]
 }
@@ -94,12 +99,18 @@ export function stdioToWsMount(args: StdioToWsMountArgs): Required<Mount> {
     apiKeys,
   })
 
-  const children = new OwnedChildProcesses(logger)
+  const children = new OwnedChildProcesses(logger, args.hooks?.processExit)
+  prepareSupplies(args, children, logger)
   const connections = new WsConnections(
     args,
     children,
-    new ChildHandoff(logger),
+    new ChildHandoff(
+      logger,
+      undefined,
+      !args.hooks?.message && !args.hooks?.serverProcess,
+    ),
     logger,
+    args.limits,
   )
 
   const app = express()
@@ -118,6 +129,8 @@ export function stdioToWsMount(args: StdioToWsMountArgs): Required<Mount> {
     children,
     (quiet) => startServer(spawn, args, children, quiet, 'Health check'),
     logger,
+    pooledHealth(args, children, logger),
+    args.hooks?.healthChange,
   )
   for (const ep of healthEndpoints) app.get(ep, healthHandler(health))
 
@@ -130,7 +143,7 @@ export function stdioToWsMount(args: StdioToWsMountArgs): Required<Mount> {
       verifyClient: verifyWebSocket(corsOrigin, apiKeys, logger),
     },
     {
-      onconnection: (clientId) => connections.open(clientId),
+      onconnection: (clientId, request) => connections.open(clientId, request),
       onmessage: (message, clientId) =>
         connections.fromClient(message, clientId),
       ondisconnection: (clientId) => {
@@ -147,6 +160,7 @@ export function stdioToWsMount(args: StdioToWsMountArgs): Required<Mount> {
   wsTransport.start()
 
   return {
+    status: () => serverStatus(children, connections.size, health),
     app,
     path,
     upgrade: {

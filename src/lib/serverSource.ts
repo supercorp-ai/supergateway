@@ -11,6 +11,10 @@ import { describeHeaders } from './headers.js'
 import { upstreamPeer, type RemoteServer } from './upstreamPeer.js'
 import { toolNamesPeer, type ToolNames } from './toolNames.js'
 import { combinedPeer } from './combinedPeer.js'
+import type { ProcessOptions } from '../config/configTypes.js'
+import { supplyOf, type Admission } from './processSupply.js'
+import { timedPeer } from './requestTimeout.js'
+import { type Client, type ServerHooks, hookedPeer } from './hooks.js'
 
 /**
  * The MCP server a listening gateway serves: a command it starts for each
@@ -19,10 +23,28 @@ import { combinedPeer } from './combinedPeer.js'
  * client sees of it.
  */
 export type ServerSource = (
-  | { stdioCmd: ChildCommand; upstream?: undefined; combined?: undefined }
+  | {
+      stdioCmd: ChildCommand
+      /** How its processes run: only a config file (or the library) sets it. */
+      processes?: ProcessOptions
+      /** How long, and how many, requests wait for one of its processes. */
+      queue?: { maxQueuedRequests?: number; queueTimeout?: number }
+      upstream?: undefined
+      combined?: undefined
+    }
   | { upstream: RemoteServer; stdioCmd?: undefined; combined?: undefined }
   | { combined: CombinedServers; stdioCmd?: undefined; upstream?: undefined }
-) & { toolNames?: ToolNames }
+) & {
+  toolNames?: ToolNames
+  /** How long a client's request may take: only a config file sets it. */
+  requestTimeout?: number
+  /** The library's hooks, bound to this server; none from a command line. */
+  hooks?: ServerHooks
+  /** The client this server is for, as the library's serverProcess chose. */
+  client?: Client
+  /** The server itself, when this is one client's view of it. */
+  base?: ServerSource
+}
 
 /** The servers combined on one entry's URL, in the order the config lists them. */
 export interface CombinedServers {
@@ -65,9 +87,21 @@ export function startServer(
   children: OwnedChildProcesses,
   logger: Logger,
   label: string,
+  /** The client's place under its settings, when it was admitted first. */
+  admission?: Admission,
 ): StartPeer {
-  const start = serverPeer(spawn, source, children, logger, label)
-  return source.toolNames ? toolNamesPeer(start, source.toolNames) : start
+  const start = serverPeer(spawn, source, children, logger, label, admission)
+  const named = source.toolNames
+    ? toolNamesPeer(start, source.toolNames)
+    : start
+  const timed =
+    source.requestTimeout === undefined
+      ? named
+      : timedPeer(named, source.requestTimeout)
+  // Outermost, so the hook sees what the client sees, and a refused request
+  // starts no clock.
+  const hook = source.hooks?.message
+  return hook ? hookedPeer(timed, hook) : timed
 }
 
 function serverPeer(
@@ -76,6 +110,7 @@ function serverPeer(
   children: OwnedChildProcesses,
   logger: Logger,
   label: string,
+  admission: Admission | undefined,
 ): StartPeer {
   if (source.combined)
     return combinedPeer(
@@ -98,6 +133,14 @@ function serverPeer(
     )
   if (source.upstream)
     return upstreamPeer(source.upstream, children, logger, label)
+  // Settings that keep, share or limit its processes: from its pool.
+  const supply = supplyOf(source, children, logger, source.queue)
+  if (supply) return supply.peer(admission)
   const child = spawnCommand(spawn, source.stdioCmd, children.spawnOptions)
-  return processPeer(child, children.own(child))
+  const { processStopTimeout, processStartTimeout } = source.processes ?? {}
+  return processPeer(
+    child,
+    children.own(child, processStopTimeout),
+    processStartTimeout,
+  )
 }

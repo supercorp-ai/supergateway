@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { createServer } from 'http'
 import express from 'express'
 import type { Logger } from '../types.js'
-import { onSignals } from './onSignals.js'
+import type { ServerStatus } from './serverStatus.js'
 import { keepConnectionsAlive } from './keepConnectionsAlive.js'
 import { listenOn, type ListenerOptions } from './listenHost.js'
 
@@ -29,6 +29,8 @@ export interface Mount {
   listening: (host: string | undefined, port: number) => void
   /** Stops its sessions and children, for the gateway's shutdown. */
   close: () => Promise<void>
+  /** What it is doing now, for `status()`. */
+  status: () => ServerStatus
 }
 
 /**
@@ -55,50 +57,37 @@ export function mountFor<M extends Pick<Mount, 'path'>>(
   return found
 }
 
-/**
- * Listens on `port` for several servers, and owns what is the gateway's
- * rather than one server's: the shutdown, keep-alive and the gateway's own
- * health endpoints. One Express app answers those and sends every other
- * request to its mount; a request no mount takes gets Express's 404.
- *
- * A server alone on the port doesn't come here: each gateway's own function
- * listens for it, exactly as before there could be more than one.
- */
-export function serve({
-  logger,
-  mounts,
-  healthEndpoints,
-  stdio,
-  ...listener
-}: ListenerOptions & {
+export type ServeOptions = ListenerOptions & {
   logger: Logger
   mounts: Mount[]
   /** The gateway's own health endpoints. */
   healthEndpoints: string[]
-  /**
-   * The entry served on stdio beside the mounts, if one is: what stops it.
-   * It reads stdin itself, so the gateway leaves stdin to it.
-   */
-  stdio?: { close: () => Promise<void> }
-}): Server {
-  const { host } = listener
-  onSignals({
-    logger,
-    cleanup: async () => {
-      await Promise.all([
-        ...mounts.map((mount) => mount.close()),
-        stdio?.close(),
-      ])
-    },
-    drainStdin: !stdio,
-  })
+  /** Told where the port opened, after the mounts have logged it. */
+  onListening?: (bound: AddressInfo) => void
+}
 
+/**
+ * Listens on `port` for several servers, and owns what is the gateway's
+ * rather than one server's: keep-alive and the gateway's own health
+ * endpoints. One Express app answers those and sends every other request to
+ * its mount; a request no mount takes gets Express's 404. The shutdown is the
+ * caller's (see launch.ts).
+ */
+export function serveMounts({
+  logger,
+  mounts,
+  healthEndpoints,
+  onListening: told,
+  ...listener
+}: ServeOptions): Server {
+  const { host } = listener
   const handler = shared(mounts, healthEndpoints)
 
-  const onListening = ({ port }: AddressInfo) => {
-    logger.info(`Listening on port ${port}`)
-    // Never empty: `serve` is for several servers.
-    mounts.forEach((mount) => mount.listening(host, port))
+  const onListening = (bound: AddressInfo) => {
+    logger.info(`Listening on port ${bound.port}`)
+    // Never empty: a gateway serves at least one server.
+    mounts.forEach((mount) => mount.listening(host, bound.port))
+    told?.(bound)
   }
 
   const sockets = mounts.filter((mount) => mount.upgrade !== undefined)
@@ -123,6 +112,30 @@ export function serve({
     target.upgrade!.handle(req, socket, head)
   })
   return listenOn(httpServer, listener, onListening)
+}
+
+/**
+ * A server alone on the port, listened on exactly as each gateway's own
+ * function listens for it: its own app, and its own upgrades for WebSocket.
+ */
+export function listenAlone(
+  mount: Mount,
+  listener: ListenerOptions,
+  logger: Logger,
+  onListening: (bound: AddressInfo) => void,
+): Server {
+  const ready = (bound: AddressInfo) => {
+    logger.info(`Listening on port ${bound.port}`)
+    mount.listening(listener.host, bound.port)
+    onListening(bound)
+  }
+  if (!mount.upgrade)
+    return keepConnectionsAlive(listenOn(mount.app, listener, ready))
+  // See the createServer note in serveMounts.
+  // eslint-disable-next-line @typescript-eslint/no-misused-promises
+  const httpServer = keepConnectionsAlive(createServer(mount.app))
+  httpServer.on('upgrade', mount.upgrade.handle)
+  return listenOn(httpServer, listener, ready)
 }
 
 function shared(mounts: Mount[], healthEndpoints: string[]) {

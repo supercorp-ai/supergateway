@@ -34,7 +34,7 @@ export class WebSocketServerTransport {
       verifyClient: VerifyClientCallbackAsync
     },
     private readonly handlers: {
-      onconnection: (clientId: string) => void
+      onconnection: (clientId: string, request: IncomingMessage) => void
       onmessage: (message: JSONRPCMessage, clientId: string) => void
       ondisconnection: (clientId: string) => void
       onerror: (err: Error) => void
@@ -57,10 +57,10 @@ export class WebSocketServerTransport {
   }
 
   start(): void {
-    this.wss.on('connection', (ws: WebSocket) => {
+    this.wss.on('connection', (ws: WebSocket, request: IncomingMessage) => {
       const clientId = uuidv4()
       this.clients.set(clientId, ws)
-      this.handlers.onconnection(clientId)
+      this.handlers.onconnection(clientId, request)
 
       ws.on('message', (data: Buffer) => {
         try {
@@ -102,9 +102,12 @@ export class WebSocketServerTransport {
   }
 
   /** End one client's connection, e.g. when its child exits. */
-  disconnect(clientId: string, reason: string): void {
-    // 1011: the server hit a condition that stopped it fulfilling the request.
-    this.clients.get(clientId)?.close(1011, reason)
+  /**
+   * Closes a client's socket. 1011 (the default): the server hit a condition
+   * that stopped it fulfilling the request. 1013: try again later.
+   */
+  disconnect(clientId: string, reason: string, code = 1011): void {
+    this.clients.get(clientId)?.close(code, reason)
   }
 
   async close(): Promise<void> {

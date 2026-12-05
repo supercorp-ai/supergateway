@@ -35,6 +35,7 @@ export function combinedToStdio(args: CombinedToStdioArgs) {
   announceServer(logger, args)
 
   const children = new OwnedChildProcesses(logger)
+  lifecycle.owns?.(children)
   lifecycle.register(() => children.close())
 
   const peer = startServer(
@@ -66,7 +67,7 @@ export function combinedToStdio(args: CombinedToStdioArgs) {
 
   const decoder = new StringDecoder('utf8')
   const lines = new LineSplitter()
-  process.stdin.on('data', (chunk: Buffer) => {
+  const read = (chunk: Buffer) => {
     lines.push(decoder.write(chunk)).forEach((line) => {
       if (!line.trim()) return
       // Not JSON, or JSON that is no message: said, and the session goes on.
@@ -76,6 +77,11 @@ export function combinedToStdio(args: CombinedToStdioArgs) {
         logger.error(`Invalid message on stdin: ${line}`)
       }
     })
+  }
+  process.stdin.on('data', read)
+  lifecycle.stopWith?.(async () => {
+    process.stdin.off('data', read)
+    await children.close()
   })
 
   logger.info('Stdio server listening')

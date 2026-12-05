@@ -1,6 +1,20 @@
 import type { ToolNames } from './toolNames.js'
 import type { OwnedChildProcesses } from './ownedChildProcesses.js'
 import type { Logger } from '../types.js'
+import type { ProcessOptions } from '../config/configTypes.js'
+import { TimedModernChild } from './requestTimeout.js'
+import {
+  type ServerHooks,
+  HookedModernChild,
+  belongs,
+  forClient,
+} from './hooks.js'
+import {
+  admitOrRefuse,
+  supplyOf,
+  type Admission,
+  type ProcessSupply,
+} from './processSupply.js'
 import type { ChildCommand } from './childCommand.js'
 import type { RemoteServer } from './upstreamPeer.js'
 import {
@@ -32,23 +46,70 @@ import { PerRequestHTTPServerTransport } from './modernSdk.js'
 import { type Reused, ModernRequest } from './modernRequest.js'
 import type { ServerSource } from './serverSource.js'
 
+/** A local server as one request's client gets it. */
+type Local = {
+  stdioCmd: ChildCommand
+  processes?: ProcessOptions
+  supply?: ProcessSupply
+}
+
 export function createModernHttp(
   args: {
     /** The tools a client sees of the server, if not all as they are. */
     toolNames?: ToolNames
+    /** How long a request may take: only a config file sets it. */
+    requestTimeout?: number
+    /** The library's message hook, bound to this server. */
+    hook?: ServerHooks['message']
     children: OwnedChildProcesses
     logger: Logger
   } & (
-    | { stdioCmd: ChildCommand; upstream?: undefined; combined?: undefined }
+    | {
+        stdioCmd: ChildCommand
+        processes?: ProcessOptions
+        /** Its processes' pool, when its settings keep, share or limit them. */
+        supply?: ProcessSupply
+        /**
+         * The server as one request's client gets it, when the library's
+         * serverProcess hook may choose: its own command and pool.
+         */
+        local?: (req: Request) => Local
+        upstream?: undefined
+        combined?: undefined
+      }
     | { upstream: RemoteServer; stdioCmd?: undefined; combined?: undefined }
     | {
         combined: CombinedModernEntry
+        /**
+         * The servers as one request's client gets them, when the library's
+         * serverProcess hook may choose.
+         */
+        combinedFor?: (req: Request) => CombinedModernEntry
         stdioCmd?: undefined
         upstream?: undefined
       }
   ),
 ) {
-  const { toolNames, children, logger } = args
+  const { toolNames, children, logger, requestTimeout, hook } = args
+  // A new request's server, with its requests timed if the file says so,
+  // and passing the library's hook, outermost, if it has one.
+  const timed = (child: ModernChild): ModernChild => {
+    const clocked =
+      requestTimeout === undefined
+        ? child
+        : new TimedModernChild(child, requestTimeout)
+    return hook ? new HookedModernChild(clocked, hook) : clocked
+  }
+  // A local server as a request's client gets it: its command, settings and
+  // pool, which the library's serverProcess hook may choose per client.
+  const localFor = (req: Request): Local | undefined =>
+    args.stdioCmd === undefined
+      ? undefined
+      : (args.local?.(req) ?? {
+          stdioCmd: args.stdioCmd,
+          processes: args.processes,
+          supply: args.supply,
+        })
   // A local server is sent whatever its client sends. A remote one, or
   // several combined, are asked first whether they speak the version at all.
   const speaks = args.combined
@@ -58,15 +119,25 @@ export function createModernHttp(
       : () => true
   // The server one request is for: a process started for it, the remote
   // server, or the servers combined, told what the client's request declared.
-  const childFor = (req: Request): ModernChild => {
-    if (args.stdioCmd !== undefined)
-      return new OwnedStdioTransport(args.stdioCmd, children, logger)
+  const childFor = (
+    req: Request,
+    local: Local | undefined,
+    admitted?: Admission,
+  ): ModernChild => {
+    if (local)
+      return admitted
+        ? local.supply!.modernChild(admitted)
+        : localTransport(local.stdioCmd, children, logger, local.processes)
     const declared = {
       version: headerValue(req)('mcp-protocol-version'),
       params: paramHeaders(req),
     }
     return args.combined
-      ? new CombinedModernChild(args.combined, declared, logger)
+      ? new CombinedModernChild(
+          args.combinedFor?.(req) ?? args.combined,
+          declared,
+          logger,
+        )
       : new UpstreamModernChild(args.upstream!, declared, logger)
   }
   const active = new Set<() => Promise<void>>()
@@ -95,7 +166,10 @@ export function createModernHttp(
       let reused: Reused
       if (isContinuationHandle(continuation)) {
         const client = whileConnected(res)
-        reused = await retained.take(continuation, client.signal)
+        // Only a client of the key whose request left it may continue it.
+        reused = await retained.take(continuation, client.signal, (child) =>
+          belongs(child, req),
+        )
         client.done()
         if (!reused) {
           await transport.close()
@@ -107,6 +181,20 @@ export function createModernHttp(
           return true
         }
       }
+      // A new request's process, under its settings: refused with a 503
+      // when every one is busy past the wait.
+      let admitted: Admission | undefined
+      const local = localFor(req)
+      const supply = local?.supply
+      if (!reused && supply) {
+        const client = whileConnected(res)
+        admitted = await admitOrRefuse(supply, 'modern', res, client.signal)
+        client.done()
+        if (!admitted) {
+          await transport.close()
+          return true
+        }
+      }
       return new ModernRequest({
         req,
         res,
@@ -114,7 +202,7 @@ export function createModernHttp(
         value,
         transport,
         reused,
-        child: reused?.child ?? childFor(req),
+        child: reused?.child ?? timed(childFor(req, local, admitted)),
         retained,
         active,
         children,
@@ -137,30 +225,72 @@ export function modernRelayFor(
   children: OwnedChildProcesses,
   logger: Logger,
 ) {
-  const { toolNames } = source
-  const common = { toolNames, children, logger }
+  const { toolNames, requestTimeout } = source
+  const hook = source.hooks?.message
+  const common = { toolNames, requestTimeout, hook, children, logger }
   // "Given", not "non-empty": the library entry points take an empty
   // command, which fails when it is started, as it always has.
   if (source.stdioCmd !== undefined)
-    return createModernHttp({ stdioCmd: source.stdioCmd, ...common })
-  if (source.combined)
     return createModernHttp({
-      combined: {
-        name: source.combined.name,
-        members: source.combined.members.map((member) =>
-          modernMember(member, children, logger),
-        ),
-        tables: new Map(),
-        warned: source.combined.warned,
-      },
+      stdioCmd: source.stdioCmd,
+      processes: source.processes,
+      supply: supplyOf(source, children, logger, source.queue),
+      // Only the library's serverProcess hook chooses per client.
+      ...(source.hooks?.serverProcess && {
+        local: (req: Request) => {
+          const own = forClient(source, req)
+          return {
+            stdioCmd: own.stdioCmd!,
+            processes: own.processes,
+            supply: supplyOf(own as typeof source, children, logger, own.queue),
+          }
+        },
+      }),
       ...common,
     })
+  if (source.combined) {
+    const entryOf = (
+      combined: NonNullable<ServerSource['combined']>,
+      tables: CombinedModernEntry['tables'],
+    ): CombinedModernEntry => ({
+      name: combined.name,
+      members: combined.members.map((member) =>
+        modernMember(member, children, logger),
+      ),
+      tables,
+      warned: combined.warned,
+    })
+    const entry = entryOf(source.combined, new Map())
+    return createModernHttp({
+      combined: entry,
+      // Only the library's serverProcess hook chooses per client: each
+      // client's servers start with its env, and its tools are found from
+      // its own servers' lists, which its env may make different.
+      ...(source.hooks?.serverProcess && {
+        combinedFor: (req: Request) =>
+          entryOf(forClient(source, req).combined!, new Map()),
+      }),
+      ...common,
+    })
+  }
   // Neither a command nor several servers: a remote one.
   const upstream = source.upstream!
   return upstream.type === 'streamableHttp'
     ? createModernHttp({ upstream, ...common })
     : undefined
 }
+
+// A local server's process for one request. Its settings are passed only
+// when it has some, so without them it is started exactly as before.
+const localTransport = (
+  command: ChildCommand,
+  children: OwnedChildProcesses,
+  logger: Logger,
+  processes: ProcessOptions | undefined,
+) =>
+  processes
+    ? new OwnedStdioTransport(command, children, logger, processes)
+    : new OwnedStdioTransport(command, children, logger)
 
 // One of the servers combined, as a 2026-07-28 request reaches it.
 const modernMember = (
@@ -173,7 +303,13 @@ const modernMember = (
     return {
       name,
       toolNames,
-      child: () => new OwnedStdioTransport(stdioCmd, children, logger),
+      child: () => {
+        // A combined server's processes are let in as each starts.
+        const supply = supplyOf(member, children, logger, member.queue)
+        return supply
+          ? supply.modernChild()
+          : localTransport(stdioCmd, children, logger, member.processes)
+      },
     }
   // The loader combines servers one level deep, so it is a remote one.
   return upstream!.type === 'streamableHttp'

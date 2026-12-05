@@ -1,12 +1,16 @@
 import {
   type Cli,
+  type InputTransport,
   inputTransportOf,
+  hostOf,
+  portOf,
   parseCli,
   givenOptions,
   toolRenamesOf,
 } from './cli.js'
+import { exitWithProcessOf } from './lib/exitWithProcess.js'
 import type { Logger } from './types.js'
-import { exitWithError, orExit, printAndExit } from './exits.js'
+import { exitWithError, printAndExit } from './exits.js'
 import {
   printableConfig,
   configFromCli,
@@ -33,7 +37,7 @@ const outputRoutes: Record<string, (argv: Cli) => string[]> = {
 
 // The URLs a server answers, as its command line sets them: none for one on
 // stdio, which listens on nothing.
-const routesOf = (argv: Cli) =>
+export const routesOf = (argv: Cli) =>
   argv.outputTransport === 'stdio'
     ? []
     : [
@@ -56,7 +60,7 @@ function besideHint(flag: string, file: string) {
 
 // Why the port can't be listened on, if it can't. A port nothing listens
 // on (a file serving one remote server on stdio) is left unused, as before.
-function unusablePort(
+export function unusablePort(
   port: number | undefined,
   served: Served[],
   given: Set<string>,
@@ -72,51 +76,75 @@ function unusablePort(
 
 // One entry of several served on one port: its command line, as cliForEntry
 // gives it, and where its requests start.
-type Served = { name: string; path: string; argv: Cli }
+export type Served = { name: string; path: string; argv: Cli }
 
-type Invocation =
-  | { argv: Cli; notes: string[] }
+export type Invocation =
+  | { argv: Cli; notes: string[]; entry?: Omit<Served, 'argv'> }
   | { servers: Served[]; healthEndpoints: string[]; notes: string[] }
+
+/** Where the resolver reads what a command line names. */
+export interface Sources {
+  /** Where `${VAR}` and `SUPERGATEWAY_API_KEY*` are read from. */
+  env: Record<string, string | undefined>
+  /** Reads `--config` and `--apiKeyFile`. */
+  readFile: (path: string) => string
+}
+
+/**
+ * What a command line asks for, with the config file's warnings: an error,
+ * a config to print (`--printConfig`), a file found valid
+ * (`--checkConfig`), or servers to run.
+ */
+export type Resolution = { warnings: string[] } & (
+  | { error: string }
+  | { print: Config }
+  | { check: { file: string; config: Config } }
+  | { run: Invocation }
+)
 
 // A command line without `--config` runs as given; `--printConfig` prints the
 // config it is equivalent to.
-function withoutConfig(cli: Cli, given: Set<string>, logger: Logger) {
+function withoutConfig(cli: Cli, given: Set<string>): Resolution {
+  const warnings: string[] = []
   if (cli.checkConfig)
-    exitWithError(
-      logger,
-      'Error: --checkConfig checks the file given with --config',
-    )
+    return {
+      warnings,
+      error: 'Error: --checkConfig checks the file given with --config',
+    }
   // As a file gives them: argv.toolNames is what every server reads.
-  const { toolNames } = orExit(logger, toolRenamesOf(cli))
-  if (toolNames) cli.toolNames = toolNames
+  const renames = toolRenamesOf(cli)
+  if ('error' in renames) return { warnings, error: renames.error }
+  if (renames.toolNames) cli.toolNames = renames.toolNames
   if (cli.printConfig) {
     // As without it: a command line that names no server describes none.
-    orExit(logger, inputTransportOf(cli))
-    printAndExit(printableConfig(configFromCli(cli, given)))
+    const input = inputTransportOf(cli)
+    if ('error' in input) return { warnings, error: input.error }
+    return { warnings, print: configFromCli(cli, given) }
   }
-  return { argv: cli, notes: [] }
+  return { warnings, run: { argv: cli, notes: [] } }
 }
 
-// The file `--config` names, read and checked. Its warnings are logged
-// whether or not it holds an error.
-function readConfigFile(file: string, logger: Logger): Config {
+// The file `--config` names, read and checked, with its warnings whether or
+// not it holds an error.
+function readConfigFile(
+  file: string,
+  { env, readFile }: Sources,
+): { warnings: string[] } & ({ config: Config } | { error: string }) {
   let text: string
   try {
-    text = readFileSync(file, 'utf8')
+    text = readFile(file)
   } catch (err) {
-    exitWithError(
-      logger,
-      `Error: Cannot read ${file}: ${(err as Error).message}`,
-    )
+    return {
+      warnings: [],
+      error: `Error: Cannot read ${file}: ${(err as Error).message}`,
+    }
   }
-  const loaded = loadConfig(file, text, process.env)
-  for (const warning of loaded.warnings) logger.error(`Warning: ${warning}`)
-  return orExit<{ config: Config }>(logger, loaded).config
+  return loadConfig(file, text, env)
 }
 
 // The command line each entry is equivalent to. A combined entry's selects
 // the mode and its settings; its servers ride along, as a command does.
-function servedEntries(
+export function servedEntries(
   { config, extraKeys, extraKeyFiles }: ReturnType<typeof overrideFromCli>,
   several: boolean,
 ) {
@@ -126,6 +154,8 @@ function servedEntries(
     if (run.command) argv.stdio = run.command as string
     if (run.members) argv.combined = run.members
     if (run.toolNames) argv.toolNames = run.toolNames
+    if (run.processes) argv.processes = run.processes
+    if (run.limits) argv.limits = run.limits
     return { name: entry.name, path: entry.path, argv }
   })
 }
@@ -146,7 +176,10 @@ function reportValid(file: string, config: Config): never {
 }
 
 // Why several entries can't share the port as configured, if they can't.
-const sharedPortConflict = (served: Served[], healthEndpoints: string[]) =>
+export const sharedPortConflict = (
+  served: Served[],
+  healthEndpoints: string[],
+) =>
   routeConflict(
     served.map(({ name, path, argv }) => ({
       name,
@@ -157,61 +190,127 @@ const sharedPortConflict = (served: Served[], healthEndpoints: string[]) =>
   )
 
 /**
- * The command line to run: the one given, or, with `--config`, the one each
- * of the file's entries is equivalent to, so a file runs through exactly the
- * code a command line does. Exits for `--printConfig`, `--checkConfig` and
- * errors.
+ * What a command line asks for: itself, or, with `--config`, the command
+ * line each of the file's entries is equivalent to, so a file runs through
+ * exactly the code a command line does. The command line and the library
+ * both resolve here; neither exits nor prints in it.
+ */
+export function resolveInvocation(
+  args: string[],
+  cli: Cli,
+  sources: Sources,
+): Resolution {
+  const given = givenOptions(args)
+  if (!cli.config) return withoutConfig(cli, given)
+  const file = cli.config
+  const beside = entryFlagBesideConfig(given)
+  if (beside !== undefined)
+    return {
+      warnings: [],
+      error: `Error: --${beside} can't be combined with --config. ${besideHint(beside, file)}`,
+    }
+  const read = readConfigFile(file, sources)
+  const { warnings } = read
+  if ('error' in read) return { warnings, error: read.error }
+  const overridden = overrideFromCli(read.config, cli, given)
+  const { config, notes } = overridden
+  if (cli.printConfig) return { warnings, print: config }
+  const several = config.entries.length > 1
+  const served = servedEntries(overridden, several)
+  const portError = unusablePort(config.gateway.port, served, given, file)
+  if (portError) return { warnings, error: portError }
+  const healthEndpoints = config.gateway.healthEndpoint ?? []
+  const conflict = several && sharedPortConflict(served, healthEndpoints)
+  if (conflict) return { warnings, error: `Error: ${file}: ${conflict}` }
+  if (cli.checkConfig) return { warnings, check: { file, config } }
+  if (!several) {
+    const [{ argv, ...entry }] = served
+    return { warnings, run: { argv, notes, entry } }
+  }
+  return { warnings, run: { servers: served, healthEndpoints, notes } }
+}
+
+const fileSources: Sources = {
+  env: process.env,
+  readFile: (path) => readFileSync(path, 'utf8'),
+}
+
+/**
+ * The command line to run, as resolved above. Exits for `--printConfig`,
+ * `--checkConfig` and errors, having logged the config file's warnings.
  */
 export function invocation(
   args: string[],
   cli: Cli,
   logger: Logger,
 ): Invocation {
-  const given = givenOptions(args)
-  if (!cli.config) return withoutConfig(cli, given, logger)
-  const file = cli.config
-  const beside = entryFlagBesideConfig(given)
-  if (beside !== undefined)
-    exitWithError(
-      logger,
-      `Error: --${beside} can't be combined with --config. ${besideHint(beside, file)}`,
-    )
-  const overridden = overrideFromCli(readConfigFile(file, logger), cli, given)
-  const { config, notes } = overridden
-  if (cli.printConfig) printAndExit(printableConfig(config))
-  const several = config.entries.length > 1
-  const served = servedEntries(overridden, several)
-  const portError = unusablePort(config.gateway.port, served, given, file)
-  if (portError) exitWithError(logger, portError)
-  const healthEndpoints = config.gateway.healthEndpoint ?? []
-  const conflict = several && sharedPortConflict(served, healthEndpoints)
-  if (conflict) exitWithError(logger, `Error: ${file}: ${conflict}`)
-  if (cli.checkConfig) reportValid(file, config)
-  if (!several) return { argv: served[0].argv, notes }
-  return { servers: served, healthEndpoints, notes }
+  const resolved = resolveInvocation(args, cli, fileSources)
+  for (const warning of resolved.warnings) logger.error(`Warning: ${warning}`)
+  if ('error' in resolved) exitWithError(logger, resolved.error)
+  if ('print' in resolved) printAndExit(printableConfig(resolved.print))
+  if ('check' in resolved)
+    reportValid(resolved.check.file, resolved.check.config)
+  return resolved.run
 }
 
-// Each server's keys, from its own command line; the environment's, and
-// those given beside --config, are on every one.
+// The servers a run starts: one, `default` at `/`, for a command line.
+// A config's one entry keeps its own name and path.
+export const runServers = (run: Invocation, argv: Cli): Served[] =>
+  'servers' in run
+    ? run.servers
+    : [{ ...(run.entry ?? { name: 'default', path: '/' }), argv }]
+
+/** What the checks after resolving found: a run's settings, each server's keys. */
+export type Checked = {
+  input: InputTransport
+  host: string | undefined
+  pid: number | undefined
+  apiKeys: string[][]
+}
+
+/**
+ * The checks a run passes before anything starts, in the order the command
+ * line has always made them. A failure names the server it is about, when
+ * several are served, so it is logged as that server's.
+ */
+export function checkRun(
+  run: Invocation,
+  argv: Cli,
+  { env, readFile }: Sources,
+): Checked | { error: string; server?: string } {
+  const input = inputTransportOf(argv)
+  if ('error' in input) return input
+  const host = hostOf(argv)
+  if ('error' in host) return host
+  const port = portOf(argv)
+  if ('error' in port) return port
+  // Every server has its keys read; the first that fails is reported.
+  const servers = runServers(run, argv)
+  const keys = servers.map((server) => apiKeysOf(server.argv, env, readFile))
+  const failed = keys.findIndex((read) => 'error' in read)
+  if (failed !== -1)
+    return {
+      error: (keys[failed] as { error: string }).error,
+      server: 'servers' in run ? servers[failed].name : undefined,
+    }
+  const apiKeys = keys.map((read) => (read as { keys: string[] }).keys)
+  const exitWith = exitWithProcessOf(argv)
+  if ('error' in exitWith) return exitWith
+  return { input: input.input, host: host.host, pid: exitWith.pid, apiKeys }
+}
+
+// Each server with its logger and keys.
 export function keyedServers(
   run: Invocation,
   argv: Cli,
   logger: Logger,
   loggerFor: (server: string) => Logger,
+  apiKeys: string[][],
 ) {
-  const servers =
-    'servers' in run
-      ? run.servers.map((server) => ({
-          ...server,
-          logger: loggerFor(server.name),
-        }))
-      : [{ name: 'default', path: '/', argv, logger }]
-  return servers.map((server) => ({
+  return runServers(run, argv).map((server, index) => ({
     ...server,
-    apiKeys: orExit(
-      server.logger,
-      apiKeysOf(server.argv, process.env, (path) => readFileSync(path, 'utf8')),
-    ).keys,
+    logger: 'servers' in run ? loggerFor(server.name) : logger,
+    apiKeys: apiKeys[index],
   }))
 }
 

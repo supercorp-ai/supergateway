@@ -21,27 +21,15 @@
 
 // First, so that every module after it finds `crypto` on Node 18 too.
 import './lib/webCrypto.js'
-import type { AddressInfo } from 'node:net'
+import { readFileSync } from 'node:fs'
 import { hideBin } from 'yargs/helpers'
-import {
-  parseCli,
-  unknownArguments,
-  inputTransportOf,
-  hostOf,
-  portOf,
-} from './cli.js'
+import { parseCli, unknownArguments } from './cli.js'
 import { getLogger } from './lib/getLogger.js'
-import { invocation, keyedServers, announceStart } from './invocation.js'
-import { isOnStdio, serveSeveral } from './startSeveral.js'
-import { orExit } from './exits.js'
-import { exitWithProcessOf, watchProcess } from './lib/exitWithProcess.js'
-import { start } from './startOne.js'
-import { requestShutdown } from './lib/onSignals.js'
-import {
-  browserWarning,
-  unauthenticatedWarning,
-} from './lib/unauthenticatedWarning.js'
-import { corsOrigin } from './lib/corsOrigin.js'
+import { invocation } from './invocation.js'
+import { type Host, isOnStdio, launch, prepare } from './launch.js'
+import { exitWithError } from './exits.js'
+import { watchProcess } from './lib/exitWithProcess.js'
+import { onSignals, requestShutdown } from './lib/onSignals.js'
 
 async function main() {
   const args = hideBin(process.argv)
@@ -68,62 +56,26 @@ async function main() {
       server,
     })
   const logger = argv === cli ? cliLogger : loggerFor()
-  for (const note of run.notes) logger.info(note)
-  const { input } = orExit(logger, inputTransportOf(argv))
-  const { host } = orExit(logger, hostOf(argv))
-  orExit(logger, portOf(argv))
-  const servers = keyedServers(run, argv, logger, loggerFor)
-  const { pid } = orExit(logger, exitWithProcessOf(argv))
-  announceStart(logger, run, argv, host, pid)
-
-  // The listening servers without a key. Their warning goes to stderr even
-  // when regular logs are off: it is the one line nobody should miss.
-  const open = servers.filter(
-    (server) => !isOnStdio(server) && server.apiKeys.length === 0,
+  const host: Host = {
+    fail: exitWithError,
+    registerShutdown: (cleanup, drainStdin) =>
+      onSignals({ logger, cleanup, drainStdin }),
+    // Alone, the bridge is the process: it exits at once. Beside other
+    // servers it stops them too, as a signal does.
+    bridgeExited: (code, server) =>
+      server === undefined
+        ? process.exit(code)
+        : requestShutdown(`${server} on stdio stopped. Exiting...`, code),
+  }
+  const prepared = prepare(
+    run,
+    argv,
+    { env: process.env, readFile: (path) => readFileSync(path, 'utf8') },
+    { logger, loggerFor, warn: loggerFor(undefined, 'info').error },
+    host,
   )
-  const warn = loggerFor(undefined, 'info').error
-  const warnUnauthenticated =
-    open.length === 0
-      ? undefined
-      : (bound: AddressInfo) =>
-          warn(
-            unauthenticatedWarning(
-              bound,
-              'servers' in run ? open.map((server) => server.name) : undefined,
-            ),
-          )
-  // The WebSocket servers any web page can use: no key, and no --cors.
-  const browsable = open.filter(
-    (server) =>
-      server.argv.outputTransport === 'ws' &&
-      !corsOrigin({ argv: server.argv }),
-  )
-  const warnBrowsers =
-    browsable.length === 0
-      ? undefined
-      : () =>
-          warn(
-            browserWarning(
-              'servers' in run
-                ? browsable.map((server) => server.name)
-                : undefined,
-            ),
-          )
   try {
-    if ('servers' in run)
-      await serveSeveral(
-        servers,
-        run.healthEndpoints,
-        { port: argv.port, host, warnUnauthenticated, warnBrowsers },
-        logger,
-      )
-    else
-      await start(input, argv, logger, {
-        host,
-        apiKeys: servers[0].apiKeys,
-        warnUnauthenticated,
-        warnBrowsers,
-      })
+    await launch(prepared, host)
   } catch (err) {
     logger.error('Fatal error:', err)
     process.exit(1)
@@ -131,6 +83,7 @@ async function main() {
 
   // Started only now: the gateway has registered its shutdown, so a launcher
   // that is already gone stops its children rather than skipping them.
+  const { pid } = prepared.checked
   if (pid !== undefined)
     watchProcess(pid, {
       logger,

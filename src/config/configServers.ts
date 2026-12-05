@@ -1,6 +1,11 @@
 import type { Fail, InnerServer, ServerSource } from './configTypes.js'
 import { stringMap, text, urlText, strings, boolean } from './configValues.js'
-import { ENDPOINT_READERS, URL_TYPES } from './configKeys.js'
+import {
+  ENDPOINT_READERS,
+  PROCESS_READERS,
+  PROCESS_KEYS,
+  URL_TYPES,
+} from './configKeys.js'
 
 // `inner` is a server combined on another entry's URL. An entry's own
 // `headers` and `oauth2Bearer` are read with its endpoint options and mean what
@@ -55,6 +60,15 @@ export function readServer(
       [...path, 'toolNames'],
       fail,
     )
+  // A combined server's own process settings; an entry's are its options.
+  // The list is never empty: forEach, so no zero-iteration case.
+  if (inner)
+    PROCESS_KEYS.forEach((key) => {
+      if (key in raw)
+        Object.assign(server, {
+          [key]: PROCESS_READERS[key](raw[key], [...path, key], fail),
+        })
+    })
   return server
 }
 

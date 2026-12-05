@@ -580,6 +580,30 @@ test('a handshake cut off by a stop is made again on the replacement', async () 
   assert.equal(a.answer(1).result.protocolVersion, '2025-06-18')
 })
 
+test('a request failed when its process stops is not run on a later one', async () => {
+  const { process, shared, a } = await ready()
+  process.owner.exit(1, null)
+  // Held while the process is down.
+  a.send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: {} })
+  a.send({ jsonrpc: '2.0', method: 'notifications/custom' })
+  const second = new FakeProcess()
+  shared.replaced(second as unknown as ServerProcess)
+  // It stops again before answering its handshake: the call fails.
+  second.owner.exit(1, null)
+  assert.match(a.answer(2).error.message, /shared server process stopped/)
+  const third = new FakeProcess()
+  shared.replaced(third as unknown as ServerProcess)
+  third.say({
+    jsonrpc: '2.0',
+    id: third.last('initialize').id,
+    result: { protocolVersion: '2025-06-18', capabilities: {} },
+  })
+  assert.deepEqual(
+    third.written.map((m) => m.method),
+    ['initialize', 'notifications/initialized'],
+  )
+})
+
 test('a process given up on ends every session, once', async () => {
   const { shared, a, b } = await ready()
   shared.lost()

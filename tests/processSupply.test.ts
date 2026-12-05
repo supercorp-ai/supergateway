@@ -734,3 +734,48 @@ test('a 2026-07-28 request closed while it waits for room gives the room back', 
   assert.equal(heard[0]?.id, 2)
   await third.close()
 })
+
+test('a client that leaves while it waits for room gives up its place in the queue', async (t) => {
+  const { supply } = setup(
+    t,
+    { maxProcesses: 1 },
+    { maxQueuedRequests: 1, queueTimeout: 5000 },
+  )
+  const busy = client(supply)
+  busy.peer.write(initialize(1))
+  await busy.answer(1)
+  // Legacy: queued, then gone; the next one may queue in its place.
+  const left = client(supply)
+  await delay(10)
+  await left.peer.stop()
+  const queued = supply.modernChild()
+  const starting = queued.start()
+  await delay(10)
+  // 2026-07-28: queued, then closed; its start ends quietly.
+  await queued.close()
+  await starting
+  const next = client(supply)
+  await delay(10)
+  assert.deepEqual(next.events, [])
+  assert.deepEqual(left.events, [])
+  await busy.peer.stop()
+  next.peer.write(initialize(1))
+  assert.ok((await next.answer(1)).result)
+  await next.peer.stop()
+})
+
+test('a 2026-07-28 request closed in the moment room comes gives it back', async (t) => {
+  const { supply } = setup(t, { maxProcesses: 1 }, { queueTimeout: 2000 })
+  const first = supply.modernChild()
+  await first.start()
+  const second = supply.modernChild()
+  const starting = second.start()
+  await delay(10)
+  // Room comes and the second closes before its start goes on.
+  void first.close()
+  void second.close()
+  await starting
+  const third = supply.modernChild()
+  await third.start()
+  await third.close()
+})

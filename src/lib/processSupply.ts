@@ -294,6 +294,8 @@ class LeasedPeer implements Peer {
   private replayed = false
   private failed = false
   private done = false
+  // Aborts its wait for room when the client leaves first.
+  private readonly leaving = new AbortController()
   // Requests each way still waiting for their answers.
   private readonly fromClient = new Set<string | number>()
   private readonly fromServer = new Set<string | number>()
@@ -305,7 +307,7 @@ class LeasedPeer implements Peer {
   ) {
     if (admission) this.reservation = admission.reservation
     else {
-      this.reserving = supply.admit('legacy')
+      this.reserving = supply.admit('legacy', this.leaving.signal)
       this.reserving.then(
         (granted) => {
           this.reservation = granted.reservation
@@ -318,6 +320,8 @@ class LeasedPeer implements Peer {
           held.forEach((message) => this.write(message))
         },
         (error: Error) => {
+          // Left while it waited: there is no one to tell.
+          if (this.done) return
           this.failed = true
           this.owner.failure('process', error)
           this.owner.exit(null, null)
@@ -430,7 +434,9 @@ class LeasedPeer implements Peer {
     if (this.done) return
     this.done = true
     if (this.lease) this.supply.release(this.lease, this.clean)
-    else this.reservation?.cancel()
+    else if (this.reservation) this.reservation.cancel()
+    // Still waiting for room: its place in the queue goes now.
+    else this.leaving.abort()
   }
 }
 
@@ -449,6 +455,8 @@ class LeasedModernChild implements ModernChild {
   private readonly pending = new Set<string | number>()
 
   private reservation?: Reservation<ServerProcess>
+  // Aborts its wait for room when it is closed first.
+  private readonly leaving = new AbortController()
 
   constructor(
     private readonly supply: ProcessSupply,
@@ -459,9 +467,17 @@ class LeasedModernChild implements ModernChild {
 
   async start() {
     if (!this.reservation) {
-      // Leased, not "all": admitted with a reservation.
-      const reservation = (await this.supply.admit('modern')).reservation!
-      // Closed while it waited for room: the room goes back.
+      let reservation: Reservation<ServerProcess>
+      try {
+        // Leased, not "all": admitted with a reservation.
+        reservation = (await this.supply.admit('modern', this.leaving.signal))
+          .reservation!
+      } catch (error) {
+        // Closed while it waited: its place in the queue went with it.
+        if (this.closed) return
+        throw error
+      }
+      // Closed as room came: the room goes back.
       if (this.closed) {
         reservation.cancel()
         return
@@ -515,7 +531,9 @@ class LeasedModernChild implements ModernChild {
     this.onclose?.()
     if (this.lease)
       this.supply.release(this.lease, !this.failed && this.pending.size === 0)
-    else this.reservation?.cancel()
+    else if (this.reservation) this.reservation.cancel()
+    // Still waiting for room: its place in the queue goes now.
+    else this.leaving.abort()
   }
 }
 

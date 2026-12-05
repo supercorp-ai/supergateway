@@ -7,6 +7,10 @@ import { OwnedChildProcesses } from '../src/lib/ownedChildProcesses.js'
 import { OwnedStdioTransport } from '../src/lib/ownedStdioTransport.js'
 import { processPeer } from '../src/lib/peer.js'
 import { spawnCommand } from '../src/lib/childCommand.js'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { enableFakeTimers } from './helpers/fake-timers.js'
 
 const quiet = { info() {}, error() {} }
 const request = { jsonrpc: '2.0' as const, id: 1, method: 'ping' }
@@ -36,6 +40,82 @@ test('the start clock runs from the first request until the server says anything
   unanswered.asked({ ...request, id: 3 })
   await delay(30)
   assert.equal(late, 1)
+})
+
+// A child process as processPeer sees one, driven by the test: what it says,
+// and when it exits. Its start clock runs on fake timers.
+const fakeChild = () => {
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    exitCode: null as number | null,
+    signalCode: null,
+  })
+  child.stdin.resume()
+  return child
+}
+
+const watched = (child: ReturnType<typeof fakeChild>) => {
+  const failures: string[] = []
+  let stops = 0
+  const peer = processPeer(
+    child as unknown as ChildProcessWithoutNullStreams,
+    async () => {
+      stops++
+    },
+    200,
+  )({
+    message() {},
+    nonJson() {},
+    stderr() {},
+    failure: (_kind, err) => failures.push(err.message),
+    exit() {},
+    output: () => undefined,
+  })
+  return { peer, failures, stops: () => stops }
+}
+
+// What the child says is read on a later turn of the event loop.
+const said = (child: ReturnType<typeof fakeChild>, line: string) =>
+  new Promise<void>((resolve) => {
+    child.stdout.once('data', () => setImmediate(resolve))
+    child.stdout.write(line + '\n')
+  })
+
+test('a server that answers within processStartTimeout is never failed for it', async (t) => {
+  enableFakeTimers(t)
+  const child = fakeChild()
+  const { peer, failures, stops } = watched(child)
+  peer.write(request)
+  await said(child, JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }))
+  t.mock.timers.tick(1000)
+  assert.deepEqual(failures, [])
+  assert.equal(stops(), 0)
+})
+
+test('a server that said something before its first request is not timed from it', async (t) => {
+  enableFakeTimers(t)
+  const child = fakeChild()
+  const { peer, failures, stops } = watched(child)
+  // A line before it was asked anything: it has started.
+  await said(child, 'starting up')
+  peer.write(request)
+  t.mock.timers.tick(1000)
+  assert.deepEqual(failures, [])
+  assert.equal(stops(), 0)
+})
+
+test('a server that exits before it answers is not also failed for being late', async (t) => {
+  enableFakeTimers(t)
+  const child = fakeChild()
+  const { peer, failures, stops } = watched(child)
+  peer.write(request)
+  child.exitCode = 1
+  child.emit('exit', 1, null)
+  t.mock.timers.tick(1000)
+  assert.deepEqual(failures, [])
+  assert.equal(stops(), 0)
 })
 
 test(

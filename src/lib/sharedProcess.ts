@@ -456,6 +456,10 @@ export class SharedProcess {
     this.progress.clear()
     this.asked.clear()
     this.own.clear()
+    // Tasks and elicitations were the stopped process's: a new one may use
+    // the same ids for other sessions'.
+    this.tasks.clear()
+    this.elicitations.clear()
     // What waited for this process is over with it: its requests were just
     // failed, and a later process must not run them.
     this.held = []

@@ -457,6 +457,35 @@ test('tasks belong to the session that started them', async () => {
   assert.deepEqual(statuses(b), [])
 })
 
+test("a task id from a stopped process is no one's on the next", async () => {
+  const { process, shared, a, b } = await ready()
+  a.send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { task: {} } })
+  process.say({
+    jsonrpc: '2.0',
+    id: process.last('tools/call').id,
+    result: { task: { taskId: '1' } },
+  })
+  process.owner.exit(1, null)
+  const next = new FakeProcess()
+  shared.replaced(next as unknown as ServerProcess)
+  next.say({
+    jsonrpc: '2.0',
+    id: next.last('initialize').id,
+    result: { protocolVersion: '2025-06-18', capabilities: {} },
+  })
+  // The next process numbers its tasks from 1 again, for b.
+  b.send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { task: {} } })
+  // a asks for "its" task before b's is answered.
+  a.send({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tasks/get',
+    params: { taskId: '1' },
+  })
+  await delay(1)
+  assert.equal(a.answer(3).error.message, 'No such task')
+})
+
 test('roots changes and other notifications from a session', async () => {
   const { process, a } = await ready()
   a.send({ jsonrpc: '2.0', method: 'notifications/roots/list_changed' })

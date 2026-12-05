@@ -808,3 +808,58 @@ test('a 2026-07-28 request that waits too long for room fails to start', async (
   )
   await first.close()
 })
+
+test("all: a process with the server's own env that keeps stopping refuses only clients with no key or env", async (t) => {
+  const children = new OwnedChildProcesses(quiet)
+  t.after(() => children.close())
+  const supply = supplyOf(
+    {
+      stdioCmd: {
+        command: process.execPath,
+        args: [resolve('tests/helpers/needs-token-peer.mjs')],
+      },
+      processes: { processSharing: 'all' },
+    },
+    children,
+    quiet,
+  )!
+  const pool = supply.pool as any
+  pool.options.backoff = [5]
+  // The health probe starts one with the server's env, which has no token.
+  assert.equal((await supply.health()).ok, false)
+  for (let i = 0; i < 400 && !pool.unhealthy; i++) await delay(10)
+  assert.equal(pool.unhealthy, true)
+  const plain = client(supply)
+  await delay(5)
+  assert.match(plain.events[0], /the server keeps stopping; not taking/)
+  // A client given its own token is served.
+  const alice = supply.as({ partition: 'key:alice', env: { TOKEN: 'a' } })
+  const a = client(alice)
+  a.peer.write(initialize(1))
+  assert.ok((await a.answer(1)).result)
+  await a.peer.stop()
+})
+
+test('restart counts are kept only within the window', async (t) => {
+  const { supply } = setup(t, { processSharing: 'all' })
+  const pool = supply.pool as any
+  pool.options.backoff = [5]
+  pool.options.restartWindowMs = 100
+  const crash = async (as: typeof supply) => {
+    const before = pool.restarted
+    const c = client(as)
+    c.peer.write(initialize(1))
+    await c.answer(1)
+    c.peer.write(call(2, 'crash'))
+    for (let i = 0; i < 400 && pool.restarted === before; i++) await delay(10)
+    await c.peer.stop()
+  }
+  await crash(supply.as({ partition: 'key:a', env: { WHO: 'a' } }))
+  assert.equal(pool.restarts.size, 1)
+  // A key given up on, and its time up.
+  pool.givenUp.set('key:gone', Date.now() - 1)
+  await delay(150)
+  await crash(supply.as({ partition: 'key:b', env: { WHO: 'b' } }))
+  assert.deepEqual([...pool.restarts.keys()], ['key:b'])
+  assert.equal(pool.givenUp.size, 0)
+})

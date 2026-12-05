@@ -265,7 +265,9 @@ export class ProcessPool<P extends PoolProcess> {
   share(given: string | undefined, client?: PoolClient): Lease<P> {
     const key = within(given, client)
     if (this.closed) throw new PoolAborted('Shutting down')
-    if (this.unhealthy)
+    // Given up on with the server's own env: clients of a key or env of
+    // their own have budgets of their own, and are not refused for it.
+    if (this.unhealthy && !client)
       throw new PoolBusy(
         `${this.options.label}: the server keeps stopping; not taking clients`,
         Math.ceil(this.window / 1000),
@@ -436,9 +438,17 @@ export class ProcessPool<P extends PoolProcess> {
     giveUp: () => void,
   ) {
     const now = Date.now()
+    // Only restarts within the window count, and only partitions with some
+    // are kept: one per key ever seen would grow for good.
+    this.restarts.forEach((times, key) => {
+      while (times.length && now - times[0] > this.window) times.shift()
+      if (!times.length) this.restarts.delete(key)
+    })
+    this.givenUp.forEach((until, key) => {
+      if (now >= until) this.givenUp.delete(key)
+    })
     const restarts = this.restarts.get(partition) ?? []
     this.restarts.set(partition, restarts)
-    while (restarts.length && now - restarts[0] > this.window) restarts.shift()
     if (restarts.length >= RESTART_LIMIT) {
       this.restarts.delete(partition)
       if (partition === undefined) {

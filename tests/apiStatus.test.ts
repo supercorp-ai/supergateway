@@ -359,3 +359,66 @@ test(
     assert.equal(combined.servers[0].processes.running, 2)
   },
 )
+
+// Each listening transport, as a config file entry.
+const transports = {
+  sse: { outputTransport: 'sse' },
+  ws: { outputTransport: 'ws' },
+  stateless: { outputTransport: 'streamableHttp' },
+  stateful: { outputTransport: 'streamableHttp', stateful: true },
+} as const
+
+test(
+  'health on every listening transport: a server that exits is unhealthy',
+  options,
+  async (t) => {
+    for (const [name, transport] of Object.entries(transports)) {
+      const broken = await started(t, {
+        ...local,
+        config: {
+          healthEndpoint: '/healthz',
+          mcpServers: {
+            [name]: {
+              command: process.execPath,
+              args: ['-e', 'process.exit(3)'],
+              healthCheck: 'server',
+              ...transport,
+            },
+          },
+        },
+      })
+      const answer = await fetch(`http://127.0.0.1:${broken.port}/healthz`)
+      assert.equal(answer.status, 503, name)
+      await answer.text()
+      assert.equal(broken.status().servers[0].health.state, 'unhealthy', name)
+    }
+  },
+)
+
+test(
+  "a combined server's kept processes start with the gateway, on every listening transport",
+  options,
+  async (t) => {
+    for (const [name, transport] of Object.entries(transports)) {
+      const gateway = await started(t, {
+        ...local,
+        config: {
+          mcpServers: {
+            [name]: {
+              ...transport,
+              mcpServers: {
+                a: { ...mock, processSharing: 'sequential', minProcesses: 1 },
+              },
+            },
+          },
+        },
+      })
+      // Before any client.
+      await until(
+        () => gateway.status().servers[0].processes.running === 1,
+        `${name}: the process kept from the start runs`,
+      )
+      assert.equal(gateway.status().servers[0].processes.idle, 1, name)
+    }
+  },
+)

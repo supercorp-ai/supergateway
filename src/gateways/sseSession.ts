@@ -1,4 +1,5 @@
 import { ConnectionChild } from '../lib/connectionChild.js'
+import { claim } from '../lib/hooks.js'
 import type { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js'
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import type express from 'express'
@@ -51,6 +52,8 @@ export class SseSession {
     const sessionId = (this.sessionId = transport.sessionId)
     this.label = `Session ${sessionId}`
     sessions.set(sessionId, { server, transport, response: res })
+    // The session is this client's: its messages must come from its key.
+    claim(transport, req)
     this.connection = new ConnectionChild(
       peer,
       this.owner(),

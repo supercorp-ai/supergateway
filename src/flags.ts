@@ -93,6 +93,11 @@ export const declaredFlags = () => {
 const shown = (value: unknown) =>
   typeof value === 'string' ? JSON.stringify(value) : String(value)
 
+// The flags whose values are secrets: an error about one never repeats it.
+const SECRET = new Set(['apiKey', 'oauth2Bearer', 'header'])
+const received = (name: string, value: unknown) =>
+  SECRET.has(name) ? '' : `, received: ${shown(value)}`
+
 // The values of a flag given once per value: one, or a list.
 const valuesOf = (value: unknown) =>
   Array.isArray(value) ? (value as unknown[]) : [value]
@@ -123,13 +128,13 @@ export function argsOf(flags: unknown): { args: string[] } | { error: string } {
     } else if (kind === 'number') {
       if (typeof value !== 'number' || !Number.isFinite(value))
         return {
-          error: `Error: ${flag} must be a number, received: ${shown(value)}`,
+          error: `Error: ${flag} must be a number${received(name, value)}`,
         }
       args.push(`${flag}=${value}`)
     } else if (kind === 'string') {
       if (typeof value !== 'string')
         return {
-          error: `Error: ${flag} must be a string, received: ${shown(value)}`,
+          error: `Error: ${flag} must be a string${received(name, value)}`,
         }
       if (choices && !choices.includes(value))
         return {
@@ -179,7 +184,9 @@ export function misread(
         (value, index) => expect(value as string) !== read[index],
       )
       if (mismatch === -1) return undefined
-      return `Error: --${name} ${shown(valuesOf(given)[mismatch])} would be read as ${read[mismatch]}: the command line reads number-like values of this flag as numbers`
+      return SECRET.has(name)
+        ? `Error: --${name} has a number-like value, which the command line reads as a number`
+        : `Error: --${name} ${shown(valuesOf(given)[mismatch])} would be read as ${read[mismatch]}: the command line reads number-like values of this flag as numbers`
     })
     .find((error) => error !== undefined)
 }

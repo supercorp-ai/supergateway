@@ -16,6 +16,9 @@ import { type Mount, listenAlone, serveMounts } from './lib/serve.js'
 import { onStdio } from './stdioOutput.js'
 import type { BridgeLifecycle } from './lib/stdioBridge.js'
 import { corsOrigin } from './lib/corsOrigin.js'
+import { type ServerHooks, hookedMount } from './lib/hooks.js'
+import { OwnedChildProcesses } from './lib/ownedChildProcesses.js'
+import { type ServerStatus, serverStatus } from './lib/serverStatus.js'
 import {
   browserWarning,
   unauthenticatedWarning,
@@ -47,6 +50,8 @@ export interface Host {
    * exits with. `server` names it when it is served beside others.
    */
   bridgeExited(code: number, server: string | undefined): void
+  /** The library's hooks for a server, bound to its name; none for the CLI. */
+  hooksFor?(server: string): ServerHooks
 }
 
 /** A run, checked, with its loggers and each server's keys. */
@@ -98,10 +103,17 @@ export type Launched = {
   listening?: Promise<AddressInfo>
   /** The server on stdio, if one is. */
   bridged?: KeyedServer
-  /** What a shutdown stops: exactly what was given to `registerShutdown`. */
+  /**
+   * Stops the servers that listen, for the library. A server on stdio is
+   * stopped by `stopBridge`, which ends everything its registered cleanup
+   * would: run both, and an upstream session is ended twice. The CLI stops
+   * through what it gave `registerShutdown`, which is unchanged.
+   */
   shutdown: () => Promise<void>
   /** Stops the server on stdio in place, for the library. */
   stopBridge: () => Promise<void>
+  /** What a server is doing now, by the mount or bridge serving it. */
+  status: (server: KeyedServer) => ServerStatus
 }
 
 /** Starts the servers of a prepared run. */
@@ -139,31 +151,56 @@ export async function launch(
     warnBrowsers,
   }
 
+  // A mount whose requests pass the library's request hook, if it has one.
+  const hooked = (server: KeyedServer, mount: Mount) => {
+    const hooks = host.hooksFor?.(server.name)
+    return hooks?.request || hooks?.serverProcess
+      ? hookedMount(mount, hooks, server.argv.healthEndpoint as string[])
+      : mount
+  }
   let stopBridge: (() => Promise<void>) | undefined
+  // A bridge's own server processes: a combined one's; none for a remote.
+  let bridgeChildren = new OwnedChildProcesses(logger)
+  const mounted = new Map<KeyedServer, Mount>()
   const launched = {
     bridged,
     stopBridge: async () => stopBridge?.(),
+    // A server on stdio has one client, the process's own, while it runs.
+    status: (server: KeyedServer) =>
+      mounted.get(server)?.status() ??
+      serverStatus(bridgeChildren, 1, undefined),
   }
   const bridgeLifecycle = (
     register: BridgeLifecycle['register'],
+    // Named for bridgeExited only when beside other servers.
     server: string | undefined,
+    name: string,
   ): BridgeLifecycle => ({
     register,
     exit: (code) => host.bridgeExited(code, server),
     stopWith: (stop) => {
       stopBridge = stop
     },
+    owns: (children) => {
+      bridgeChildren = children
+    },
+    message: host.hooksFor?.(name).message,
   })
 
   if (!several) {
     const [server] = servers
     if (argv.outputTransport !== 'stdio') {
       // A server alone on the port, as its own gateway function serves it.
-      const mount = mountOf(argv, logger, {
-        host: checked.host,
-        apiKeys: server.apiKeys,
-        port: argv.port,
-      })
+      const mount = hooked(
+        server,
+        mountOf(argv, logger, {
+          host: checked.host,
+          apiKeys: server.apiKeys,
+          port: argv.port,
+          hooks: host.hooksFor?.(server.name),
+        }),
+      )
+      mounted.set(server, mount)
       host.registerShutdown(mount.close, true)
       let listener!: Server
       const listening = new Promise<AddressInfo>((resolve) => {
@@ -174,17 +211,18 @@ export async function launch(
     if (input === 'stdio' && !argv.combined)
       host.fail(logger, `Error: ${input}→${argv.outputTransport} not supported`)
     // A remote server bridged to stdio, or servers combined on it.
-    let cleanup: (() => Promise<void>) | undefined
     await onStdio(
       input,
       argv,
       logger,
-      bridgeLifecycle((registered) => {
-        cleanup = registered
-        host.registerShutdown(registered, false)
-      }, undefined),
+      bridgeLifecycle(
+        (registered) => host.registerShutdown(registered, false),
+        undefined,
+        server.name,
+      ),
     )
-    return { ...launched, shutdown: async () => cleanup?.() }
+    // Nothing listens: the bridge is all there is, and stopBridge stops it.
+    return { ...launched, shutdown: async () => {} }
   }
 
   // Several servers, each mounted at its path, on one port, and at most one
@@ -194,17 +232,25 @@ export async function launch(
     .map((server) => {
       server.logger.info(`  - path: ${server.path}`)
       server.logger.info(`  - outputTransport: ${server.argv.outputTransport}`)
-      return mountOf(server.argv, server.logger, {
-        host: checked.host,
-        apiKeys: server.apiKeys,
-        path: server.path,
-      })
+      const mount = hooked(
+        server,
+        mountOf(server.argv, server.logger, {
+          host: checked.host,
+          apiKeys: server.apiKeys,
+          path: server.path,
+          hooks: host.hooksFor?.(server.name),
+        }),
+      )
+      mounted.set(server, mount)
+      return mount
     })
   let closeStdio: (() => Promise<void>) | undefined
-  const shutdown = async () => {
-    await Promise.all([...mounts.map((mount) => mount.close()), closeStdio?.()])
+  const closeMounts = async () => {
+    await Promise.all(mounts.map((mount) => mount.close()))
   }
-  host.registerShutdown(shutdown, !bridged)
+  host.registerShutdown(async () => {
+    await Promise.all([closeMounts(), closeStdio?.()])
+  }, !bridged)
   let listener!: Server
   const listening = new Promise<AddressInfo>((resolve) => {
     listener = serveMounts({
@@ -225,12 +271,16 @@ export async function launch(
       own.input,
       bridged.argv,
       bridged.logger,
-      bridgeLifecycle((registered) => {
-        closeStdio = registered
-      }, bridged.name),
+      bridgeLifecycle(
+        (registered) => {
+          closeStdio = registered
+        },
+        bridged.name,
+        bridged.name,
+      ),
     )
   }
-  return { ...launched, listener, listening, shutdown }
+  return { ...launched, listener, listening, shutdown: closeMounts }
 }
 
 export const isOnStdio = (server: { argv: Cli }) =>

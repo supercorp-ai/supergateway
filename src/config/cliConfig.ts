@@ -2,6 +2,7 @@ import { type Cli, toolRenamesOf } from '../cli.js'
 import type {
   GatewaySettings,
   EndpointOptions,
+  FileOnlySetting,
   Entry,
   Config,
   InnerServer,
@@ -54,7 +55,10 @@ const GATEWAY_FROM_CLI: FromCli<GatewaySettings> = {
 }
 
 // `--healthEndpoint` is the gateway's own, so it is read above.
-const ENDPOINT_FROM_CLI: FromCli<Omit<EndpointOptions, 'healthEndpoint'>> = {
+// Settings only a file gives have no flag to read.
+const ENDPOINT_FROM_CLI: FromCli<
+  Omit<EndpointOptions, 'healthEndpoint' | FileOnlySetting>
+> = {
   outputTransport: (argv) => argv.outputTransport as Entry['outputTransport'],
   baseUrl: (argv) => argv.baseUrl,
   ssePath: (argv) => argv.ssePath,

@@ -1,6 +1,7 @@
 import type { Config, EndpointOptions, InnerServer } from './configFile.js'
 import { redactQuery } from '../lib/urlCredentials.js'
 import { isSensitiveHeader } from '../lib/headers.js'
+import { PROCESS_KEYS } from './configKeys.js'
 
 /**
  * The config as a file would write it, secrets redacted unless `redact` is
@@ -35,6 +36,10 @@ export function printableConfig(config: Config, redact = true): unknown {
     if (s.toolPrefix) out.toolPrefix = s.toolPrefix
     if (s.tools) out.tools = s.tools
     if (s.toolNames) out.toolNames = s.toolNames
+    // A combined server's own process settings.
+    PROCESS_KEYS.forEach((key) => {
+      if (s[key] !== undefined) out[key] = s[key]
+    })
     return out
   }
   const entries = Object.fromEntries(

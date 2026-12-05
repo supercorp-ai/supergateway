@@ -1,3 +1,4 @@
+import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import {
@@ -53,6 +54,8 @@ export class Upstream {
     private readonly headers: Record<string, string>,
     private readonly logger: Logger,
     private readonly exit: BridgeLifecycle['exit'],
+    /** Shown each message the server sends: the library's hook. */
+    private readonly seen: (message: JSONRPCMessage) => void,
   ) {
     this.send = redirectSafeFetch(headers, logger)
   }
@@ -91,6 +94,7 @@ export class Upstream {
     })
     relayServerMessages(transport, (message) => {
       this.logger.info('Streamable HTTP → Stdio:', message)
+      this.seen(message)
       process.stdout.write(JSON.stringify(message) + '\n')
     })
     transport.onerror = (err) => {

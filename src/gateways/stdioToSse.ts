@@ -1,4 +1,6 @@
 import type { Logger } from '../types.js'
+import { belongs, forClient } from '../lib/hooks.js'
+import { serverStatus } from '../lib/serverStatus.js'
 import cors, { type CorsOptions } from 'cors'
 import {
   type HealthCheck,
@@ -16,6 +18,14 @@ import {
 import type { Mount } from '../lib/serve.js'
 import { announceGateway } from '../lib/gatewayListing.js'
 import { OwnedChildProcesses } from '../lib/ownedChildProcesses.js'
+import {
+  admitSession,
+  localSupply,
+  pooledHealth,
+  prepareSupplies,
+  refuseSession,
+} from '../lib/processSupply.js'
+import type { UrlLimits } from '../config/cliForEntry.js'
 import { ChildHandoff } from '../lib/childHandoff.js'
 import { spawn } from 'child_process'
 import { type SseSessions, SseSession } from './sseSession.js'
@@ -41,6 +51,8 @@ interface StdioToSseOptions extends ListenerOptions {
   headers: Record<string, string>
   // The keys a client must present; none, or left out, means no check.
   apiKeys?: string[]
+  /** A config file's limits on the entry's URL. */
+  limits?: UrlLimits
 }
 
 /**
@@ -84,6 +96,7 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
     headers,
     apiKeys = [],
     path = '/',
+    limits = {},
   } = args
 
   announceGateway(logger, {
@@ -102,13 +115,20 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
     apiKeys,
   })
 
-  const children = new OwnedChildProcesses(logger)
-  const handoff = new ChildHandoff(logger)
+  const children = new OwnedChildProcesses(logger, args.hooks?.processExit)
+  prepareSupplies(args, children, logger)
+  const handoff = new ChildHandoff(
+    logger,
+    undefined,
+    !args.hooks?.message && !args.hooks?.serverProcess,
+  )
   const health = serverHealthOf(
     healthCheck,
     children,
     (quiet) => startServer(spawn, args, children, quiet, 'Health check'),
     logger,
+    pooledHealth(args, children, logger),
+    args.hooks?.healthChange,
   )
 
   // One `Server` per session, not one per process.
@@ -200,8 +220,24 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
       return
     }
 
+    const { maxSessions } = limits
+    if (maxSessions !== undefined && sessions.size >= maxSessions) {
+      refuseSession(res, maxSessions)
+      return
+    }
+    // Under its settings: a session waits for no one, so past the cap it is
+    // refused with a 503 at once.
+    // Its client's server: as the library's serverProcess hook chose.
+    const source = forClient(args, req)
+    const supply = localSupply(source, children, logger)
+    const admission = supply && admitSession(supply, res)
+    if (supply && !admission) return
+
     const opened = await openSseTransport(res)
-    if (!opened) return
+    if (!opened) {
+      supply?.abandon(admission)
+      return
+    }
     const { sseTransport, sessionServer } = opened
     new SseSession(
       sessions,
@@ -211,10 +247,11 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
       res,
       startServer(
         spawn,
-        args,
+        source,
         children,
         logger,
         `Session ${sseTransport.sessionId}`,
+        admission,
       ),
       handoff,
       logger,
@@ -232,8 +269,9 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
     }
 
     const session = sessions.get(sessionId)
-    // A session is stored with its transport, and kept only while it is open.
-    if (session) {
+    // A session is stored with its transport, and kept only while it is
+    // open; another key's is not this client's to use.
+    if (session && belongs(session.transport, req)) {
       logger.info(`POST to SSE transport (session ${sessionId})`)
       await session.transport.handlePostMessage(req, res)
     } else {
@@ -242,6 +280,7 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
   })
 
   return {
+    status: () => serverStatus(children, sessions.size, health),
     app,
     path,
     listening: (listenHost, listenPort) => {

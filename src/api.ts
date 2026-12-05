@@ -29,6 +29,13 @@ import { endpointHost } from './lib/listenHost.js'
 import { jsonLine } from './lib/jsonLogger.js'
 import { watchProcess } from './lib/exitWithProcess.js'
 import { printableConfig } from './config/printableConfig.js'
+import type { ServerStatus } from './lib/serverStatus.js'
+import type {
+  HookRequest,
+  ProcessChoice,
+  Refusal,
+  ServerHooks,
+} from './lib/hooks.js'
 import { streamableHttpToStdio as streamableHttpBridge } from './gateways/streamableHttpToStdio.js'
 import { sseToStdio as sseBridge } from './gateways/sseToStdio.js'
 import type { Logger } from './types.js'
@@ -85,7 +92,8 @@ export interface SupergatewayFlags {
 }
 
 /** How a server's tools are served, and to whom. Any may be set at the top level. */
-export interface SupergatewayEndpointConfig {
+export interface SupergatewayEndpointConfig
+  extends SupergatewayProcessConfig, SupergatewayLimitConfig {
   outputTransport?: 'sse' | 'ws' | 'streamableHttp'
   baseUrl?: string
   ssePath?: string
@@ -106,8 +114,30 @@ export interface SupergatewayEndpointConfig {
   protocolVersion?: string
 }
 
+/** How a server's processes run: see the README's "Server processes". */
+export interface SupergatewayProcessConfig {
+  processSharing?: 'none' | 'sequential' | 'all'
+  maxProcesses?: number
+  minProcesses?: number
+  processIdleTimeout?: number
+  processMaxRequests?: number
+  processMaxAge?: number
+  processMaxMemory?: number
+  processRestart?: 'onFailure' | 'never'
+  processStartTimeout?: number
+  processStopTimeout?: number
+}
+
+/** Limits on a server's URL: see the README's "Server processes". */
+export interface SupergatewayLimitConfig {
+  maxSessions?: number
+  maxQueuedRequests?: number
+  queueTimeout?: number
+  requestTimeout?: number
+}
+
 /** What a server runs, or where it is. */
-export interface SupergatewayServerSource {
+export interface SupergatewayServerSource extends SupergatewayProcessConfig {
   command?: string
   args?: string[]
   stdio?: string
@@ -145,7 +175,97 @@ export interface SupergatewayConfig extends SupergatewayEndpointConfig {
   [clientOnlyKey: string]: unknown
 }
 
-export interface SupergatewayOptions {
+/** What a hook that can refuse returns to refuse; nothing to let it pass. */
+export type SupergatewayVerdict =
+  | void
+  | undefined
+  | {
+      refuse: {
+        /** For a request: the HTTP status, 403 unless given. */
+        status?: number
+        /** For a message: the JSON-RPC error code, -32000 unless given. */
+        code?: number
+        message: string
+      }
+    }
+
+/**
+ * Functions the gateway calls as it serves, given with the options. None is
+ * a command-line flag. Each is told which server it is about by name.
+ *
+ * `onRequest` and `onMessage` can refuse, and are awaited: what they are
+ * about waits for them. A hook that throws refuses with a fixed message,
+ * never its own error's, which could hold a secret. The others only observe:
+ * what they throw is logged.
+ */
+export interface SupergatewayHooks {
+  /**
+   * Every HTTP request to a server's routes, and every WebSocket upgrade,
+   * before anything is done with it. The gateway's own health endpoints,
+   * shared by several servers, are no server's and are not shown.
+   */
+  onRequest?(request: {
+    server: string
+    method: string
+    path: string
+    headers: Record<string, string | string[] | undefined>
+    remoteAddress: string | undefined
+  }): SupergatewayVerdict | Promise<SupergatewayVerdict>
+  /**
+   * Every JSON-RPC message between a client and a server, both ways, as the
+   * client sees it (tool names renamed). One to the server can be refused: a
+   * request is then answered with an error under its id, and a notification
+   * dropped. Messages to the server wait for it, in order; messages to the
+   * client are delivered without waiting, and can't be refused or changed.
+   * A server on stdio output is shown too.
+   */
+  onMessage?(message: {
+    server: string
+    direction: 'toServer' | 'toClient'
+    message: Record<string, unknown>
+  }): SupergatewayVerdict | Promise<SupergatewayVerdict>
+  /** One of a server's processes exited. */
+  onProcessExit?(exit: {
+    server: string
+    pid: number | undefined
+    code: number | null
+    signal: string | null
+  }): void
+  /**
+   * The health check (`healthCheck: "server"`) found a server healthy or
+   * unhealthy, as it last was not: its first result, then each change.
+   */
+  onHealthChange?(health: {
+    server: string
+    healthy: boolean
+    error?: string
+  }): void
+  /**
+   * What a server process started for this request's client gets, for
+   * credentials per user or per tenant: `env` is added to its environment,
+   * and `key` says which processes it may share or reuse. Clients with
+   * different keys never share or reuse a process; with no key, the env is
+   * the key, so clients given different env never do either. Clients with
+   * the same key should get the same env: a process already running for the
+   * key keeps the env it started with.
+   *
+   * Asked for every request to a server's routes and every WebSocket
+   * upgrade, before it is served, and synchronously: what it needs from
+   * elsewhere, fetch in `onRequest`. Nothing returned, or `{}`, starts the
+   * process as without the hook. One that throws refuses the request with
+   * 500. A remote server has no process: what it returns there is unused.
+   * Not asked for a server on stdio output, or a health check's process.
+   */
+  serverProcess?(request: {
+    server: string
+    method: string
+    path: string
+    headers: Record<string, string | string[] | undefined>
+    remoteAddress: string | undefined
+  }): { env?: Record<string, string>; key?: string } | void
+}
+
+export interface SupergatewayOptions extends SupergatewayHooks {
   /**
    * Where `${VAR}` in a config, `SUPERGATEWAY_API_KEY` and
    * `SUPERGATEWAY_API_KEY_FILE` are read from, as the command line reads
@@ -181,7 +301,23 @@ export interface Supergateway {
   close(): Promise<void>
   /** Resolves once the gateway has stopped, however it stopped. */
   closed: Promise<void>
+  /**
+   * What the gateway is doing now: a plain JSON snapshot, read from what it
+   * already keeps. It starts and probes nothing, and holds no secrets.
+   */
+  status(): SupergatewayStatus
 }
+
+/** `status()`: the gateway, and what each server is doing. */
+export interface SupergatewayStatus {
+  state: 'running' | 'closing' | 'closed'
+  /** As in the gateway's own fields. */
+  port?: number
+  host?: string
+  servers: (SupergatewayServer & ServerStatus)[]
+}
+
+export type { ServerStatus as SupergatewayServerStatus }
 
 const silent: Logger = { info() {}, error() {} }
 
@@ -207,6 +343,155 @@ const loggerOf = (
   return {
     info: (...args) => logger.info(`[${server}]`, ...args),
     error: (...args) => logger.error(`[${server}]`, ...args),
+  }
+}
+
+// What a refusing hook may return as its refusal.
+const validRefusal = (refusal: unknown): refusal is Refusal => {
+  const { message, status, code } = (refusal ?? {}) as Record<string, unknown>
+  return (
+    typeof message === 'string' &&
+    (status === undefined ||
+      (Number.isInteger(status) &&
+        (status as number) >= 400 &&
+        (status as number) <= 599)) &&
+    (code === undefined || Number.isInteger(code))
+  )
+}
+
+// What a process's environment can hold: no NUL, and no "=" in a name.
+const envName = /^[^=\0]+$/
+const envValue = /^[^\0]*$/
+
+/**
+ * What serverProcess may return: `{ env?, key? }` and nothing else, env as
+ * strings by name. Anything else (a promise, a misspelt `envs`) is a hook
+ * that failed, never "no choice": that would start the client's process
+ * with the server's own env.
+ */
+const validChoice = (choice: unknown) => {
+  if (
+    // Never null: what the hook returns is taken `?? undefined` first.
+    typeof choice !== 'object' ||
+    Array.isArray(choice) ||
+    // A promise has no keys of its own: it would pass as "no choice".
+    typeof (choice as { then?: unknown }).then === 'function'
+  )
+    return false
+  const { env, key, ...rest } = choice as Record<string, unknown>
+  return (
+    Object.keys(rest).length === 0 &&
+    (key === undefined || typeof key === 'string') &&
+    (env === undefined ||
+      (typeof env === 'object' &&
+        env !== null &&
+        Object.entries(env).every(
+          ([name, value]) =>
+            envName.test(name) &&
+            typeof value === 'string' &&
+            envValue.test(value),
+        )))
+  )
+}
+
+/** The caller's hooks for one server: named, and with their errors handled. */
+function hooksOf(
+  hooks: SupergatewayHooks,
+  server: string,
+  logger: Logger,
+): ServerHooks {
+  const { onRequest, onMessage, onProcessExit, onHealthChange, serverProcess } =
+    hooks
+  // A hook's error is the caller's to see, in its logger; a client is told
+  // only that it was refused, never the error, which could hold a secret.
+  const refusing = async (
+    hook: string,
+    call: () => SupergatewayVerdict | Promise<SupergatewayVerdict>,
+    failure: Refusal,
+  ): Promise<Refusal | undefined> => {
+    let refusal: unknown
+    try {
+      // Anything else returned lets it pass, as nothing does.
+      refusal = ((await call()) as { refuse?: unknown } | undefined)?.refuse
+    } catch (error) {
+      logger.error(`The ${hook} hook failed:`, error)
+      return failure
+    }
+    if (refusal === undefined || validRefusal(refusal)) return refusal
+    // A refusal the gateway can't send as given is still a refusal.
+    logger.error(
+      `The ${hook} hook refused with ${JSON.stringify(refusal)}: a refusal is { message: string, status?: 400 to 599, code?: an integer }`,
+    )
+    return failure
+  }
+  const observing = (hook: string, call: () => void) => {
+    try {
+      call()
+    } catch (error) {
+      logger.error(`The ${hook} hook failed:`, error)
+    }
+  }
+  return {
+    ...(onRequest && {
+      request: (request: HookRequest) =>
+        refusing('onRequest', () => onRequest({ server, ...request }), {
+          status: 500,
+          message: 'The request could not be checked',
+        }),
+    }),
+    ...(onMessage && {
+      message: (direction: 'toServer' | 'toClient', message: object) =>
+        refusing(
+          'onMessage',
+          // A copy: what the hook does with it never changes what is sent.
+          () =>
+            onMessage({
+              server,
+              direction,
+              message: structuredClone(message) as Record<string, unknown>,
+            }),
+          { code: -32603, message: 'The message could not be checked' },
+        ),
+    }),
+    ...(onProcessExit && {
+      processExit: (exit: {
+        pid: number | undefined
+        code: number | null
+        signal: string | null
+      }) =>
+        observing('onProcessExit', () => onProcessExit({ server, ...exit })),
+    }),
+    ...(serverProcess && {
+      serverProcess: (request: HookRequest) => {
+        let choice: unknown
+        try {
+          choice = serverProcess({ server, ...request }) ?? undefined
+        } catch (error) {
+          logger.error('The serverProcess hook failed:', error)
+          throw error
+        }
+        if (choice === undefined) return undefined
+        if (validChoice(choice)) {
+          // A copy: what the caller later does with its object changes no
+          // process, as it was checked.
+          const { env, key } = choice as ProcessChoice
+          return {
+            ...(env && { env: { ...env } }),
+            ...(key !== undefined && { key }),
+          }
+        }
+        logger.error(
+          'The serverProcess hook returned what is not { env?: { [name]: string }, key?: string } (it must not be async)',
+        )
+        throw new Error('serverProcess: not a process choice')
+      },
+    }),
+    ...(onHealthChange && {
+      healthChange: (health: { healthy: boolean; error?: string }) =>
+        observing('onHealthChange', () =>
+          onHealthChange({ server, ...health }),
+        ),
+    }),
   }
 }
 
@@ -274,6 +559,7 @@ export async function startSupergateway(
   const logger = loggerOf(given, argv)
 
   let closing: Promise<void> | undefined
+  let state: SupergatewayStatus['state'] = 'running'
   const close = () => (closing ??= stop())
   const host: Host = {
     fail: (_logger, message) => {
@@ -284,6 +570,8 @@ export async function startSupergateway(
     // The server on stdio stopped serving: the gateway closes, as the
     // command line exits.
     bridgeExited: () => void close(),
+    hooksFor: (server) =>
+      hooksOf(options, server, loggerOf(given, argv, server)),
   }
   const prepared = prepare(
     run,
@@ -317,6 +605,7 @@ export async function startSupergateway(
   })
   const endOfStdin = () => void close()
   async function stop() {
+    state = 'closing'
     if (watcher) clearInterval(watcher)
     process.stdin.off('end', endOfStdin)
     const listener = launched?.listener
@@ -326,6 +615,7 @@ export async function startSupergateway(
     listener?.closeAllConnections()
     await Promise.all([launched?.shutdown(), launched?.stopBridge()])
     await stopped
+    state = 'closed'
     done()
   }
 
@@ -357,20 +647,38 @@ export async function startSupergateway(
 
   const { host: listenHost } = prepared.checked
   const urlHost = endpointHost(listenHost)
-  return {
+  const where = {
     ...(bound && { port: bound.port }),
     ...(listenHost !== undefined && { host: listenHost }),
-    servers: prepared.servers.map(({ name, path, argv: server }) => {
-      const output =
-        server.outputTransport as SupergatewayServer['outputTransport']
-      if (output === 'stdio') return { name, path, outputTransport: output }
-      const scheme = output === 'ws' ? 'ws' : 'http'
-      return {
+  }
+  const servers = prepared.servers.map((server) => {
+    const { name, path, argv: settings } = server
+    const output =
+      settings.outputTransport as SupergatewayServer['outputTransport']
+    if (output === 'stdio')
+      return { server, reported: { name, path, outputTransport: output } }
+    const scheme = output === 'ws' ? 'ws' : 'http'
+    return {
+      server,
+      reported: {
         name,
         path,
         outputTransport: output,
-        url: `${scheme}://${urlHost}:${bound!.port}${routesOf(server)[0]}`,
-      }
+        url: `${scheme}://${urlHost}:${bound!.port}${routesOf(settings)[0]}`,
+      },
+    }
+  })
+  const { status: statusOf } = launched!
+  return {
+    ...where,
+    servers: servers.map(({ reported }) => reported),
+    status: () => ({
+      state,
+      ...where,
+      servers: servers.map(({ server, reported }) => ({
+        ...reported,
+        ...statusOf(server),
+      })),
     }),
     close,
     closed,

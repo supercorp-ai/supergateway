@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
+import type { ServerHooks } from './hooks.js'
 import type { Logger } from '../types.js'
 import type { Peer, StartPeer } from './childHandoff.js'
 import { getVersion } from './getVersion.js'
@@ -108,7 +109,16 @@ export class ServerHealth {
     private readonly logger: Logger,
     private readonly intervalMs = HEALTH_INTERVAL_MS,
     private readonly now = Date.now,
+    /** Told when a check finds otherwise than the last: the library's hook. */
+    private readonly changed: NonNullable<
+      ServerHooks['healthChange']
+    > = () => {},
   ) {}
+
+  /** The last probe's result and when it was made, without probing. */
+  get latest() {
+    return this.last
+  }
 
   check(): Promise<Health> {
     const { last } = this
@@ -123,6 +133,12 @@ export class ServerHealth {
         )
       if (health.ok && last?.health.ok === false)
         this.logger.info('Health check: the server is healthy again')
+      if (health.ok !== last?.health.ok)
+        this.changed(
+          health.ok
+            ? { healthy: true }
+            : { healthy: false, error: health.reason },
+        )
       this.last = { at: this.now(), health }
       return health
     })
@@ -164,6 +180,10 @@ export const serverHealthOf = (
   children: { readonly closing: boolean },
   start: (logger: Logger) => StartPeer,
   logger: Logger,
+  /** How a server whose processes are pooled is probed, if it is. */
+  pooled?: () => Promise<Health>,
+  /** Told when its health changes: the library's hook. */
+  changed?: ServerHooks['healthChange'],
 ) =>
   healthCheck === 'server'
     ? new ServerHealth(
@@ -173,7 +193,12 @@ export const serverHealthOf = (
                 ok: false as const,
                 reason: 'the gateway is shutting down',
               })
-            : probeServer(start({ ...logger, error: () => {} })),
+            : pooled
+              ? pooled()
+              : probeServer(start({ ...logger, error: () => {} })),
         logger,
+        HEALTH_INTERVAL_MS,
+        Date.now,
+        changed,
       )
     : undefined

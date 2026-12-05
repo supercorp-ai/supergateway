@@ -494,19 +494,38 @@ test(
       // Never the process kept from the start, which has the server's env.
       const ann = await as('ann')
       assert.equal(ann.value, 'ann', sharing)
+      // The cap is on the processes the pool holds: one it stopped to make
+      // room may still be exiting (taskkill on Windows takes a moment), so
+      // the count settles rather than holding at every instant.
+      const settles = async (count: number) => {
+        for (let i = 0; i < 400; i++) {
+          if (gateway.status().servers[0].processes.running === count) return
+          await delay(25)
+        }
+        assert.fail(
+          `${sharing}: ${JSON.stringify(gateway.status().servers[0].processes)}`,
+        )
+      }
+      let last = ann
       for (const user of ['bob', 'cy', 'dee']) {
-        assert.equal((await as(user)).value, user, sharing)
-        assert.ok(gateway.status().servers[0].processes.running <= 1, sharing)
+        last = await as(user)
+        assert.equal(last.value, user, sharing)
+        await settles(1)
       }
       // A key's process with no client left stops after the idle timeout; the
       // one minProcesses keeps for clients with no key comes back.
-      await delay(1000)
-      const { processes } = gateway.status().servers[0]
-      assert.equal(
-        processes.running,
-        1,
-        `${sharing}: ${JSON.stringify(processes)}`,
-      )
+      const alive = () => {
+        try {
+          process.kill(last.pid, 0)
+          return true
+        } catch {
+          return false
+        }
+      }
+      for (let i = 0; i < 400 && alive(); i++) await delay(25)
+      assert.ok(!alive(), `${sharing}: the last key's process was kept`)
+      await settles(1)
+      assert.equal(gateway.status().servers[0].processes.idle, 1, sharing)
     }
   },
 )

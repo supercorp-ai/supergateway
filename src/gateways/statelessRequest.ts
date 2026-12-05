@@ -1,6 +1,7 @@
 import { ChildLink, type StartPeer } from '../lib/childHandoff.js'
 import { StatelessInitialization } from '../lib/statelessInitialization.js'
 import { type ServerSource, startServer } from '../lib/serverSource.js'
+import type { Admission } from '../lib/processSupply.js'
 import type { OwnedChildProcesses } from '../lib/ownedChildProcesses.js'
 import type { Logger } from '../types.js'
 import type express from 'express'
@@ -45,6 +46,7 @@ export class StatelessRequest {
     protocolVersion: string,
     req: express.Request,
     res: express.Response,
+    admission?: Admission,
   ) {
     const server = new Server(
       { name: 'supergateway', version: getVersion() },
@@ -54,7 +56,14 @@ export class StatelessRequest {
       sessionIdGenerator: undefined,
     })
     await server.connect(transport)
-    const peer = startServer(spawn, source, children, logger, 'Request')
+    const peer = startServer(
+      spawn,
+      source,
+      children,
+      logger,
+      'Request',
+      admission,
+    )
     await new StatelessRequest(
       server,
       transport,

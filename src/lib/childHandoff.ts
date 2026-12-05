@@ -17,7 +17,7 @@ export {
 export const HANDOFF_WINDOW_MS = 30000
 
 // Initialize params compared regardless of key order.
-const canonical = (value: unknown): string =>
+export const canonical = (value: unknown): string =>
   JSON.stringify(value, (_key, inner) =>
     inner && typeof inner === 'object' && !Array.isArray(inner)
       ? Object.fromEntries(
@@ -85,6 +85,12 @@ export class ChildHandoff {
   constructor(
     private readonly logger: Logger,
     private readonly windowMs = HANDOFF_WINDOW_MS,
+    /**
+     * Whether children are handed on at all. Not with the library's message
+     * or serverProcess hooks: a child then holds one client's env, and the
+     * next client's initialize would never be shown to the hook.
+     */
+    private readonly enabled = true,
   ) {}
 
   /**
@@ -92,7 +98,7 @@ export class ChildHandoff {
    * otherwise. `onlyInitialize` says the client sent nothing but initialize.
    */
   release(link: ChildLink, onlyInitialize: boolean, label: string) {
-    if (!onlyInitialize || !link.initializing) {
+    if (!this.enabled || !onlyInitialize || !link.initializing) {
       void link.stop()
       return
     }

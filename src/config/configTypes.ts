@@ -4,8 +4,43 @@ import type { HealthCheck } from '../lib/serverHealth.js'
 
 export type Transport = 'stdio' | 'sse' | 'ws' | 'streamableHttp'
 
+/**
+ * Who may use a server process, and when: every client its own (`none`, 4.x),
+ * one client at a time with the process kept warm for the next
+ * (`sequential`), or every client at once (`all`). `apiKey` is reserved.
+ */
+export type ProcessSharing = 'none' | 'sequential' | 'all'
+
+/**
+ * How a local server's processes are run. On an entry, a combined server, or
+ * at the top level as a default. Durations in milliseconds, memory in MB.
+ */
+export interface ProcessOptions {
+  processSharing?: ProcessSharing
+  maxProcesses?: number
+  minProcesses?: number
+  processIdleTimeout?: number
+  processMaxRequests?: number
+  processMaxAge?: number
+  processMaxMemory?: number
+  processRestart?: 'onFailure' | 'never'
+  processStartTimeout?: number
+  processStopTimeout?: number
+}
+
+/**
+ * Settings only a config file (or the library) gives: there is no flag for
+ * them yet. New flags wait for the plan of the whole command line.
+ */
+export type FileOnlySetting =
+  | keyof ProcessOptions
+  | 'maxSessions'
+  | 'maxQueuedRequests'
+  | 'queueTimeout'
+  | 'requestTimeout'
+
 /** Settings for the URL an entry is served at; any of them may be top-level. */
-export interface EndpointOptions {
+export interface EndpointOptions extends ProcessOptions {
   outputTransport?: Transport
   baseUrl?: string
   ssePath?: string
@@ -25,6 +60,14 @@ export interface EndpointOptions {
   stateful?: boolean
   sessionTimeout?: number
   protocolVersion?: string
+  /** The most live sessions (SSE, WS, stateful HTTP) of the entry. */
+  maxSessions?: number
+  /** The most requests waiting for a process, past `maxProcesses`. */
+  maxQueuedRequests?: number
+  /** How long a request may wait for a process, in milliseconds. */
+  queueTimeout?: number
+  /** How long a client's request may take before it is cancelled. */
+  requestTimeout?: number
 }
 
 /** What to run, or where to connect. */
@@ -33,7 +76,7 @@ export type ServerSource =
   | { kind: 'stdio'; stdio: string }
   | { kind: 'url'; url: string; type: 'sse' | 'streamableHttp' }
 
-export interface InnerServer {
+export interface InnerServer extends ProcessOptions {
   name: string
   source: ServerSource
   env?: Record<string, string>

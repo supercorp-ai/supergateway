@@ -35,6 +35,7 @@ export function combinedToStdio(args: CombinedToStdioArgs) {
   announceServer(logger, args)
 
   const children = new OwnedChildProcesses(logger)
+  lifecycle.owns?.(children)
   lifecycle.register(() => children.close())
 
   const peer = startServer(

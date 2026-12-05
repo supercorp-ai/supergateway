@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
-import { createServer } from 'node:net'
+import { createServer, connect } from 'node:net'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -604,6 +604,62 @@ test(
   },
 )
 
+test(
+  'close() does not wait for a request whose body never ends',
+  options,
+  async (t) => {
+    let seen = false
+    const gateway = await startSupergateway(
+      { stdio: mockCommand, outputTransport: 'streamableHttp', ...local },
+      {
+        onRequest: () => {
+          seen = true
+        },
+      },
+    )
+    const socket = connect(gateway.port!, '127.0.0.1')
+    socket.on('error', () => {})
+    // Were it left open, the gateway could close only once this client goes.
+    t.after(() => socket.destroy())
+    const ended = new Promise((resolve) => socket.once('close', resolve))
+    socket.write(
+      'POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n' +
+        'Content-Length: 100\r\n\r\n{',
+    )
+    while (!seen) await delay(10)
+    const closing = gateway.close()
+    await ended
+    await closing
+  },
+)
+
+test(
+  'exitWithProcess stops watching once the gateway is closed',
+  options,
+  async (t) => {
+    const launcher = spawn(process.execPath, [
+      '-e',
+      'setTimeout(() => {}, 60000)',
+    ])
+    await new Promise((resolve) => launcher.once('spawn', resolve))
+    // The watcher's checks, run by hand: only setInterval is mocked.
+    t.mock.timers.enable({ apis: ['setInterval'] })
+    const { lines, logger } = recording()
+    const gateway = await startSupergateway(
+      { stdio: mockCommand, ...local, exitWithProcess: launcher.pid },
+      { logger },
+    )
+    await gateway.close()
+    launcher.kill()
+    await new Promise((resolve) => launcher.once('exit', resolve))
+    t.mock.timers.tick(1000)
+    assert.ok(
+      !lines.some((line) => /exited\. Closing/.test(line)),
+      lines.join('\n'),
+    )
+  },
+)
+
 test('configOf: the config the flags stand for, nothing redacted', async () => {
   assert.deepEqual(
     await configOf({
@@ -672,11 +728,14 @@ test('configOf: the config the flags stand for, nothing redacted', async () => {
 // A gateway on stdio output takes this process's stdin and stdout, so each
 // runs in a child of its own. Its process ends at the end of stdin only if
 // the gateway stopped everything it started.
-const onStdio = (flags: SupergatewayFlags) => {
+const onStdio = (
+  flags: SupergatewayFlags,
+  env: Record<string, string> = {},
+) => {
   const child = spawn(
     process.execPath,
     ['tests/helpers/api-start.mjs', JSON.stringify(flags)],
-    { stdio: ['pipe', 'pipe', 'pipe'] },
+    { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env } },
   )
   let stderr = ''
   child.stderr.on('data', (chunk) => (stderr += chunk))
@@ -732,6 +791,129 @@ for (const [flag, output] of [
       assert.match(gateway.stderr(), /closed\n$/)
     },
   )
+
+for (const [flag, output] of [
+  ['sse', 'sse'],
+  ['streamableHttp', 'streamableHttp'],
+] as const)
+  test(
+    `a { ${flag}: url } bridge on stdio closed by its caller lets go of stdin, quietly`,
+    options,
+    async (t) => {
+      const upstream = await started(t, {
+        stdio: mockCommand,
+        outputTransport: output,
+        ...local,
+      })
+      // Closed at once, with stdin still open: its process has nothing left
+      // to wait for, and ends by itself.
+      const gateway = onStdio(
+        { [flag]: upstream.servers[0].url },
+        { CLOSE: '1' },
+      )
+      t.after(() => gateway.child.kill())
+      assert.deepEqual(await gateway.exited, { code: 0, signal: null })
+      // Closed on purpose: nothing reported as lost on the way.
+      const lines = gateway.stderr().trimEnd().split('\n')
+      assert.deepEqual(
+        lines.filter((line) => !/^(started \[|closed$)/.test(line)),
+        [],
+      )
+      assert.equal(lines.at(-1), 'closed')
+    },
+  )
+
+// close() stopped a Streamable HTTP bridge twice over: through the cleanup it
+// registered and through the stop it gave. Each ended the upstream session, so
+// the second DELETE found it gone and the caller's logger got an error.
+test(
+  'close() ends a stateful upstream session once, without an error',
+  options,
+  async (t) => {
+    let deletes = 0
+    const stateful = await started(
+      t,
+      {
+        stdio: mockCommand,
+        outputTransport: 'streamableHttp',
+        stateful: true,
+        ...local,
+      },
+      {
+        onRequest: ({ method }) => {
+          if (method === 'DELETE') deletes++
+        },
+      },
+    )
+    const gateway = onStdio({ streamableHttp: stateful.servers[0].url })
+    await listsTools(gateway)
+    gateway.child.stdin.end()
+    assert.deepEqual(await gateway.exited, { code: 0, signal: null })
+    assert.equal(deletes, 1)
+    assert.doesNotMatch(gateway.stderr(), /Failed to end the upstream session/)
+  },
+)
+
+test(
+  'close() ends a stateful upstream session once with servers beside it too',
+  options,
+  async (t) => {
+    let deletes = 0
+    const stateful = await started(
+      t,
+      {
+        stdio: mockCommand,
+        outputTransport: 'streamableHttp',
+        stateful: true,
+        ...local,
+      },
+      {
+        onRequest: ({ method }) => {
+          if (method === 'DELETE') deletes++
+        },
+      },
+    )
+    const gateway = onStdio({
+      config: {
+        ...local,
+        mcpServers: {
+          web: { ...mock, outputTransport: 'sse', apiKey: 'k' },
+          remote: {
+            url: stateful.servers[0].url,
+            type: 'http',
+            outputTransport: 'stdio',
+          },
+        },
+      },
+    })
+    await listsTools(gateway)
+    gateway.child.stdin.end()
+    assert.deepEqual(await gateway.exited, { code: 0, signal: null })
+    assert.equal(deletes, 1)
+    assert.doesNotMatch(gateway.stderr(), /Failed to end the upstream session/)
+  },
+)
+
+test(
+  'close() leaves stdin without the listener the bridge added',
+  options,
+  async (t) => {
+    const upstream = await started(t, {
+      stdio: mockCommand,
+      outputTransport: 'sse',
+      ...local,
+    })
+    const gateway = onStdio(
+      { sse: upstream.servers[0].url },
+      { CLOSE_AT_ONCE: '1' },
+    )
+    assert.deepEqual(await gateway.exited, { code: 0, signal: null })
+    const [, before, after] = /end listeners (\d+) (\d+)/.exec(
+      gateway.stderr(),
+    )!
+    assert.equal(after, before, gateway.stderr())
+  },
+)
 
 test(
   'a remote Streamable HTTP server never reached closes the gateway',
@@ -865,3 +1047,103 @@ test(
     assert.equal(code, 1)
   },
 )
+
+// onMessage on a server on stdio output: a remote one bridged, and servers
+// combined. The helper's hook refuses the tool named "denied".
+const hooked = async (flags: SupergatewayFlags, tool: string) => {
+  const gateway = onStdio(flags, { HOOKS: '1' })
+  await listsTools(gateway)
+  gateway.send({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tools/call',
+    params: { name: 'denied', arguments: {} },
+  })
+  assert.deepEqual(await gateway.answer(3), {
+    jsonrpc: '2.0',
+    id: 3,
+    error: { code: -32010, message: 'Not on your plan' },
+  })
+  gateway.send({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'tools/call',
+    params: { name: tool, arguments: { a: 1, b: 2 } },
+  })
+  assert.ok((await gateway.answer(4)).result, gateway.stderr())
+  gateway.child.stdin.end()
+  await gateway.exited
+  return gateway
+    .stderr()
+    .split('\n')
+    .filter((line) => line.startsWith('hook '))
+}
+
+for (const [flag, output] of [
+  ['sse', 'sse'],
+  ['streamableHttp', 'streamableHttp'],
+] as const)
+  test(
+    `onMessage on a { ${flag}: url } bridge: both ways, and refusing`,
+    options,
+    async (t) => {
+      const upstream = await started(t, {
+        stdio: mockCommand,
+        outputTransport: output,
+        ...local,
+      })
+      const seen = await hooked({ [flag]: upstream.servers[0].url }, 'add')
+      assert.deepEqual(seen, [
+        'hook default toServer initialize',
+        'hook default toClient answer 1',
+        'hook default toServer notifications/initialized',
+        'hook default toServer tools/list',
+        'hook default toClient answer 2',
+        'hook default toServer tools/call',
+        'hook default toServer tools/call',
+        'hook default toClient answer 4',
+      ])
+    },
+  )
+
+test('onMessage on servers combined on stdio', options, async () => {
+  const seen = await hooked(
+    {
+      config: {
+        mcpServers: {
+          both: { outputTransport: 'stdio', mcpServers: { a: mock } },
+        },
+      },
+    },
+    'add',
+  )
+  assert.ok(seen.includes('hook both toServer initialize'), seen.join('\n'))
+  assert.ok(seen.includes('hook both toClient answer 4'), seen.join('\n'))
+})
+
+for (const [flag, output] of [
+  ['sse', 'sse'],
+  ['streamableHttp', 'streamableHttp'],
+] as const)
+  test(
+    `onMessage on a { ${flag}: url } bridge sees what the server says of its own`,
+    options,
+    async (t) => {
+      const upstream = await started(t, {
+        stdio: `"${process.execPath}" tests/helpers/whoami-peer.mjs --notify`,
+        outputTransport: output,
+        ...local,
+      })
+      const gateway = onStdio(
+        { [flag]: upstream.servers[0].url },
+        { HOOKS: '1' },
+      )
+      await listsTools(gateway)
+      gateway.child.stdin.end()
+      await gateway.exited
+      assert.match(
+        gateway.stderr(),
+        /hook default toClient notifications\/message/,
+      )
+    },
+  )

@@ -1,8 +1,16 @@
 import type { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import { belongs, claim, forClient } from '../lib/hooks.js'
 import type { SessionLivenessProbe } from '../lib/sessionLivenessProbe.js'
 import type express from 'express'
 import { SessionAccessCounter } from '../lib/sessionAccessCounter.js'
 import { type ServerSource, startServer } from '../lib/serverSource.js'
+import {
+  admitSession,
+  localSupply,
+  refuseSession,
+  type Admission,
+} from '../lib/processSupply.js'
+import type { UrlLimits } from '../config/cliForEntry.js'
 import type { OwnedChildProcesses } from '../lib/ownedChildProcesses.js'
 import type { Logger } from '../types.js'
 import { StatefulSession } from './statefulSession.js'
@@ -31,11 +39,17 @@ export class StatefulSessions {
   // Session access counter for timeout management
   private readonly counter: SessionAccessCounter | null
 
+  /** How many sessions are open. */
+  get size() {
+    return this.transports.size
+  }
+
   constructor(
     private readonly source: ServerSource,
     private readonly children: OwnedChildProcesses,
     private readonly logger: Logger,
     private readonly sessionTimeout: number | null,
+    private readonly limits: UrlLimits = {},
   ) {
     this.counter = sessionTimeout
       ? new SessionAccessCounter(
@@ -121,7 +135,10 @@ export class StatefulSessions {
   // liveness probe. The transport is registered once the SDK assigns the
   // session its id.
   private async open(
+    req: express.Request,
     res: express.Response,
+    admission: Admission | undefined,
+    source: ServerSource,
   ): Promise<StreamableHTTPServerTransport> {
     const session = await StatefulSession.open(
       this,
@@ -130,16 +147,47 @@ export class StatefulSessions {
       this.sessionTimeout,
       (transport, responses) => {
         this.openResponses.set(transport, responses)
+        // Before its id reaches anyone: the session is this client's.
+        claim(transport, req)
         return startServer(
           spawn,
-          this.source,
+          source,
           this.children,
           this.logger,
           'Session',
+          admission,
         )
       },
     )
     return session.transport
+  }
+
+  // Sessions being opened, which `transports` holds only once the SDK has
+  // given them an id: counted against `maxSessions` too.
+  private opening = 0
+
+  // A new session, if the limits let one in: past `maxSessions`, or past
+  // the processes its settings allow, refused with a 503 at once.
+  private async admit(req: express.Request, res: express.Response) {
+    const { maxSessions } = this.limits
+    if (
+      maxSessions !== undefined &&
+      this.transports.size + this.opening >= maxSessions
+    ) {
+      refuseSession(res, maxSessions)
+      return undefined
+    }
+    this.opening++
+    try {
+      // Its client's server: as the library's serverProcess hook chose.
+      const source = forClient(this.source, req)
+      const supply = localSupply(source, this.children, this.logger)
+      const admission = supply && admitSession(supply, res)
+      if (supply && !admission) return undefined
+      return await this.open(req, res, admission, source)
+    } finally {
+      this.opening--
+    }
   }
 
   /** A POST: to a session we hold, or an initialize request opening one. */
@@ -148,14 +196,20 @@ export class StatefulSessions {
     const sessionId = req.headers['mcp-session-id'] as string | undefined
     let transport: StreamableHTTPServerTransport
 
-    if (sessionId && this.transports.has(sessionId)) {
+    if (
+      sessionId &&
+      this.transports.has(sessionId) &&
+      belongs(this.transports.get(sessionId)!, req)
+    ) {
       // Reuse existing transport
       transport = this.transports.get(sessionId)!
       this.liveness.get(sessionId)?.requestStarted()
       // Increment session access count
       this.counter?.inc(sessionId, 'POST request for existing session')
     } else if (!sessionId && isInitializeRequest(req.body)) {
-      transport = await this.open(res)
+      const opened = await this.admit(req, res)
+      if (!opened) return
+      transport = opened
     } else {
       rejectSession(res, sessionId)
       return
@@ -180,7 +234,10 @@ export class StatefulSessions {
       res.status(400).send('Invalid or missing session ID')
       return
     }
-    if (!this.transports.has(sessionId)) {
+    if (
+      !this.transports.has(sessionId) ||
+      !belongs(this.transports.get(sessionId)!, req)
+    ) {
       // Unknown session id -> 404 so the client re-initializes instead of
       // retrying a dead id. See rejectSession for the spec citation.
       res.status(404).send('Session not found')

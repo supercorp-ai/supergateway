@@ -7,6 +7,8 @@ import type {
   JSONRPCRequest,
 } from '@modelcontextprotocol/sdk/types.js'
 import { Logger } from '../types.js'
+import type { ServerHooks } from './hooks.js'
+import type { OwnedChildProcesses } from './ownedChildProcesses.js'
 import { getVersion } from './getVersion.js'
 import { CancellableRequests } from './cancellableRequests.js'
 import { errorResponse, resultResponse } from './bridgeResponses.js'
@@ -28,11 +30,15 @@ export interface BridgeLifecycle {
   register(cleanup?: () => Promise<void>): void
   exit(code: number): void
   /**
-   * Given only by the library, whose process outlives the bridge: told how
-   * to stop the bridge in place, with stdin and stdout left to the process.
-   * The command line never stops a bridge but by exiting.
+   * Told how to stop the bridge in place, with stdin and stdout left to the
+   * process: the library's `close()`. The command line never stops a bridge
+   * but by exiting.
    */
   stopWith?(stop: () => Promise<void>): void
+  /** Told which server processes the bridge owns, for `status()`. */
+  owns?(children: OwnedChildProcesses): void
+  /** The library's message hook, bound to this server, if it has one. */
+  message?: ServerHooks['message']
 }
 
 /**
@@ -100,6 +106,7 @@ export function bridgeStdioMessages<Attempt extends object>(
     failed,
     send,
     toolNames,
+    hook,
   }: {
     label: string
     logger: Logger
@@ -115,11 +122,42 @@ export function bridgeStdioMessages<Attempt extends object>(
     // once that reply has been written.
     failed: (err: unknown, attempt: Attempt) => (() => void) | void
     send: () => ((message: JSONRPCMessage) => Promise<void>) | undefined
+    /** The library's message hook: what the client says is asked first. */
+    hook?: ServerHooks['message']
   },
 ) {
   const inFlight = new CancellableRequests(logger)
+  // What the client is sent, shown to the library's hook if there is one.
+  const reply = (message: object) => {
+    void hook?.('toClient', message as JSONRPCMessage)
+    return JSON.stringify(message) + '\n'
+  }
+  // The hook's decisions, one message after another, so none overtakes
+  // another; what happens after each decision runs as it always has.
+  let decided: Promise<unknown> = Promise.resolve()
+  const refused = async (
+    message: JSONRPCMessage,
+    hook: NonNullable<ServerHooks['message']>,
+  ) => {
+    const turn = decided.then(() => hook('toServer', message))
+    decided = turn
+    const refusal = await turn
+    // An answer to the server is never refused: the server is waiting.
+    if (!refusal || !('method' in message)) return false
+    if ('id' in message)
+      process.stdout.write(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: message.id,
+          error: { code: refusal.code ?? -32000, message: refusal.message },
+        }) + '\n',
+      )
+    return true
+  }
 
   const handleStdioMessage = async (message: JSONRPCMessage) => {
+    // Without a hook nothing waits: the command line's bridge is as it was.
+    if (hook && (await refused(message, hook))) return
     const isRequest = 'method' in message && 'id' in message
     if (isRequest) {
       logger.info(`Stdio → ${label}:`, message)
@@ -127,7 +165,7 @@ export function bridgeStdioMessages<Attempt extends object>(
       // goes on under the server's own name.
       const sent = toolNames?.inbound(message) ?? { forward: message }
       if ('reply' in sent) {
-        process.stdout.write(JSON.stringify(sent.reply) + '\n')
+        process.stdout.write(reply(sent.reply))
         return
       }
       const req = sent.forward as JSONRPCRequest
@@ -143,7 +181,7 @@ export function bridgeStdioMessages<Attempt extends object>(
         if (signal.aborted) return
         logger.error('Request error:', err)
         const written = failed(err, attempt)
-        const line = JSON.stringify(errorResponse(req, err)) + '\n'
+        const line = reply(errorResponse(req, err))
         if (written) process.stdout.write(line, written)
         else process.stdout.write(line)
         return
@@ -161,7 +199,7 @@ export function bridgeStdioMessages<Attempt extends object>(
           : (result as object),
       )
       logger.info('Response:', response)
-      process.stdout.write(JSON.stringify(response) + '\n')
+      process.stdout.write(reply(response))
     } else if (!inFlight.cancel(message)) {
       await relayClientMessage({ message, send: send(), label, logger })
     }

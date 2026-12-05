@@ -288,6 +288,9 @@ test(
       { env: { A: 1 } },
       { key: 5 },
       'a string',
+      // Neither an object nor anything with keys of its own.
+      7,
+      true,
       { env: 'a string' },
       ['an array'],
       { envs: { A: 'misspelt' } },

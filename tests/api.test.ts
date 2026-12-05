@@ -736,6 +736,31 @@ for (const [flag, output] of [
     },
   )
 
+for (const [flag, output] of [
+  ['sse', 'sse'],
+  ['streamableHttp', 'streamableHttp'],
+] as const)
+  test(
+    `a { ${flag}: url } bridge on stdio closed by its caller lets go of stdin`,
+    options,
+    async (t) => {
+      const upstream = await started(t, {
+        stdio: mockCommand,
+        outputTransport: output,
+        ...local,
+      })
+      // Closed at once, with stdin still open: its process has nothing left
+      // to wait for, and ends by itself.
+      const gateway = onStdio(
+        { [flag]: upstream.servers[0].url },
+        { CLOSE: '1' },
+      )
+      t.after(() => gateway.child.kill())
+      assert.deepEqual(await gateway.exited, { code: 0, signal: null })
+      assert.match(gateway.stderr(), /closed\n$/)
+    },
+  )
+
 test(
   'a remote Streamable HTTP server never reached closes the gateway',
   options,

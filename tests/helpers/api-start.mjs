@@ -29,5 +29,7 @@ if (process.env.STATUS_AFTER_MS)
     () => console.error(`status ${JSON.stringify(gateway.status())}`),
     Number(process.env.STATUS_AFTER_MS),
   ).unref()
+// CLOSE=1: the caller closes it at once, with stdin still open.
+if (process.env.CLOSE) await gateway.close()
 await gateway.closed
 console.error('closed')

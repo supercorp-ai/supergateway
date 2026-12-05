@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
-import { createServer } from 'node:net'
+import { createServer, connect } from 'node:net'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -604,6 +604,62 @@ test(
   },
 )
 
+test(
+  'close() does not wait for a request whose body never ends',
+  options,
+  async (t) => {
+    let seen = false
+    const gateway = await startSupergateway(
+      { stdio: mockCommand, outputTransport: 'streamableHttp', ...local },
+      {
+        onRequest: () => {
+          seen = true
+        },
+      },
+    )
+    const socket = connect(gateway.port!, '127.0.0.1')
+    socket.on('error', () => {})
+    // Were it left open, the gateway could close only once this client goes.
+    t.after(() => socket.destroy())
+    const ended = new Promise((resolve) => socket.once('close', resolve))
+    socket.write(
+      'POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n' +
+        'Content-Length: 100\r\n\r\n{',
+    )
+    while (!seen) await delay(10)
+    const closing = gateway.close()
+    await ended
+    await closing
+  },
+)
+
+test(
+  'exitWithProcess stops watching once the gateway is closed',
+  options,
+  async (t) => {
+    const launcher = spawn(process.execPath, [
+      '-e',
+      'setTimeout(() => {}, 60000)',
+    ])
+    await new Promise((resolve) => launcher.once('spawn', resolve))
+    // The watcher's checks, run by hand: only setInterval is mocked.
+    t.mock.timers.enable({ apis: ['setInterval'] })
+    const { lines, logger } = recording()
+    const gateway = await startSupergateway(
+      { stdio: mockCommand, ...local, exitWithProcess: launcher.pid },
+      { logger },
+    )
+    await gateway.close()
+    launcher.kill()
+    await new Promise((resolve) => launcher.once('exit', resolve))
+    t.mock.timers.tick(1000)
+    assert.ok(
+      !lines.some((line) => /exited\. Closing/.test(line)),
+      lines.join('\n'),
+    )
+  },
+)
+
 test('configOf: the config the flags stand for, nothing redacted', async () => {
   assert.deepEqual(
     await configOf({
@@ -792,6 +848,27 @@ test(
     assert.deepEqual(await gateway.exited, { code: 0, signal: null })
     assert.equal(deletes, 1)
     assert.doesNotMatch(gateway.stderr(), /Failed to end the upstream session/)
+  },
+)
+
+test(
+  'close() leaves stdin without the listener the bridge added',
+  options,
+  async (t) => {
+    const upstream = await started(t, {
+      stdio: mockCommand,
+      outputTransport: 'sse',
+      ...local,
+    })
+    const gateway = onStdio(
+      { sse: upstream.servers[0].url },
+      { CLOSE_AT_ONCE: '1' },
+    )
+    assert.deepEqual(await gateway.exited, { code: 0, signal: null })
+    const [, before, after] = /end listeners (\d+) (\d+)/.exec(
+      gateway.stderr(),
+    )!
+    assert.equal(after, before, gateway.stderr())
   },
 )
 

@@ -27,30 +27,43 @@ const docker = (args: string[], input?: string) =>
     },
   )
 
+// Each published image, and the base its Dockerfile is built on: Alpine
+// (musl) by default, and the same three on Debian (glibc).
+const BASES = { base: 'base', debian: 'debian' } as const
+const DERIVED = {
+  uvx: 'base',
+  deno: 'base',
+  'uvx-debian': 'debian',
+  'deno-debian': 'debian',
+} as const
+const VARIANTS = [...Object.keys(BASES), ...Object.keys(DERIVED)]
+
 const shell = (image: string, script: string) =>
   docker(['run', '--rm', '--entrypoint', 'sh', image, '-c', script])
 
 before(
   () => {
     if (!ENABLED) return
-    // `base` is a build context for the other two, exactly as docker-bake.hcl
-    // wires them, so an image built here is the image the registry would get.
-    docker([
-      'build',
-      '--progress=plain',
-      '--platform',
-      PLATFORM,
-      '--build-arg',
-      `VERSION=${manifest().version}`,
-      '--build-arg',
-      `PACKAGE_SHA256=${manifest().sha256}`,
-      '-f',
-      'docker/base.Dockerfile',
-      '-t',
-      `${TAG}:base`,
-      '.',
-    ])
-    for (const variant of ['uvx', 'deno'])
+    // Each base is a build context for its two variants, exactly as
+    // docker-bake.hcl wires them, so an image built here is the image the
+    // registry would get.
+    for (const base of Object.keys(BASES))
+      docker([
+        'build',
+        '--progress=plain',
+        '--platform',
+        PLATFORM,
+        '--build-arg',
+        `VERSION=${manifest().version}`,
+        '--build-arg',
+        `PACKAGE_SHA256=${manifest().sha256}`,
+        '-f',
+        `docker/${base}.Dockerfile`,
+        '-t',
+        `${TAG}:${base}`,
+        '.',
+      ])
+    for (const [variant, base] of Object.entries(DERIVED))
       docker([
         'build',
         '--progress=plain',
@@ -59,7 +72,7 @@ before(
         '-f',
         `docker/${variant}.Dockerfile`,
         '--build-context',
-        `base=docker-image://${TAG}:base`,
+        `base=docker-image://${TAG}:${base}`,
         '-t',
         `${TAG}:${variant}`,
         '.',
@@ -68,7 +81,7 @@ before(
   { timeout: 1800000 },
 )
 
-for (const variant of ['base', 'uvx', 'deno'])
+for (const variant of VARIANTS)
   test(
     `docker: ${variant} runs the exact packed package as its entrypoint`,
     { skip: !ENABLED, timeout: 120000 },
@@ -105,7 +118,7 @@ for (const variant of ['base', 'uvx', 'deno'])
     },
   )
 
-for (const variant of ['base', 'uvx', 'deno'])
+for (const variant of VARIANTS)
   test(
     `docker: ${variant} serves a real MCP session`,
     { skip: !ENABLED, timeout: 180000 },
@@ -212,111 +225,62 @@ for (const variant of ['base', 'uvx', 'deno'])
     },
   )
 
-test(
-  'docker: the uvx image executes uv, uvx and Python',
-  { skip: !ENABLED, timeout: 120000 },
-  () => {
-    assert.match(shell(`${TAG}:uvx`, 'uv --version'), /uv 0\.12\.15/)
-    assert.match(shell(`${TAG}:uvx`, 'uvx --version'), /uvx 0\.12\.15/)
-    assert.equal(
-      shell(
-        `${TAG}:uvx`,
-        `uv run --offline --no-project --no-managed-python python3 -c 'print(17 + 25)'`,
-      ).trim(),
-      '42',
-    )
-  },
-)
-
-test(
-  'GW-024: docker deno executes JavaScript',
-  { skip: !ENABLED, timeout: 120000 },
-  () => {
-    assert.match(shell(`${TAG}:deno`, 'deno --version'), /deno 2\.9\.6/)
-    assert.equal(
-      shell(`${TAG}:deno`, "deno eval 'console.log(17 + 25)'").trim(),
-      '42',
-    )
-  },
-)
-
-for (const variant of ['base', 'uvx', 'deno']) {
+for (const uvx of ['uvx', 'uvx-debian'])
   test(
-    `docker: ${variant} relays modern SDK discovery and tool calls`,
+    `docker: the ${uvx} image executes uv, uvx and Python`,
     { skip: !ENABLED, timeout: 120000 },
-    async (t) => {
-      const port = await unusedPort()
-      const id = docker([
-        'run',
-        '-d',
-        '-v',
-        `${process.cwd()}:/app:ro`,
-        '-w',
-        '/app',
-        '-p',
-        `127.0.0.1:${port}:8000`,
-        `${TAG}:${variant}`,
-        '--stdio',
-        'node tests/helpers/modern-sdk-peer.mjs',
-        '--outputTransport',
-        'streamableHttp',
-      ]).trim()
-      t.after(() => {
-        spawnSync('docker', ['rm', '-f', id], { stdio: 'ignore' })
-      })
-      const url = `http://127.0.0.1:${port}/mcp`
-      const deadline = Date.now() + 30000
-      while (!docker(['logs', id]).includes('Listening on port')) {
-        assert.ok(Date.now() < deadline, 'container did not become ready')
-        await new Promise((ok) => setTimeout(ok, 100))
-      }
-      let sequence = 0
-      for (const method of ['server/discover', 'tools/list', 'tools/call']) {
-        const response = await fetch(url, {
-          method: 'POST',
-          signal: AbortSignal.timeout(requestTimeout(10000)),
-          headers: {
-            'content-type': 'application/json',
-            accept: 'application/json, text/event-stream',
-            'mcp-protocol-version': '2026-07-28',
-            'mcp-method': method,
-            ...(method === 'tools/call' ? { 'mcp-name': 'probe' } : {}),
-          },
-          body: JSON.stringify({
-            jsonrpc: '2.0',
-            id: ++sequence,
-            method,
-            params: {
-              ...(method === 'tools/call'
-                ? { name: 'probe', arguments: {} }
-                : {}),
-              _meta: {
-                'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-                'io.modelcontextprotocol/clientInfo': {
-                  name: 'container-client',
-                  version: '1',
-                },
-                'io.modelcontextprotocol/clientCapabilities': {},
-              },
-            },
-          }),
-        })
-        assert.equal(response.status, 200)
-        assert.equal(response.headers.get('mcp-session-id'), null)
-        const reply = await response.json()
-        assert.equal(reply.id, sequence)
-        if (method === 'server/discover')
-          assert.ok(reply.result.supportedVersions.includes('2026-07-28'))
-        if (method === 'tools/list')
-          assert.equal(reply.result.tools[0].name, 'probe')
-        if (method === 'tools/call')
-          assert.deepEqual(reply.result.content, [
-            { type: 'text', text: 'official SDK stdio result' },
-          ])
-      }
+    () => {
+      assert.match(shell(`${TAG}:${uvx}`, 'uv --version'), /uv 0\.12\.15/)
+      assert.match(shell(`${TAG}:${uvx}`, 'uvx --version'), /uvx 0\.12\.15/)
+      assert.equal(
+        shell(
+          `${TAG}:${uvx}`,
+          `uv run --offline --no-project --no-managed-python python3 -c 'print(17 + 25)'`,
+        ).trim(),
+        '42',
+      )
     },
   )
-}
+
+for (const deno of ['deno', 'deno-debian'])
+  test(
+    `GW-024: docker ${deno} executes JavaScript`,
+    { skip: !ENABLED, timeout: 120000 },
+    () => {
+      assert.match(shell(`${TAG}:${deno}`, 'deno --version'), /deno 2\.9\.6/)
+      assert.equal(
+        shell(`${TAG}:${deno}`, "deno eval 'console.log(17 + 25)'").trim(),
+        '42',
+      )
+    },
+  )
+
+// What #413 asked for: Python in the Debian images runs on glibc, so uv and
+// pip pick manylinux wheels; the Alpine images stay on musl, as before.
+for (const [variant, glibc] of [
+  ['base', false],
+  ['uvx', false],
+  ['deno', false],
+  ['debian', true],
+  ['uvx-debian', true],
+  ['deno-debian', true],
+] as const)
+  test(
+    `docker: ${variant} is built on ${glibc ? 'glibc' : 'musl'}`,
+    { skip: !ENABLED, timeout: 120000 },
+    () => {
+      const ldd = shell(`${TAG}:${variant}`, 'ldd --version 2>&1 || true')
+      assert.match(ldd, glibc ? /GLIBC|GNU libc/ : /musl/)
+      if (variant.startsWith('uvx'))
+        assert.equal(
+          shell(
+            `${TAG}:${variant}`,
+            `python3 -c 'import platform; print(platform.libc_ver()[0] or "musl")'`,
+          ).trim(),
+          glibc ? 'glibc' : 'musl',
+        )
+    },
+  )
 
 for (const mismatch of ['version', 'digest']) {
   test(

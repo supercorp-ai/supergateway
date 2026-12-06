@@ -625,13 +625,12 @@ gh attestation verify supergateway-linux-x64.tar.gz -R supercorp-ai/supergateway
 **Docker images.** These steps apply to images released after 4.4.0. Older images carry build provenance but no signature or SBOM.
 
 - Each image is signed with cosign, keyless, by the publishing workflow.
-- The signatures are kept in `ghcr.io/supercorp-ai/supergateway-signatures`, so the image repositories' tags are unchanged.
+- Each signature is stored beside its image, as a `sha256-<digest>.sig` tag in the same repository. If a script picks the newest tag by sorting every tag, filter those out.
 - Each image carries full build provenance and, from then on, an SBOM of every package inside.
 
 ```bash
 # The signature: made by this repository's publishing workflow
-COSIGN_REPOSITORY=ghcr.io/supercorp-ai/supergateway-signatures \
-  cosign verify supercorp/supergateway:uvx \
+cosign verify supercorp/supergateway:uvx \
   --certificate-identity-regexp '^https://github.com/supercorp-ai/supergateway/\.github/workflows/docker-publish\.yaml@refs/' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 

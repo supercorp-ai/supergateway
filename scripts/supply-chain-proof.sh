@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Proof that signing and SBOMs (beside the full provenance 4.4.0 already had)
-# change nothing for anyone who pulls our images. Run in CI against a throwaway registry on localhost:5000
+# change nothing for anyone who pulls our images: the images and every
+# existing tag stay as they were; signing adds only its standard .sig tags. Run in CI against a throwaway registry on localhost:5000
 # (a container named kind-registry), with an ephemeral key, so nothing is
 # published anywhere. Needs: docker buildx, crane, cosign (v2 on PATH),
 # COSIGN3 (path to a cosign v3 binary), podman, skopeo, kind, kubectl, jq,
@@ -73,22 +74,31 @@ for t in $targets; do
   echo "$t: same layers and config with and without attestations"
 done
 
-step "Sign into a separate repository: the image repository's tags do not change"
-crane ls "$REG/supergateway" | sort > tags-before.txt
+step "Sign beside each image, the standard way: only .sig tags are added"
+tag_digests() { # every tag and the digest it points to
+  crane ls "$REG/supergateway" | sort | while read -r tag; do
+    echo "$tag $(crane digest "$REG/supergateway:$tag")"
+  done
+}
+tag_digests > tags-before.txt
 cat tags-before.txt
 dir=$(mktemp -d)
 (cd "$dir" && COSIGN_PASSWORD= cosign generate-key-pair >/dev/null)
-export COSIGN_REPOSITORY=$REG/supergateway-signatures
+expected=()
 for t in $targets; do
   digest=$(crane digest "$REG/supergateway:$t")
+  expected+=("${digest/:/-}.sig")
   COSIGN_PASSWORD= cosign sign --yes --key "$dir/cosign.key" --tlog-upload=false \
     --allow-insecure-registry --allow-http-registry "$REG/supergateway@$digest" >/dev/null
 done
-crane ls "$REG/supergateway" | sort > tags-after.txt
-diff tags-before.txt tags-after.txt || { echo "signing added tags to the image repository"; exit 1; }
-signatures=$(crane ls "$REG/supergateway-signatures" | grep -c '\.sig$')
-[ "$signatures" -eq "$(echo $targets | wc -w)" ] || { echo "expected one signature per image, found $signatures"; exit 1; }
-echo "Image tags unchanged; $signatures signatures in the signatures repository"
+tag_digests > tags-after.txt
+# Every tag there before points where it did.
+grep -vxFf tags-after.txt tags-before.txt && { echo "signing moved or removed a tag"; exit 1; }
+# What was added is exactly one sha256-<digest>.sig per image.
+added=$( (grep -vxFf tags-before.txt tags-after.txt || true) | awk '{print $1}' | sort)
+[ "$added" = "$(printf '%s\n' "${expected[@]}" | sort -u)" ] ||
+  { echo "unexpected tags added:"; echo "$added"; exit 1; }
+echo "No tag moved; added only:"; echo "$added"
 
 step "Both cosign v2 and v3 verify them; an unsigned image fails"
 for t in $targets; do
@@ -102,7 +112,6 @@ if cosign verify --key "$dir/cosign.pub" --insecure-ignore-tlog --allow-insecure
   --allow-http-registry "$REG/plain:base" >/dev/null 2>&1; then
   echo "an unsigned image verified"; exit 1
 fi
-unset COSIGN_REPOSITORY
 
 session() { # a real MCP initialize against a gateway on this port
   for _ in $(seq 1 60); do

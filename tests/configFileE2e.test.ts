@@ -1,7 +1,13 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 import type { Readable } from 'node:stream'
@@ -543,6 +549,59 @@ test(
       initialize(),
     )
     assert.deepEqual(instructions(messages[0]).argv, argv)
+  },
+)
+
+// A script that forwards its arguments with %*, as npx.cmd does, has cmd.exe
+// read them a second time. Arguments that try to end their quotes there, run
+// another command, expand a variable or escape the closing quote with
+// backslashes still reach the server exactly as written, one argument each.
+test(
+  '"command" running a launcher script: arguments cannot break out of their quotes',
+  options,
+  async (t) => {
+    const bin = mkdtempSync(join(tmpdir(), 'sg-bin-'))
+    t.after(() => rmSync(bin, { recursive: true, force: true, maxRetries: 10 }))
+    const marker = join(bin, 'ran')
+    if (process.platform === 'win32')
+      writeFileSync(join(bin, 'envpeer.cmd'), `@"${node}" "${envPeer}" %*\r\n`)
+    else
+      writeFileSync(
+        join(bin, 'envpeer'),
+        `#!/bin/sh\nexec "${node}" "${envPeer}" "$@"\n`,
+        { mode: 0o755 },
+      )
+    const pathKey =
+      Object.keys(process.env).find((key) => key.toUpperCase() === 'PATH') ??
+      'PATH'
+    const argv = [
+      `" & type nul > "${marker}" & "`,
+      'x\\\\" --extra',
+      'ends\\\\',
+      '%OS%',
+      '!OS!',
+      'last',
+    ]
+    const { port } = await serve(
+      t,
+      {
+        mcpServers: {
+          peer: {
+            command: 'envpeer',
+            args: argv,
+            outputTransport: 'streamableHttp',
+          },
+        },
+      },
+      [],
+      { [pathKey]: `${bin}${delimiter}${process.env[pathKey]}` },
+    )
+    const { messages } = await rpc(
+      `http://127.0.0.1:${port}/peer/mcp`,
+      initialize(),
+    )
+    assert.deepEqual(instructions(messages[0]).argv, argv)
+    assert.equal(existsSync(marker), false, 'an argument ran a command')
   },
 )
 

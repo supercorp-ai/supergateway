@@ -1,0 +1,20 @@
+# A Render Blueprint: deploys the published image on a free web service.
+# See "Render (free)" in README.md. Change the server in dockerCommand.
+services:
+  - type: web
+    name: supergateway
+    runtime: image
+    image:
+      url: docker.io/supercorp/supergateway:4.4.0-uvx
+    plan: free
+    # Starts with `supergateway`: Render runs this in place of the image's
+    # entrypoint. Render's PORT is 10000.
+    dockerCommand: supergateway --stdio "uvx mcp-server-fetch" --outputTransport streamableHttp --stateful --port 10000 --healthEndpoint /healthz
+    healthCheckPath: /healthz
+    envVars:
+      - key: PORT
+        value: '10000'
+      # Clients send it as `Authorization: Bearer <key>`. Copy it from the
+      # service's Environment page.
+      - key: SUPERGATEWAY_API_KEY
+        generateValue: true

@@ -9,3 +9,5 @@ npm-shrinkwrap.json
 **/cache/**
 # Helm templates are Go templates, not YAML Prettier can read.
 charts/*/templates/**
+# Drafts for aqua-registry, kept in its own style
+docs/packaging/aqua/

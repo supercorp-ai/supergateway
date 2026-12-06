@@ -245,7 +245,7 @@ npx -y supergateway --config servers.json
   - `tools` keeps using the server's own names. A tool whose name is another's new name is left out, with a line in the log, and that name calls the renamed one.
   - A rename of a tool the server doesn't have is logged once.
 - **`path`** serves a server somewhere other than `/<name>`. A name that can't be part of a URL needs one. The gateway refuses to start if a server's URL would be answered by another server or by the gateway's own `healthEndpoint`.
-- **`port`, `host`, `logLevel`, `logFormat`, `exitWithProcess`** and the top-level `healthEndpoint` are the gateway's own. A top-level `healthEndpoint` answers for the whole gateway; one on a server is under that server's path. With `"healthCheck": "server"`, a server's own health endpoints check that server; the gateway's stay `"ok"` while the gateway is up, so one failing server doesn't fail the whole gateway.
+- **`port`, `host`, `logLevel`, `logFormat`, `exitWithProcess`** and the top-level `healthEndpoint` are the gateway's own. A top-level `healthEndpoint` answers for the whole gateway; one on a server is under that server's path. With `"healthCheck": "server"`, a server's own health endpoints check that server; with two or more servers, the gateway's stay `"ok"` while the gateway is up, so one failing server doesn't fail the whole gateway. A file with one server runs as that server alone, as its command line would, so there the top-level endpoints check it too.
 - **`apiKey`** on a server locks that server only, and replaces a top-level `apiKey`. An empty list is refused; to leave one server without a key, set `apiKey` on the servers that need one instead of at the top level. Keys from `--apiKey`, `--apiKeyFile` or `SUPERGATEWAY_API_KEY` lock every server.
 - **`"disabled": true`** skips a server. Keys only clients use (`autoApprove`, `timeout`, `disabledTools`, ...) are warned about and ignored. Any other unknown key is an error that suggests the closest known one.
 - **`${VAR}`**, `${VAR:-default}` and `${env:VAR}` are replaced from the environment in every value except a `stdio` command line, which the shell expands itself. A variable that isn't set is an error. `$$` is a literal `$`.
@@ -873,7 +873,7 @@ npx -y supergateway@4.4.0 --config servers.json --host 127.0.0.1 --port 8000 \
     --healthEndpoint /healthz --exitWithProcess "$$" < /dev/null
 ```
 
-Wait until `/healthz` answers `ok` before connecting. From the next release, `--port 0` also works here: the `Listening on port N` line gives the port.
+Wait until `/healthz` answers `ok` before connecting. From the next release, `--port 0` also works here: the `Listening on port N` line gives the port, and with `--logFormat json` the line with `"event": "listening"` gives each server's URL as data (see `--logFormat`).
 
 ## Using with Claude Desktop (SSE → stdio mode)
 

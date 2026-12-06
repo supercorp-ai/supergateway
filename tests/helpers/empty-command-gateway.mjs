@@ -1,7 +1,7 @@
 // Exercise the public library entry points in their own process because they
-// own signal handlers.
-import { stdioToWs } from '../../dist/gateways/stdioToWs.js'
-import { stdioToStatelessStreamableHttp } from '../../dist/gateways/stdioToStatelessStreamableHttp.js'
+// own signal handlers. Deep imports by the package name, as dependents use them.
+import { stdioToWs } from 'supergateway/dist/gateways/stdioToWs.js'
+import { stdioToStatelessStreamableHttp } from 'supergateway/dist/gateways/stdioToStatelessStreamableHttp.js'
 
 const args = {
   stdioCmd: '',

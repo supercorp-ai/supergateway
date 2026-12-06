@@ -70,6 +70,7 @@ Still on 3.4.3? A typical 3.x command line works unchanged. [Coming from 3.x](do
 - **[Standalone executables](#without-node-standalone-executables)** with Node built in, and a Homebrew formula (4.2.0).
 - **[Debian (glibc) images](#debian-glibc-images)**: `debian`, `uvx-debian` and `deno-debian` (next release).
 - **[Signed images](#verifying-what-you-downloaded)** with an SBOM (next release).
+- **[A Helm chart](#kubernetes-helm)** set up by a config file (next release).
 - **[Recipes](#recipes)** for a gateway per user, a reverse proxy, Docker and Kubernetes, Docker Compose, systemd, a Windows service, Render's free plan, and starting it from code.
 
 ## stdio → SSE
@@ -633,6 +634,36 @@ docker build -f docker/base.Dockerfile -t supergateway \
 docker run -it --rm -p 8000:8000 supergateway --stdio "npx -y @modelcontextprotocol/server-filesystem ."
 ```
 
+### Kubernetes (Helm)
+
+(next release) A Helm chart runs the same images. Its values hold a [config file](#several-servers-from-a-config-file), under `config`:
+
+```yaml
+# values.yaml
+config:
+  outputTransport: streamableHttp
+  healthEndpoint: /healthz
+  healthCheck: server
+  mcpServers:
+    fetch:
+      command: uvx
+      args: [mcp-server-fetch]
+image:
+  variant: uvx
+apiKey:
+  existingSecret: mcp-keys # a Secret with the keys under `api-keys`, one per line
+```
+
+```bash
+helm install mcp oci://ghcr.io/supercorp-ai/charts/supergateway -f values.yaml
+```
+
+Clients in the cluster use `http://mcp-supergateway/fetch/mcp` with a key.
+
+- The chart's version is the Supergateway version it runs. Release candidates are pre-release chart versions: Helm installs them only with `--version` or `--devel`.
+- The config's top-level `healthEndpoint` is the readiness probe. The other values are only about Kubernetes: the image variant, API keys from a Secret, the Service, an Ingress, resources and scheduling. The pod runs as the images' non-root `node` user.
+- The chart is signed like the images. See its [README](charts/supergateway/README.md) for every value and how to verify it.
+
 ## Verifying what you downloaded
 
 Everything we publish can be traced to the exact commit and GitHub workflow that built it. You don't have to check, and nothing changes if you don't. These steps are for anyone who wants to, or whose company requires it.
@@ -772,7 +803,7 @@ docker run -d --name mcp-fetch -p 8000:8000 -e SUPERGATEWAY_API_KEY="$MCP_API_KE
 - `docker stop` sends SIGTERM. The gateway stops each server process (SIGTERM, then SIGKILL after 5 seconds) and exits with code 0, within Docker's default 10 seconds.
 - Started without `-i`, the container has no stdin to close, so the gateway keeps running (see [Shutdown](#shutdown)).
 
-In Kubernetes, the same image with a readiness probe that checks the server:
+In Kubernetes, the same image with a readiness probe that checks the server (from the next release, the [Helm chart](#kubernetes-helm) sets this up from a config file):
 
 ```yaml
 apiVersion: v1

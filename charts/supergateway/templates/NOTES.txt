@@ -1,0 +1,14 @@
+Supergateway serves the servers in your config at
+http://{{ include "supergateway.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }},
+each under its own path. The pod's log lists each server's URL:
+
+  kubectl logs --namespace {{ .Release.Namespace }} deployment/{{ include "supergateway.fullname" . }}
+
+To reach them from this machine at http://localhost:8000:
+
+  kubectl port-forward --namespace {{ .Release.Namespace }} service/{{ include "supergateway.fullname" . }} 8000:{{ .Values.service.port }}
+{{- if not (or .Values.apiKey.keys .Values.apiKey.existingSecret) }}
+
+No apiKey is set: anything that can reach the Service can use the servers
+the config gives no key of their own.
+{{- end }}

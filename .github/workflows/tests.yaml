@@ -860,6 +860,64 @@ jobs:
       - name: Prove it
         run: bash scripts/supply-chain-proof.sh
 
+  # The Helm chart, with Helm 3 and Helm 4: its templates checked by
+  # tests/helmChart.test.ts (helm lint, what each value renders to, and the
+  # gateway accepting the config it renders), then scripts/helm-chart-proof.sh
+  # installs it in kind with an image built from this checkout, serves MCP
+  # through its Service and upgrades it, starting from the last published
+  # chart once there is one. Nothing is pulled from Docker Hub or published.
+  helm:
+    name: Helm chart / Helm ${{ matrix.helm }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - helm: 3.22.1
+            sha256: 896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea
+          - helm: 4.3.2
+            sha256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Install Helm ${{ matrix.helm }}, checked against its pinned checksum
+        env:
+          HELM_VERSION: ${{ matrix.helm }}
+          HELM_SHA256: ${{ matrix.sha256 }}
+        run: |
+          set -euo pipefail
+          curl -fsSLo helm.tar.gz "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz"
+          echo "${HELM_SHA256}  helm.tar.gz" | sha256sum -c -
+          tar -xzf helm.tar.gz linux-amd64/helm
+          install -m 755 linux-amd64/helm "$RUNNER_TEMP/helm"
+          echo "HELM=$RUNNER_TEMP/helm" >> "$GITHUB_ENV"
+      - name: Build
+        run: npm run build
+      - name: Check the templates
+        timeout-minutes: 5
+        env:
+          RUN_HELM_TESTS: '1'
+        run: node --import tsx --test tests/helmChart.test.ts
+      - name: Pack exact package
+        run: npm run pack:release
+      - name: Install, serve and upgrade in kind
+        timeout-minutes: 15
+        run: bash scripts/helm-chart-proof.sh
+      - name: Stop the rest of the run (this job failed)
+        if: failure()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
+
   # The one check branch protection requires: every job above, each matrix
   # part included, passed. A required check is an exact job name, so it
   # cannot follow the parts' names as their number changes; this one stays.
@@ -882,6 +940,7 @@ jobs:
       - node18
       - docker
       - supply-chain
+      - helm
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

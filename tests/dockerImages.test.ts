@@ -27,30 +27,43 @@ const docker = (args: string[], input?: string) =>
     },
   )
 
+// Each published image, and the base its Dockerfile is built on: Alpine
+// (musl) by default, and the same three on Debian (glibc).
+const BASES = { base: 'base', debian: 'debian' } as const
+const DERIVED = {
+  uvx: 'base',
+  deno: 'base',
+  'uvx-debian': 'debian',
+  'deno-debian': 'debian',
+} as const
+const VARIANTS = [...Object.keys(BASES), ...Object.keys(DERIVED)]
+
 const shell = (image: string, script: string) =>
   docker(['run', '--rm', '--entrypoint', 'sh', image, '-c', script])
 
 before(
   () => {
     if (!ENABLED) return
-    // `base` is a build context for the other two, exactly as docker-bake.hcl
-    // wires them, so an image built here is the image the registry would get.
-    docker([
-      'build',
-      '--progress=plain',
-      '--platform',
-      PLATFORM,
-      '--build-arg',
-      `VERSION=${manifest().version}`,
-      '--build-arg',
-      `PACKAGE_SHA256=${manifest().sha256}`,
-      '-f',
-      'docker/base.Dockerfile',
-      '-t',
-      `${TAG}:base`,
-      '.',
-    ])
-    for (const variant of ['uvx', 'deno'])
+    // Each base is a build context for its two variants, exactly as
+    // docker-bake.hcl wires them, so an image built here is the image the
+    // registry would get.
+    for (const base of Object.keys(BASES))
+      docker([
+        'build',
+        '--progress=plain',
+        '--platform',
+        PLATFORM,
+        '--build-arg',
+        `VERSION=${manifest().version}`,
+        '--build-arg',
+        `PACKAGE_SHA256=${manifest().sha256}`,
+        '-f',
+        `docker/${base}.Dockerfile`,
+        '-t',
+        `${TAG}:${base}`,
+        '.',
+      ])
+    for (const [variant, base] of Object.entries(DERIVED))
       docker([
         'build',
         '--progress=plain',
@@ -59,7 +72,7 @@ before(
         '-f',
         `docker/${variant}.Dockerfile`,
         '--build-context',
-        `base=docker-image://${TAG}:base`,
+        `base=docker-image://${TAG}:${base}`,
         '-t',
         `${TAG}:${variant}`,
         '.',
@@ -68,7 +81,7 @@ before(
   { timeout: 1800000 },
 )
 
-for (const variant of ['base', 'uvx', 'deno'])
+for (const variant of VARIANTS)
   test(
     `docker: ${variant} runs the exact packed package as its entrypoint`,
     { skip: !ENABLED, timeout: 120000 },
@@ -105,7 +118,7 @@ for (const variant of ['base', 'uvx', 'deno'])
     },
   )
 
-for (const variant of ['base', 'uvx', 'deno'])
+for (const variant of VARIANTS)
   test(
     `docker: ${variant} serves a real MCP session`,
     { skip: !ENABLED, timeout: 180000 },
@@ -212,35 +225,64 @@ for (const variant of ['base', 'uvx', 'deno'])
     },
   )
 
-test(
-  'docker: the uvx image executes uv, uvx and Python',
-  { skip: !ENABLED, timeout: 120000 },
-  () => {
-    assert.match(shell(`${TAG}:uvx`, 'uv --version'), /uv 0\.12\.15/)
-    assert.match(shell(`${TAG}:uvx`, 'uvx --version'), /uvx 0\.12\.15/)
-    assert.equal(
-      shell(
-        `${TAG}:uvx`,
-        `uv run --offline --no-project --no-managed-python python3 -c 'print(17 + 25)'`,
-      ).trim(),
-      '42',
-    )
-  },
-)
+for (const uvx of ['uvx', 'uvx-debian'])
+  test(
+    `docker: the ${uvx} image executes uv, uvx and Python`,
+    { skip: !ENABLED, timeout: 120000 },
+    () => {
+      assert.match(shell(`${TAG}:${uvx}`, 'uv --version'), /uv 0\.12\.15/)
+      assert.match(shell(`${TAG}:${uvx}`, 'uvx --version'), /uvx 0\.12\.15/)
+      assert.equal(
+        shell(
+          `${TAG}:${uvx}`,
+          `uv run --offline --no-project --no-managed-python python3 -c 'print(17 + 25)'`,
+        ).trim(),
+        '42',
+      )
+    },
+  )
 
-test(
-  'GW-024: docker deno executes JavaScript',
-  { skip: !ENABLED, timeout: 120000 },
-  () => {
-    assert.match(shell(`${TAG}:deno`, 'deno --version'), /deno 2\.9\.6/)
-    assert.equal(
-      shell(`${TAG}:deno`, "deno eval 'console.log(17 + 25)'").trim(),
-      '42',
-    )
-  },
-)
+for (const deno of ['deno', 'deno-debian'])
+  test(
+    `GW-024: docker ${deno} executes JavaScript`,
+    { skip: !ENABLED, timeout: 120000 },
+    () => {
+      assert.match(shell(`${TAG}:${deno}`, 'deno --version'), /deno 2\.9\.6/)
+      assert.equal(
+        shell(`${TAG}:${deno}`, "deno eval 'console.log(17 + 25)'").trim(),
+        '42',
+      )
+    },
+  )
 
-for (const variant of ['base', 'uvx', 'deno']) {
+// What #413 asked for: Python in the Debian images runs on glibc, so uv and
+// pip pick manylinux wheels; the Alpine images stay on musl, as before.
+for (const [variant, glibc] of [
+  ['base', false],
+  ['uvx', false],
+  ['deno', false],
+  ['debian', true],
+  ['uvx-debian', true],
+  ['deno-debian', true],
+] as const)
+  test(
+    `docker: ${variant} is built on ${glibc ? 'glibc' : 'musl'}`,
+    { skip: !ENABLED, timeout: 120000 },
+    () => {
+      const ldd = shell(`${TAG}:${variant}`, 'ldd --version 2>&1 || true')
+      assert.match(ldd, glibc ? /GLIBC|GNU libc/ : /musl/)
+      if (variant.startsWith('uvx'))
+        assert.equal(
+          shell(
+            `${TAG}:${variant}`,
+            `python3 -c 'import platform; print(platform.libc_ver()[0] or "musl")'`,
+          ).trim(),
+          glibc ? 'glibc' : 'musl',
+        )
+    },
+  )
+
+for (const variant of VARIANTS) {
   test(
     `docker: ${variant} relays modern SDK discovery and tool calls`,
     { skip: !ENABLED, timeout: 120000 },
@@ -317,6 +359,65 @@ for (const variant of ['base', 'uvx', 'deno']) {
     },
   )
 }
+
+// Switching an Alpine image for its Debian counterpart keeps what servers
+// rely on: a system trust store, and the deno image's Deno settings.
+for (const variant of VARIANTS)
+  test(
+    `docker: ${variant} has the system CA store`,
+    { skip: !ENABLED, timeout: 120000 },
+    () => {
+      assert.equal(
+        shell(
+          `${TAG}:${variant}`,
+          'test -s /etc/ssl/certs/ca-certificates.crt && echo trusted',
+        ).trim(),
+        'trusted',
+      )
+    },
+  )
+
+test(
+  'docker: deno-debian has the Deno settings and cache directory of deno',
+  { skip: !ENABLED, timeout: 120000 },
+  () => {
+    const deno = (image: string) =>
+      (
+        JSON.parse(
+          docker([
+            'image',
+            'inspect',
+            '--format',
+            '{{json .Config.Env}}',
+            image,
+          ]),
+        ) as string[]
+      )
+        .filter((entry) => entry.startsWith('DENO_'))
+        .sort()
+    assert.equal(deno(`${TAG}:deno`).length, 4)
+    assert.deepEqual(deno(`${TAG}:deno-debian`), deno(`${TAG}:deno`))
+    const owner = 'stat -c %u:%g /deno-dir'
+    assert.equal(
+      shell(`${TAG}:deno-debian`, owner),
+      shell(`${TAG}:deno`, owner),
+    )
+    assert.equal(
+      docker([
+        'run',
+        '--rm',
+        '--user',
+        'node',
+        '--entrypoint',
+        'sh',
+        `${TAG}:deno-debian`,
+        '-c',
+        'deno eval \'console.log(Deno.env.get("DENO_DIR"))\' && test -w /deno-dir && echo writable',
+      ]).trim(),
+      '/deno-dir/\nwritable',
+    )
+  },
+)
 
 for (const mismatch of ['version', 'digest']) {
   test(

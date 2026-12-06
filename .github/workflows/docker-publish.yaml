@@ -12,6 +12,11 @@ on:
         type: choice
         options: [next, latest]
         default: next
+      images:
+        description: Which images to build and push. A release builds all; if only the Debian ones failed, publish those alone and the Alpine tags stay as they are.
+        type: choice
+        options: [all, debian-images]
+        default: all
   push:
     tags:
       - 'v*.*.*'
@@ -87,8 +92,9 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build & push (Bake)
-        id: bake
+      - name: Build & push the Alpine images (Bake)
+        id: bake_alpine
+        if: ${{ inputs.images != 'debian-images' }}
         uses: docker/bake-action@5be5f02ff8819ecd3092ea6b2e6261c31774f2b4 # v6.10.0
         env:
           VERSION: ${{ steps.release.outputs.version }}
@@ -96,6 +102,28 @@ jobs:
         with:
           source: .
           files: docker-bake.hcl
+          targets: alpine-images
+          push: true
+          set: |
+            *.args.VERSION=${{ steps.release.outputs.version }}
+            *.args.PACKAGE_SHA256=${{ env.PACKAGE_SHA256 }}
+            *.labels.org.opencontainers.image.title=Supergateway
+            *.labels.org.opencontainers.image.version=${{ steps.release.outputs.version }}
+            *.labels.org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            *.cache-from=type=gha
+            *.cache-to=type=gha,mode=max
+
+      # Only after every Alpine image is out: see docker-bake.hcl.
+      - name: Build & push the Debian images (Bake)
+        id: bake_debian
+        uses: docker/bake-action@5be5f02ff8819ecd3092ea6b2e6261c31774f2b4 # v6.10.0
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          CHANNEL: ${{ steps.release.outputs.channel }}
+        with:
+          source: .
+          files: docker-bake.hcl
+          targets: debian-images
           push: true
           set: |
             *.args.VERSION=${{ steps.release.outputs.version }}
@@ -109,13 +137,17 @@ jobs:
       # What was pushed, by digest: the same index goes to Docker Hub and GHCR,
       # so one signature and one attestation cover both. Only entries with a
       # digest: bake adds others (build warnings) beside the targets.
+      # Runs even if the Debian images failed, so the Alpine ones still get
+      # signed.
       - name: The digests pushed
         id: digests
+        if: ${{ !cancelled() && steps.bake_alpine.outcome != 'failure' }}
         env:
-          METADATA: ${{ steps.bake.outputs.metadata }}
+          ALPINE: ${{ steps.bake_alpine.outputs.metadata || '{}' }}
+          DEBIAN: ${{ steps.bake_debian.outputs.metadata || '{}' }}
         run: |
           set -euo pipefail
-          echo "$METADATA" | jq -r 'to_entries[] | select(.value | type == "object" and has("containerimage.digest")) | "\(.value["containerimage.digest"]) \(.key)"' | tee digests.txt
+          jq -s 'add' <(echo "$ALPINE") <(echo "$DEBIAN") | jq -r 'to_entries[] | select(.value | type == "object" and has("containerimage.digest")) | "\(.value["containerimage.digest"]) \(.key)"' | tee digests.txt
           test -s digests.txt
           { echo 'digests<<EOF'; cat digests.txt; echo EOF; } >> "$GITHUB_OUTPUT"
 
@@ -125,6 +157,7 @@ jobs:
   sign:
     name: Sign and attest the pushed images
     needs: publish
+    if: ${{ !cancelled() && needs.publish.outputs.digests != '' }}
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: read

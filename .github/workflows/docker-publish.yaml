@@ -85,7 +85,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build & push (Bake)
+      - name: Build & push the Alpine images (Bake)
         uses: docker/bake-action@v6
         env:
           VERSION: ${{ steps.release.outputs.version }}
@@ -93,6 +93,27 @@ jobs:
         with:
           source: .
           files: docker-bake.hcl
+          targets: alpine-images
+          push: true
+          set: |
+            *.args.VERSION=${{ steps.release.outputs.version }}
+            *.args.PACKAGE_SHA256=${{ env.PACKAGE_SHA256 }}
+            *.labels.org.opencontainers.image.title=Supergateway
+            *.labels.org.opencontainers.image.version=${{ steps.release.outputs.version }}
+            *.labels.org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            *.cache-from=type=gha
+            *.cache-to=type=gha,mode=max
+
+      # Only after every Alpine image is out: see docker-bake.hcl.
+      - name: Build & push the Debian images (Bake)
+        uses: docker/bake-action@v6
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          CHANNEL: ${{ steps.release.outputs.channel }}
+        with:
+          source: .
+          files: docker-bake.hcl
+          targets: debian-images
           push: true
           set: |
             *.args.VERSION=${{ steps.release.outputs.version }}

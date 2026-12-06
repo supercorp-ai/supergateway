@@ -772,16 +772,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
 
-  # The three published images are a shipping surface nothing else checks. The
+  # The six published images (Alpine and Debian) are a shipping surface nothing else checks. The
   # publish workflow builds and pushes them without asserting anything about
   # what came out, which is how `:deno` came to contain no Deno (GW-024).
   #
-  # Not part of `npm test`: building three images takes minutes, and none of it
+  # Not part of `npm test`: building six images takes minutes, and none of it
   # depends on the working tree the way the suite does.
   docker:
     name: Candidate images / ${{ matrix.arch }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -800,7 +800,7 @@ jobs:
       - name: Pack exact package
         run: npm run pack:release
       - name: Check the images
-        timeout-minutes: 18
+        timeout-minutes: 36
         env:
           RUN_DOCKER_TESTS: '1'
           DOCKER_TEST_PLATFORM: linux/${{ matrix.arch }}

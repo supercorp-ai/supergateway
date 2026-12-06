@@ -34,7 +34,7 @@ npx -y supergateway --stdio "uvx mcp-server-git"
 - **`--header "x-user-id: 123"`**: Add one or more headers (stdio→SSE, stdio→Streamable HTTP, SSE→stdio, or Streamable HTTP→stdio mode; can be used multiple times). With a local server they go on the gateway's responses; with a remote one (`--sse`, `--streamableHttp`) they are sent to the remote server
 - **`--oauth2Bearer "some-access-token"`**: Adds an `Authorization` header with the provided Bearer token
 - **`--logLevel debug | info | none`**: Controls logging level (default: `info`). Use `debug` for more verbose logs, `none` to suppress all logs except the [startup warnings](#security).
-- **`--logFormat text | json`**: Log line format (default: `text`). `json` writes one JSON object per line with `time`, `level`, `msg` and, when a log call carries values, `data`, for ELK and similar log pipelines. Logs go to the same streams as `text`, so stdio output still carries only MCP messages. Once the port is open, the line with `"event": "listening"` gives the bound port and each server's URL, so a script started with `--port 0` can read where to connect instead of parsing text (next release):
+- **`--logFormat text | json`**: Log line format (default: `text`). `json` writes one JSON object per line with `time`, `level`, `msg` and, when a log call carries values, `data`, for ELK and similar log pipelines. Logs go to the same streams as `text`, so stdio output still carries only MCP messages. Once the port is open, the line with `"event": "listening"` gives the bound port and each server's URL, so a script started with `--port 0` can read where to connect instead of parsing text (4.5.0):
 
   ```text
   {"time":"…","level":"info","msg":"Listening on port 51234","event":"listening","data":{"port":51234,"servers":[{"name":"default","path":"/","outputTransport":"sse","url":"http://localhost:51234/sse"}]}}
@@ -57,20 +57,20 @@ npx -y supergateway --stdio "uvx mcp-server-git"
 
 ## What's new since 3.x
 
-Still on 3.4.3? A typical 3.x command line works unchanged. [Coming from 3.x](docs/coming-from-3x.md) lists what you could notice when you upgrade, and which workarounds you can drop. "(next release)" marks what is on `main` but not yet published.
+Still on 3.4.3? A typical 3.x command line works unchanged. [Coming from 3.x](docs/coming-from-3x.md) lists what you could notice when you upgrade, and which workarounds you can drop.
 
 - **Several servers on one port** from a [config file](#several-servers-from-a-config-file) in the `mcpServers` format clients use (4.2.0), or [combined into one MCP server](#combining-servers-on-one-url) (4.2.0).
 - **[`--apiKey`](#requiring-an-api-key)** to require a key from clients (4.2.0), and **`--host`** to choose the address to listen on (4.2.0). See [Security](#security).
 - **Health endpoints that check the server**: `--healthCheck server` answers `503` with the reason when the server can't start or answer (4.2.0). See [Docker and Kubernetes](#docker-and-kubernetes).
 - **Tool names**: `--toolPrefix` and `--tools` (4.2.0), and `--toolName` or [`toolNames`](#several-servers-from-a-config-file) to rename single tools (4.4.0).
-- **A server process per client**: each SSE and WebSocket connection gets its own (4.1.0). [Sharing and pooling processes](#server-processes), with [which servers can be shared](#which-servers-can-be-shared) (next release).
+- **A server process per client**: each SSE and WebSocket connection gets its own (4.1.0). [Sharing and pooling processes](#server-processes), with [which servers can be shared](#which-servers-can-be-shared) (4.5.0).
 - **`--logFormat json`**: one JSON object per log line (4.2.0).
 - **Remote servers over any transport**: `--sse` and `--streamableHttp` served over SSE, WebSocket or Streamable HTTP ([details](#remote-server--sse-ws-or-streamable-http), 4.2.0).
-- **A library API**: [`startSupergateway`](#from-code), with [status](#status) and [hooks](#hooks) (next release).
+- **A library API**: [`startSupergateway`](#from-code), with [status](#status) and [hooks](#hooks) (4.5.0).
 - **[Standalone executables](#without-node-standalone-executables)** with Node built in, and a Homebrew formula (4.2.0).
-- **[Debian (glibc) images](#debian-glibc-images)**: `debian`, `uvx-debian` and `deno-debian` (next release).
-- **[Signed images](#verifying-what-you-downloaded)** with an SBOM (next release).
-- **[A Helm chart](#kubernetes-helm)** set up by a config file (next release).
+- **[Debian (glibc) images](#debian-glibc-images)**: `debian`, `uvx-debian` and `deno-debian` (4.5.0).
+- **[Signed images](#verifying-what-you-downloaded)** with an SBOM (4.5.0).
+- **[A Helm chart](#kubernetes-helm)** set up by a config file (4.5.0).
 - **[Recipes](#recipes)** for a gateway per user, a reverse proxy, Docker and Kubernetes, Docker Compose, systemd, a Windows service, Render's free plan, and starting it from code.
 
 ## stdio → SSE
@@ -636,7 +636,7 @@ docker run -it --rm -p 8000:8000 supergateway --stdio "npx -y @modelcontextproto
 
 ### Kubernetes (Helm)
 
-(next release) A Helm chart runs the same images. Its values hold a [config file](#several-servers-from-a-config-file), under `config`:
+(4.5.0) A Helm chart runs the same images. Its values hold a [config file](#several-servers-from-a-config-file), under `config`:
 
 ```yaml
 # values.yaml
@@ -743,7 +743,7 @@ npx -y supergateway --config users.json
 - Alice's client uses `http://localhost:8000/alice/mcp` with her key. Only her key is accepted there, and only Bob's at `/bob/mcp`.
 - Each user's server process gets that user's `env` on top of the gateway's own environment. So the tokens are written in the file, not passed as `${VAR}`: a variable in the gateway's environment would reach every user's server.
 - Adding a user means editing the file and restarting. For users who come and go, run a gateway per user instead (a process or container each, with `--stdio`, `--apiKey` and only that user's token in its environment) and route to it.
-- No flag or config key takes credentials from a client's request yet. From code, the [`serverProcess` hook](#hooks) can (next release).
+- No flag or config key takes credentials from a client's request yet. From code, the [`serverProcess` hook](#hooks) can (4.5.0).
 
 ### Behind a reverse proxy
 
@@ -798,12 +798,12 @@ docker run -d --name mcp-fetch -p 8000:8000 -e SUPERGATEWAY_API_KEY="$MCP_API_KE
   --healthEndpoint /healthz
 ```
 
-- The tags are `<version>`, `<version>-uvx` and `<version>-deno`, and from the next release `<version>-debian`, `<version>-uvx-debian` and `<version>-deno-debian` for servers that need glibc.
+- The tags are `<version>`, `<version>-uvx` and `<version>-deno`, and from 4.5.0 `<version>-debian`, `<version>-uvx-debian` and `<version>-deno-debian` for servers that need glibc.
 - The gateway listens on every interface unless `--host` says otherwise, which a container needs. `--host 127.0.0.1` inside a container would accept connections from that container only.
 - `docker stop` sends SIGTERM. The gateway stops each server process (SIGTERM, then SIGKILL after 5 seconds) and exits with code 0, within Docker's default 10 seconds.
 - Started without `-i`, the container has no stdin to close, so the gateway keeps running (see [Shutdown](#shutdown)).
 
-In Kubernetes, the same image with a readiness probe that checks the server (from the next release, the [Helm chart](#kubernetes-helm) sets this up from a config file):
+In Kubernetes, the same image with a readiness probe that checks the server (from 4.5.0, the [Helm chart](#kubernetes-helm) sets this up from a config file):
 
 ```yaml
 apiVersion: v1
@@ -1068,7 +1068,7 @@ The button creates the service in [render.yaml](render.yaml) on [Render](https:/
 
 ### From your own program
 
-When a program starts the gateway: a test suite, a desktop app, an agent. With the library (next release), there is no free-port helper or log to read:
+When a program starts the gateway: a test suite, a desktop app, an agent. With the library (4.5.0), there is no free-port helper or log to read:
 
 ```js
 import { startSupergateway } from 'supergateway'
@@ -1104,7 +1104,7 @@ npx -y supergateway@4.4.0 --config servers.json --host 127.0.0.1 --port 8000 \
     --healthEndpoint /healthz --exitWithProcess "$$" < /dev/null
 ```
 
-Wait until `/healthz` answers `ok` before connecting. From the next release, `--port 0` also works here: the `Listening on port N` line gives the port, and with `--logFormat json` the line with `"event": "listening"` gives each server's URL as data (see `--logFormat`).
+Wait until `/healthz` answers `ok` before connecting. From 4.5.0, `--port 0` also works here: the `Listening on port N` line gives the port, and with `--logFormat json` the line with `"event": "listening"` gives each server's URL as data (see `--logFormat`).
 
 ## Using with Claude Desktop (SSE → stdio mode)
 
@@ -1208,6 +1208,8 @@ In stdio→SSE mode only the path of `--baseUrl` reaches clients: `--baseUrl htt
 
 ## Contributors
 
+- [@iyuzhang](https://github.com/iyuzhang)
+- [@Jaketdaniels](https://github.com/Jaketdaniels)
 - [@majokr](https://github.com/majokr)
 - [@mangeshraut712](https://github.com/mangeshraut712)
 - [@tannisroot](https://github.com/tannisroot)

@@ -2,7 +2,7 @@
 
 This page is for anyone still on Supergateway 3.x (most often 3.4.3, or an unpinned `npx -y supergateway` installed before 4.0.0 came out in September 2026). It lists what you could notice when you upgrade, the workarounds you can drop, and how to move.
 
-Features marked "(next release)" are on `main` but not yet in a published version. Everything else names the version it arrived in.
+Each feature names the version it arrived in.
 
 ## The short version
 
@@ -31,7 +31,7 @@ Now:
 - The server starts when a client connects, not when the gateway starts. Its startup errors and stderr show up in the log at the first connection.
 - A `GET /sse` used as a readiness probe now starts and stops a server process each time. Use a [health endpoint](#workarounds-you-can-drop) instead.
 
-If you relied on every client sharing one server, see [Server processes](../README.md#server-processes): `"processSharing": "all"` shares one process between clients again (next release).
+If you relied on every client sharing one server, see [Server processes](../README.md#server-processes): `"processSharing": "all"` shares one process between clients again (4.5.0).
 
 Stdio→Streamable HTTP already ran a process per request (stateless) or per session (stateful) in 3.4.3, and still does.
 
@@ -65,7 +65,7 @@ Now the gateway keeps running (4.1.0). The client whose server exited has its ca
 
 - `WARNING: No API key is set` on stderr when the gateway listens where other machines can reach it and has no key (4.2.2), and `WARNING: Neither --cors nor an API key is set` for stdio→WS (4.2.3). Both print even with `--logLevel none`, and change nothing else. `--apiKey` turns both off; `--host 127.0.0.1` turns off the first.
 - A flag the gateway doesn't know is warned about (`Ignored unknown option --keepAlive (see --help)`), and the gateway starts as before (4.2.0). 3.4.3 ignored it without a word. Flags that didn't exist in 3.4.3 now take effect: a leftover `--host 127.0.0.1` in a container's command line now limits the gateway to the container's own loopback.
-- The `Listening on port N` line is unchanged. With `--port 0` it now gives the port the system picked, instead of `0` (next release). With `--logFormat json`, that line also has `"event": "listening"` and the port and each server's URL as `data` (next release).
+- The `Listening on port N` line is unchanged. With `--port 0` it now gives the port the system picked, instead of `0` (4.5.0). With `--logFormat json`, that line also has `"event": "listening"` and the port and each server's URL as `data` (4.5.0).
 - `--logLevel debug` honours `NO_COLOR` (4.2.2).
 
 ### HTTP details
@@ -81,7 +81,7 @@ Now the gateway keeps running (4.1.0). The client whose server exited has its ca
 These apply only to requests a browser makes: clients that aren't browsers send no `Origin` and are never affected. The last two apply only without an API key.
 
 - With `--cors` and a list of origins, a page from another origin can't open a WebSocket either (4.2.3).
-- Without a key, a gateway reached on a loopback address refuses a browser's same-origin request for a name that isn't this machine's (DNS rebinding), with `403` (4.3.0; one more case is covered in the next release). A page served through a tunnel or reverse proxy on this machine, under that same name, is allowed with `--cors` and its origin. See [Behind a reverse proxy](../README.md#behind-a-reverse-proxy).
+- Without a key, a gateway reached on a loopback address refuses a browser's same-origin request for a name that isn't this machine's (DNS rebinding), with `403` (4.3.0; one more case is covered in 4.5.0). A page served through a tunnel or reverse proxy on this machine, under that same name, is allowed with `--cors` and its origin. See [Behind a reverse proxy](../README.md#behind-a-reverse-proxy).
 - Without `--cors` or a key, a page on another site can't open a WebSocket to the gateway on loopback (4.3.0, tightened in 4.4.0).
 
 See [Security](../README.md#security) for what is refused and what isn't.
@@ -90,28 +90,28 @@ See [Security](../README.md#security) for what is refused and what isn't.
 
 - The images run Node 24 (4.4.0). The 3.4.3 images ran Node 20. The official `@modelcontextprotocol/server-*` packages now need Node 24, so on Node 20 `npx -y` picked up their old releases.
 - Each image installs the exact published package, checked by its checksum, and `supergateway --version` in it is that version.
-- The tags are the same as before (`latest`, `base`, `uvx`, `deno`, and `<version>`, `<version>-uvx`, `<version>-deno`), plus Debian (glibc) variants (next release). There are no `4` or `4.4` tags: pin an exact version.
+- The tags are the same as before (`latest`, `base`, `uvx`, `deno`, and `<version>`, `<version>-uvx`, `<version>-deno`), plus Debian (glibc) variants (4.5.0). There are no `4` or `4.4` tags: pin an exact version.
 
 ## Workarounds you can drop
 
-| On 3.x you may have                                                                      | Now                                                                                                                                                                                                             |
-| ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A patch for the crash when a second SSE client connects                                  | Fixed (4.0.0). Each connection has its own server (4.1.0)                                                                                                                                                       |
-| A patch for the unhandled rejection that killed the gateway when a client disconnected   | Fixed (4.0.0)                                                                                                                                                                                                   |
-| One gateway per server, started by a script, or a container or sidecar per server        | [`--config`](../README.md#several-servers-from-a-config-file): several servers on one port, each at `/<name>` (4.2.0). Or [combined](../README.md#combining-servers-on-one-url) into one MCP server (4.2.0)     |
-| An auth proxy in front of the gateway                                                    | [`--apiKey`, `--apiKeyFile` or `SUPERGATEWAY_API_KEY`](../README.md#requiring-an-api-key) (4.2.0)                                                                                                               |
-| A firewall rule or `-p 127.0.0.1:8000:8000` because there was no way to bind one address | `--host 127.0.0.1` (4.2.0)                                                                                                                                                                                      |
-| Sleeps, scraping the log, TCP probes, or probing `/sse` or `/message` to see it's up     | `--healthEndpoint /healthz` (every network mode), and `--healthCheck server` to check that the server itself starts and answers (4.2.0). From code, `startSupergateway` resolves once it listens (next release) |
-| Shell quoting in `--stdio`, or `env K=V` in front of the command                         | A [config file](../README.md#several-servers-from-a-config-file) with `command`, `args`, `env` and `cwd`, run without a shell (4.2.0)                                                                           |
-| A free-port helper                                                                       | `--port 0`, and read `Listening on port N`, or with `--logFormat json` the `"event": "listening"` line, which lists each server's URL (next release). From code, `gateway.port` (next release)                  |
-| Killing the server's process group yourself, or a watchdog for orphaned servers          | The gateway stops each server's whole process group or tree (4.0.0, Windows 4.2.1), and `--exitWithProcess <pid>` (4.2.0)                                                                                       |
-| Parsing text logs                                                                        | `--logFormat json`: one JSON object per line (4.2.0)                                                                                                                                                            |
-| A proxy that renames or hides tools                                                      | `--toolPrefix` and `--tools` (4.2.0), `--toolName` or [`toolNames`](../README.md#several-servers-from-a-config-file) (4.4.0)                                                                                    |
-| A wrapper that serves a remote server over SSE or WebSocket                              | `--sse` or `--streamableHttp` with any `--outputTransport` (4.2.0). See [Remote server → SSE, WS or Streamable HTTP](../README.md#remote-server--sse-ws-or-streamable-http)                                     |
-| Raised client timeouts for long calls through a bridge                                   | No 60-second cut-off any more (4.1.0)                                                                                                                                                                           |
-| Importing files from `supergateway/dist/`, or a copy of the source                       | `import { startSupergateway } from 'supergateway'`, with [status](../README.md#status) and [hooks](../README.md#hooks) (next release). The `dist/` files dependents import keep working                         |
-| A custom image for servers that need glibc                                               | The `debian`, `uvx-debian` and `deno-debian` images (next release)                                                                                                                                              |
-| Installing Node only to run the gateway                                                  | [Standalone executables and Homebrew](../README.md#without-node-standalone-executables) (4.2.0)                                                                                                                 |
+| On 3.x you may have                                                                      | Now                                                                                                                                                                                                         |
+| ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A patch for the crash when a second SSE client connects                                  | Fixed (4.0.0). Each connection has its own server (4.1.0)                                                                                                                                                   |
+| A patch for the unhandled rejection that killed the gateway when a client disconnected   | Fixed (4.0.0)                                                                                                                                                                                               |
+| One gateway per server, started by a script, or a container or sidecar per server        | [`--config`](../README.md#several-servers-from-a-config-file): several servers on one port, each at `/<name>` (4.2.0). Or [combined](../README.md#combining-servers-on-one-url) into one MCP server (4.2.0) |
+| An auth proxy in front of the gateway                                                    | [`--apiKey`, `--apiKeyFile` or `SUPERGATEWAY_API_KEY`](../README.md#requiring-an-api-key) (4.2.0)                                                                                                           |
+| A firewall rule or `-p 127.0.0.1:8000:8000` because there was no way to bind one address | `--host 127.0.0.1` (4.2.0)                                                                                                                                                                                  |
+| Sleeps, scraping the log, TCP probes, or probing `/sse` or `/message` to see it's up     | `--healthEndpoint /healthz` (every network mode), and `--healthCheck server` to check that the server itself starts and answers (4.2.0). From code, `startSupergateway` resolves once it listens (4.5.0)    |
+| Shell quoting in `--stdio`, or `env K=V` in front of the command                         | A [config file](../README.md#several-servers-from-a-config-file) with `command`, `args`, `env` and `cwd`, run without a shell (4.2.0)                                                                       |
+| A free-port helper                                                                       | `--port 0`, and read `Listening on port N`, or with `--logFormat json` the `"event": "listening"` line, which lists each server's URL (4.5.0). From code, `gateway.port` (4.5.0)                            |
+| Killing the server's process group yourself, or a watchdog for orphaned servers          | The gateway stops each server's whole process group or tree (4.0.0, Windows 4.2.1), and `--exitWithProcess <pid>` (4.2.0)                                                                                   |
+| Parsing text logs                                                                        | `--logFormat json`: one JSON object per line (4.2.0)                                                                                                                                                        |
+| A proxy that renames or hides tools                                                      | `--toolPrefix` and `--tools` (4.2.0), `--toolName` or [`toolNames`](../README.md#several-servers-from-a-config-file) (4.4.0)                                                                                |
+| A wrapper that serves a remote server over SSE or WebSocket                              | `--sse` or `--streamableHttp` with any `--outputTransport` (4.2.0). See [Remote server → SSE, WS or Streamable HTTP](../README.md#remote-server--sse-ws-or-streamable-http)                                 |
+| Raised client timeouts for long calls through a bridge                                   | No 60-second cut-off any more (4.1.0)                                                                                                                                                                       |
+| Importing files from `supergateway/dist/`, or a copy of the source                       | `import { startSupergateway } from 'supergateway'`, with [status](../README.md#status) and [hooks](../README.md#hooks) (4.5.0). The `dist/` files dependents import keep working                            |
+| A custom image for servers that need glibc                                               | The `debian`, `uvx-debian` and `deno-debian` images (4.5.0)                                                                                                                                                 |
+| Installing Node only to run the gateway                                                  | [Standalone executables and Homebrew](../README.md#without-node-standalone-executables) (4.2.0)                                                                                                             |
 
 ## How to upgrade
 
@@ -129,16 +129,16 @@ npm install supergateway@4.4.0
 
 **Docker.** Replace `3.4.3` (or `latest`) with the version, on Docker Hub or GHCR:
 
-| Image                           | Pinned tag                                     |
-| ------------------------------- | ---------------------------------------------- |
-| Node only                       | `supercorp/supergateway:4.4.0`                 |
-| With uv/uvx                     | `supercorp/supergateway:4.4.0-uvx`             |
-| With Deno                       | `supercorp/supergateway:4.4.0-deno`            |
-| Debian, glibc (next release)    | `supercorp/supergateway:<version>-debian`      |
-| Debian with uv (next release)   | `supercorp/supergateway:<version>-uvx-debian`  |
-| Debian with Deno (next release) | `supercorp/supergateway:<version>-deno-debian` |
+| Image                    | Pinned tag                                     |
+| ------------------------ | ---------------------------------------------- |
+| Node only                | `supercorp/supergateway:4.4.0`                 |
+| With uv/uvx              | `supercorp/supergateway:4.4.0-uvx`             |
+| With Deno                | `supercorp/supergateway:4.4.0-deno`            |
+| Debian, glibc (4.5.0)    | `supercorp/supergateway:<version>-debian`      |
+| Debian with uv (4.5.0)   | `supercorp/supergateway:<version>-uvx-debian`  |
+| Debian with Deno (4.5.0) | `supercorp/supergateway:<version>-deno-debian` |
 
-`ghcr.io/supercorp-ai/supergateway` has the same tags. `latest`, `uvx`, `deno` and, from the next release, `debian`, `uvx-debian` and `deno-debian` move to each new release. The Debian images are for servers that need glibc, such as Python packages with only `manylinux` wheels; see [Debian (glibc) images](../README.md#debian-glibc-images). From the next release, images are signed; see [Verifying what you downloaded](../README.md#verifying-what-you-downloaded).
+`ghcr.io/supercorp-ai/supergateway` has the same tags. `latest`, `uvx`, `deno` and, from 4.5.0, `debian`, `uvx-debian` and `deno-debian` move to each new release. The Debian images are for servers that need glibc, such as Python packages with only `manylinux` wheels; see [Debian (glibc) images](../README.md#debian-glibc-images). From 4.5.0, images are signed; see [Verifying what you downloaded](../README.md#verifying-what-you-downloaded).
 
 **After upgrading,** check:
 

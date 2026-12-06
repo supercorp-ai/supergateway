@@ -1,5 +1,20 @@
 # Changelog
 
+## 4.5.0-rc.1
+
+Upgrading from 4.4.0. A library API, shared and pooled server processes, Debian images, signed images and a Helm chart. Command lines and config files that work on 4.4.0 work the same, except a port the gateway can't listen on, and a browser request with `Origin: null` to a loopback gateway under a name that isn't this machine's. No defaults change.
+
+- **A library API.** `import { startSupergateway } from 'supergateway'` takes the CLI's flags or a config file and returns the gateway, with `close()`, `status()` (state, port, and each server's connections, health and processes), hooks to see or refuse requests and messages, and `serverProcess` to give each client's process its own env (#411, #414, #415). Deep imports of `supergateway/dist/...` keep working.
+- **Sharing and pooling server processes.** In a config file, `"processSharing": "sequential"` reuses warm processes one client at a time, and `"all"` shares them between clients, with `maxProcesses`, `minProcesses`, `processIdleTimeout`, `maxQueuedRequests` and `queueTimeout`. The default stays a process per client (#415).
+- **`--port 0`** logs the port the gateway bound instead of `0`, and with `--logFormat json` the listening line has `"event": "listening"`, the port and each server's URL (#410, #421).
+- **Ports out of range.** A `--port` or config-file port the gateway can't listen on is refused at startup with a message, instead of crashing when it listens. Bridges, which don't listen, are unchanged (#407 by @iyuzhang; #409).
+- **`Origin: null`.** Without a key, a gateway reached on a loopback address now applies its rebinding check to a same-origin request whose browser sends `Origin: null`, as it already did for other origins. `--cors` with the page's origin, `null` or `*` still allows it (#408; reported by @Jaketdaniels).
+- **Windows launcher scripts.** cross-spawn 7.1.2: arguments given to a `.cmd` or `.bat` server command in a config file can no longer break out of their quotes (#424).
+- **`close()`** returns after the processes it ended have reported their exit, up to two seconds (#426).
+- **Docker images.** Debian (glibc) variants `debian`, `uvx-debian` and `deno-debian`, for servers that need glibc (#417; asked for by @tannisroot). Images are signed with cosign and carry an SBOM and full provenance (#418, #419).
+- **A Helm chart** at `oci://ghcr.io/supercorp-ai/charts/supergateway`, set up by a config file in its values, and signed (#422).
+- **Docs.** Coming from 3.x, and recipes for Docker Compose, systemd, a Windows service, Render's free plan and mise (#420, #423).
+
 ## 4.4.0
 
 Upgrading from 4.3.1. Tools can be renamed one by one; two narrower defaults for web pages and config files; Docker images on Node 24. Nothing changes for clients unless they use a renamed tool, a page on a public address, or a config file with a remote server. No defaults change otherwise.

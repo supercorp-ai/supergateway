@@ -30,9 +30,8 @@ jobs:
     permissions:
       contents: read
       packages: write
-      # Keyless signing and attestations: GitHub's OIDC token, no stored keys.
-      id-token: write
-      attestations: write
+    outputs:
+      digests: ${{ steps.digests.outputs.digests }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -108,14 +107,46 @@ jobs:
             *.cache-to=type=gha,mode=max
 
       # What was pushed, by digest: the same index goes to Docker Hub and GHCR,
-      # so one signature and one attestation cover both.
+      # so one signature and one attestation cover both. Only entries with a
+      # digest: bake adds others (build warnings) beside the targets.
       - name: The digests pushed
+        id: digests
         env:
           METADATA: ${{ steps.bake.outputs.metadata }}
         run: |
           set -euo pipefail
-          echo "$METADATA" | jq -r 'to_entries[] | "\(.value["containerimage.digest"]) \(.key)"' | tee digests.txt
+          echo "$METADATA" | jq -r 'to_entries[] | select(.value | type == "object" and has("containerimage.digest")) | "\(.value["containerimage.digest"]) \(.key)"' | tee digests.txt
           test -s digests.txt
+          { echo 'digests<<EOF'; cat digests.txt; echo EOF; } >> "$GITHUB_OUTPUT"
+
+  # Its own job: if signing or verifying fails (Sigstore down, the signatures
+  # package not yet public), "Re-run failed jobs" signs the same digests again
+  # without rebuilding or re-pushing a single tag.
+  sign:
+    name: Sign and attest the pushed images
+    needs: publish
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write
+      # Keyless signing and attestations: GitHub's OIDC token, no stored keys.
+      id-token: write
+      attestations: write
+    steps:
+      - name: Login to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: The digests to sign
+        env:
+          DIGESTS: ${{ needs.publish.outputs.digests }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$DIGESTS" | tee digests.txt
+          test -n "$DIGESTS"
           # Subject lines for the attestation, in sha256sum form: each image
           # under both of the names it is pulled by.
           awk '{ sub(/^sha256:/, "", $1); print $1 "  docker.io/supercorp/supergateway"; print $1 "  ghcr.io/supercorp-ai/supergateway" }' digests.txt > subjects.txt

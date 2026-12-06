@@ -594,17 +594,22 @@ Everything we publish can be traced to the exact commit and GitHub workflow that
 npm audit signatures
 ```
 
-**Standalone executables.** Each archive is listed in the release's `SHA256SUMS` and has a build attestation. Releases after 4.4.0 also carry `sbom.spdx.json`, the list of npm packages the executables bundle:
+**Standalone executables.** Each archive is listed in the release's `SHA256SUMS` and has a build attestation. For releases after 4.4.0, each archive also has an attested SBOM, the list of npm packages the executables bundle:
 
 ```bash
 gh attestation verify supergateway-linux-x64.tar.gz -R supercorp-ai/supergateway
+
+# The SBOM attested to it
+gh attestation verify supergateway-linux-x64.tar.gz -R supercorp-ai/supergateway \
+  --predicate-type https://spdx.dev/Document/v2.3 --format json \
+  --jq '.[0].verificationResult.statement.predicate'
 ```
 
-**Docker images.** These steps apply to images released after 4.4.0. Older images carry only buildx's minimal provenance and can't be checked this way.
+**Docker images.** These steps apply to images released after 4.4.0. Older images carry build provenance but no signature or SBOM.
 
 - Each image is signed with cosign, keyless, by the publishing workflow.
 - The signatures are kept in `ghcr.io/supercorp-ai/supergateway-signatures`, so the image repositories' tags are unchanged.
-- Each image also carries full build provenance and an SBOM of every package inside.
+- Each image carries full build provenance and, from then on, an SBOM of every package inside.
 
 ```bash
 # The signature: made by this repository's publishing workflow

@@ -214,17 +214,17 @@ jobs:
         with:
           node-version: '24'
       # The npm packages every executable bundles, from the lockfile of this
-      # commit. Named so no `supergateway-*` pattern (scripts, SHA256SUMS)
-      # picks it up.
+      # commit. Kept in GitHub's attestation store, not uploaded: the release
+      # keeps exactly the assets it had.
       - name: SBOM of what the executables bundle
-        run: npm sbom --package-lock-only --omit dev --sbom-format spdx > assets/sbom.spdx.json
+        run: npm sbom --package-lock-only --omit dev --sbom-format spdx > "$RUNNER_TEMP/sbom.spdx.json"
       - name: Attest the SBOM to each archive
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
           subject-path: 'assets/supergateway-*'
-          sbom-path: 'assets/sbom.spdx.json'
+          sbom-path: ${{ runner.temp }}/sbom.spdx.json
       # Scripts download assets by name: every name the last release had must
-      # be here, and nothing new but the SBOM.
+      # be here, and nothing new.
       - name: Asset names stay what they were
         env:
           GH_TOKEN: ${{ github.token }}

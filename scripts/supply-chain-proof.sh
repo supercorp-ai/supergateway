@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Proof that signing, SBOMs and full provenance change nothing for anyone who
-# pulls our images. Run in CI against a throwaway registry on localhost:5000
+# Proof that signing and SBOMs (beside the full provenance 4.4.0 already had)
+# change nothing for anyone who pulls our images. Run in CI against a throwaway registry on localhost:5000
 # (a container named kind-registry), with an ephemeral key, so nothing is
 # published anywhere. Needs: docker buildx, crane, cosign (v2 on PATH),
 # COSIGN3 (path to a cosign v3 binary), podman, skopeo, kind, kubectl, jq,
@@ -29,10 +29,10 @@ step "Build and push every image as the release does: with an SBOM and full prov
 mapfile -t sets < <(tagged supergateway)
 docker buildx bake --builder proof --push --set '*.platform=linux/amd64' "${sets[@]}"
 
-step "Build the same images again with no attestations at all"
+step "Build the same images again as 4.4.0 shipped them: full provenance, no SBOM"
 mapfile -t sets < <(tagged plain)
 docker buildx bake --builder proof --push --set '*.platform=linux/amd64' \
-  --provenance=false --sbom=false "${sets[@]}"
+  --set '*.attest=type=provenance,mode=max' --sbom=false "${sets[@]}"
 
 image_of() { # the linux/amd64 image manifest, wherever the tag points
   crane manifest --platform linux/amd64 "$1"
@@ -51,14 +51,19 @@ for t in $targets; do
   echo "$predicates"
   echo "$predicates" | grep -q 'spdx' || { echo "$t: no SBOM"; exit 1; }
   echo "$predicates" | grep -q 'slsa.dev/provenance' || { echo "$t: no provenance"; exit 1; }
-  crane manifest "$REG/supergateway@$attestation" |
-    jq -e '.layers[] | select(.annotations["in-toto.io/predicate-type"] | test("provenance")) | .digest' >/dev/null
-  # Full provenance records the build arguments: the version and package digest.
+  # Full provenance: the build steps themselves, which minimal leaves out.
   provenance=$(crane manifest "$REG/supergateway@$attestation" | jq -r '.layers[] | select(.annotations["in-toto.io/predicate-type"] | test("provenance")) | .digest')
-  crane blob "$REG/supergateway@$provenance" | grep -q "$PACKAGE_SHA256" ||
+  crane blob "$REG/supergateway@$provenance" | jq -e '.predicate.buildDefinition.internalParameters.buildConfig.llbDefinition | length > 0' >/dev/null ||
     { echo "$t: provenance is not the full one"; exit 1; }
-  # The plain build has nothing beside the image.
-  crane manifest "$REG/plain:$t" | jq -e '[.manifests[]? | select(.annotations["vnd.docker.reference.type"])] | length == 0' >/dev/null
+  # The 4.4.0-shaped build has the same provenance and no SBOM: the SBOM is
+  # the only thing added beside the image.
+  plain_index=$(crane manifest "$REG/plain:$t")
+  plain_attestation=$(echo "$plain_index" | jq -r '.manifests[] | select(.annotations["vnd.docker.reference.type"] == "attestation-manifest") | .digest' | head -1)
+  plain_predicates=$(crane manifest "$REG/plain@$plain_attestation" | jq -r '.layers[].annotations["in-toto.io/predicate-type"]')
+  [ "$plain_predicates" = "https://slsa.dev/provenance/v1" ] ||
+    { echo "$t: the 4.4.0-shaped build carries: $plain_predicates"; exit 1; }
+  [ "$(echo "$index" | jq '.manifests | length')" = "$(echo "$plain_index" | jq '.manifests | length')" ] ||
+    { echo "$t: the index has a different number of entries"; exit 1; }
   # Same layers, same config: what anyone pulls and runs is identical.
   [ "$(image_of "$REG/supergateway:$t" | jq -c '[.layers[].digest]')" = \
     "$(image_of "$REG/plain:$t" | jq -c '[.layers[].digest]')" ] ||

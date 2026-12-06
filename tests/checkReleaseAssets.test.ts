@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { assetChanges } from '../scripts/check-release-assets.mjs'
 
 // The guard the release runs before uploading binaries: people's scripts
-// fetch assets by name, so none may vanish and only the SBOM may appear.
+// fetch assets by name, so none may vanish and none may appear.
 
 const v440 = [
   'SHA256SUMS',
@@ -19,11 +19,11 @@ const v440 = [
   'supergateway-win-x64.zip',
 ]
 
-test('the same names, with or without the SBOM, pass', () => {
+test('the same names pass; even an SBOM is a new asset', () => {
   assert.deepEqual(assetChanges(v440, v440), { missing: [], added: [] })
   assert.deepEqual(assetChanges(v440, [...v440, 'sbom.spdx.json']), {
     missing: [],
-    added: [],
+    added: ['sbom.spdx.json'],
   })
 })
 
@@ -51,8 +51,7 @@ test('the script exits 1 on a change and 0 on none', () => {
       },
     )
   mkdirSync(assets)
-  for (const name of [...v440, 'sbom.spdx.json'])
-    writeFileSync(join(assets, name), '')
+  for (const name of v440) writeFileSync(join(assets, name), '')
   assert.equal(run().status, 0)
   writeFileSync(join(assets, 'supergateway-extra.tar.gz'), '')
   const failed = run()

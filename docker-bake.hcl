@@ -24,6 +24,17 @@ group "default" {
   targets = ["base", "uvx", "deno", "debian", "uvx-debian", "deno-debian"]
 }
 
+# The release publishes these one after the other, so a Debian build that
+# fails (an apt mirror, a base image) cannot stop or cut short the Alpine
+# images everyone already pulls.
+group "alpine-images" {
+  targets = ["base", "uvx", "deno"]
+}
+
+group "debian-images" {
+  targets = ["debian", "uvx-debian", "deno-debian"]
+}
+
 target "base" {
   inherits   = ["common"]
   dockerfile = "docker/base.Dockerfile"

@@ -3,6 +3,12 @@
 # pinned to trixie as Alpine is pinned to 3.23 there.
 FROM node:24-trixie-slim
 
+# The system trust store, as Alpine has it: trixie-slim leaves it out, and
+# servers that verify TLS with the system store (Python's ssl, curl) need it.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
 # Node's bundled npm can lag behind tar fixes; 10.9.11 bundles a tar without
 # the known flaw that `npx -y <server>` would use to unpack packages.
 RUN npm install -g npm@10.9.11 --no-audit --no-fund && npm cache clean --force

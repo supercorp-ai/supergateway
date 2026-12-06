@@ -282,6 +282,143 @@ for (const [variant, glibc] of [
     },
   )
 
+for (const variant of VARIANTS) {
+  test(
+    `docker: ${variant} relays modern SDK discovery and tool calls`,
+    { skip: !ENABLED, timeout: 120000 },
+    async (t) => {
+      const port = await unusedPort()
+      const id = docker([
+        'run',
+        '-d',
+        '-v',
+        `${process.cwd()}:/app:ro`,
+        '-w',
+        '/app',
+        '-p',
+        `127.0.0.1:${port}:8000`,
+        `${TAG}:${variant}`,
+        '--stdio',
+        'node tests/helpers/modern-sdk-peer.mjs',
+        '--outputTransport',
+        'streamableHttp',
+      ]).trim()
+      t.after(() => {
+        spawnSync('docker', ['rm', '-f', id], { stdio: 'ignore' })
+      })
+      const url = `http://127.0.0.1:${port}/mcp`
+      const deadline = Date.now() + 30000
+      while (!docker(['logs', id]).includes('Listening on port')) {
+        assert.ok(Date.now() < deadline, 'container did not become ready')
+        await new Promise((ok) => setTimeout(ok, 100))
+      }
+      let sequence = 0
+      for (const method of ['server/discover', 'tools/list', 'tools/call']) {
+        const response = await fetch(url, {
+          method: 'POST',
+          signal: AbortSignal.timeout(requestTimeout(10000)),
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+            'mcp-protocol-version': '2026-07-28',
+            'mcp-method': method,
+            ...(method === 'tools/call' ? { 'mcp-name': 'probe' } : {}),
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: ++sequence,
+            method,
+            params: {
+              ...(method === 'tools/call'
+                ? { name: 'probe', arguments: {} }
+                : {}),
+              _meta: {
+                'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+                'io.modelcontextprotocol/clientInfo': {
+                  name: 'container-client',
+                  version: '1',
+                },
+                'io.modelcontextprotocol/clientCapabilities': {},
+              },
+            },
+          }),
+        })
+        assert.equal(response.status, 200)
+        assert.equal(response.headers.get('mcp-session-id'), null)
+        const reply = await response.json()
+        assert.equal(reply.id, sequence)
+        if (method === 'server/discover')
+          assert.ok(reply.result.supportedVersions.includes('2026-07-28'))
+        if (method === 'tools/list')
+          assert.equal(reply.result.tools[0].name, 'probe')
+        if (method === 'tools/call')
+          assert.deepEqual(reply.result.content, [
+            { type: 'text', text: 'official SDK stdio result' },
+          ])
+      }
+    },
+  )
+}
+
+// Switching an Alpine image for its Debian counterpart keeps what servers
+// rely on: a system trust store, and the deno image's Deno settings.
+for (const variant of VARIANTS)
+  test(
+    `docker: ${variant} has the system CA store`,
+    { skip: !ENABLED, timeout: 120000 },
+    () => {
+      assert.equal(
+        shell(
+          `${TAG}:${variant}`,
+          'test -s /etc/ssl/certs/ca-certificates.crt && echo trusted',
+        ).trim(),
+        'trusted',
+      )
+    },
+  )
+
+test(
+  'docker: deno-debian has the Deno settings and cache directory of deno',
+  { skip: !ENABLED, timeout: 120000 },
+  () => {
+    const deno = (image: string) =>
+      (
+        JSON.parse(
+          docker([
+            'image',
+            'inspect',
+            '--format',
+            '{{json .Config.Env}}',
+            image,
+          ]),
+        ) as string[]
+      )
+        .filter((entry) => entry.startsWith('DENO_'))
+        .sort()
+    assert.equal(deno(`${TAG}:deno`).length, 4)
+    assert.deepEqual(deno(`${TAG}:deno-debian`), deno(`${TAG}:deno`))
+    const owner = 'stat -c %u:%g /deno-dir'
+    assert.equal(
+      shell(`${TAG}:deno-debian`, owner),
+      shell(`${TAG}:deno`, owner),
+    )
+    assert.equal(
+      docker([
+        'run',
+        '--rm',
+        '--user',
+        'node',
+        '--entrypoint',
+        'sh',
+        `${TAG}:deno-debian`,
+        '-c',
+        'deno eval \'console.log(Deno.env.get("DENO_DIR"))\' && test -w /deno-dir && echo writable',
+      ]).trim(),
+      '/deno-dir/\nwritable',
+    )
+  },
+)
+
 for (const mismatch of ['version', 'digest']) {
   test(
     `docker refuses a candidate with the wrong ${mismatch}`,

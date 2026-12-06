@@ -151,9 +151,9 @@ jobs:
           test -s digests.txt
           { echo 'digests<<EOF'; cat digests.txt; echo EOF; } >> "$GITHUB_OUTPUT"
 
-  # Its own job: if signing or verifying fails (Sigstore down, the signatures
-  # package not yet public), "Re-run failed jobs" signs the same digests again
-  # without rebuilding or re-pushing a single tag.
+  # Its own job: if signing or verifying fails (Sigstore or a registry down),
+  # "Re-run failed jobs" signs the same digests again without rebuilding or
+  # re-pushing a single image tag.
   sign:
     name: Sign and attest the pushed images
     needs: publish
@@ -173,6 +173,13 @@ jobs:
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Login to Docker Hub
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - name: The digests to sign
         env:
           DIGESTS: ${{ needs.publish.outputs.digests }}
@@ -189,16 +196,16 @@ jobs:
         with:
           cosign-release: v2.6.6
 
-      # Signatures live in a repository of their own, so the image repositories
-      # get no new tags: tag listings, update bots and scripts see exactly what
-      # they saw before.
+      # The standard place: beside each image, in the repository it is pulled
+      # from, as a `sha256-<digest>.sig` tag. No other tag moves. cosign stays
+      # on v2, which stores them in that one form.
       - name: Sign each image (keyless)
-        env:
-          COSIGN_REPOSITORY: ghcr.io/supercorp-ai/supergateway-signatures
         run: |
           set -euo pipefail
           while read -r digest target; do
-            cosign sign --yes "ghcr.io/supercorp-ai/supergateway@${digest}"
+            for repo in docker.io/supercorp/supergateway ghcr.io/supercorp-ai/supergateway; do
+              cosign sign --yes "${repo}@${digest}"
+            done
           done < digests.txt
 
       # Kept in GitHub's attestation store, not pushed to the registry.
@@ -212,7 +219,6 @@ jobs:
       # missing, private or from another workflow fails the release here.
       - name: Anyone can verify what was pushed
         env:
-          COSIGN_REPOSITORY: ghcr.io/supercorp-ai/supergateway-signatures
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail

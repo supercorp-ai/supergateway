@@ -815,7 +815,7 @@ jobs:
   # Signing, SBOMs and full provenance must change nothing anyone pulls or
   # runs. Proven here against a throwaway registry on the runner, with an
   # ephemeral key, so nothing is published: same layers and config with and
-  # without attestations, no new tags in the image repository, signatures
+  # without attestations, no tag moved and only .sig tags added, signatures
   # that cosign v2 and v3 both verify, and docker, podman, skopeo, crane and
   # Kubernetes (containerd) all pulling and running the signed images.
   supply-chain:

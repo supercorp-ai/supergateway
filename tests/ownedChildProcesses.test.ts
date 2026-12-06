@@ -123,9 +123,12 @@ test('failed spawns own no PID and already-gone groups need no escalation', asyn
   })
   await owner.own(child())()
   assert.deepEqual(signals, [])
-  await owner.own(child(2000004323))()
+  const ended = child(2000004323)
+  await owner.own(ended)()
   assert.deepEqual(signals, [[-2000004323, 'SIGTERM']])
   assert.deepEqual(errors, [])
+  // Its group is gone, so Node reports its exit.
+  ended.emit('exit', null, 'SIGTERM')
   await owner.close()
 })
 
@@ -181,8 +184,9 @@ for (const from of ['SIGTERM', 0] as const) {
       error: (...args) => errors.push(args),
     })
     let stopped = false
+    const unreaped = child(2000004326)
     const pending = owner
-      .own(child(2000004326))()
+      .own(unreaped)()
       .then(() => {
         stopped = true
       })
@@ -198,6 +202,8 @@ for (const from of ['SIGTERM', 0] as const) {
       [-2000004326, 0],
     ])
     assert.deepEqual(errors, [])
+    // Reaped, so Node reports its exit.
+    unreaped.emit('exit', null, 'SIGTERM')
     await owner.close()
   })
 }
@@ -333,6 +339,9 @@ for (const result of [undefined, 128, 5]) {
       assert.deepEqual(errors.at(-1), [
         'Could not end server tree 2000004325 in 3 attempts; it may still be running',
       ])
+    // An ended tree's shell reports its exit; one taskkill could not end
+    // is not waited for.
+    else wrapper.emit('exit', 1, null)
     await owner.close()
     assert.equal(calls.length, attempts, 'cleanup remains idempotent')
   })
@@ -387,16 +396,25 @@ test('shutdown drains a child acquired by setup that was already in flight', asy
   enableFakeTimers(t)
   const signals: unknown[] = []
   let firstAlive = true
-  t.mock.method(process, 'kill', (pid, signal) => {
+  // Node reports each one's exit once its group is gone.
+  const children = new Map<number, ChildProcessWithoutNullStreams>()
+  t.mock.method(process, 'kill', (pid: number, signal: unknown) => {
     signals.push([pid, signal])
-    if (pid !== -2000000001 || !firstAlive) throw gone()
-    return true
+    if (pid === -2000000001 && firstAlive) return true
+    const ended = children.get(-pid)
+    children.delete(-pid)
+    if (ended) queueMicrotask(() => ended.emit('exit', null, 'SIGTERM'))
+    throw gone()
   })
   const owner = new OwnedChildProcesses({ info() {}, error() {} })
-  owner.own(child(2000000001))
+  const first = child(2000000001)
+  children.set(2000000001, first)
+  owner.own(first)
   const closing = owner.close()
   assert.equal(owner.closing, true)
-  owner.own(child(2000000002))
+  const second = child(2000000002)
+  children.set(2000000002, second)
+  owner.own(second)
   firstAlive = false
   t.mock.timers.tick(25)
   await closing
@@ -432,3 +450,85 @@ for (const ending of ['exited', 'was killed', 'never started'] as const) {
     assert.deepEqual(calls, [])
   })
 }
+
+// status() reads `running` and `lastExit`, and a stateful gateway counts a
+// session until its process's exit: both change when Node reports the exit,
+// which comes a moment after the process is gone. On Windows taskkill returns
+// first; this is how status() still showed a session and its process just
+// after the gateway had closed. Closing waits for those reports.
+test('close waits for the exit report of a process it ended, so status() has seen it', async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+  const wrapper = child(2000004340)
+  t.mock.method(childProcess, 'execFile', ((...args: unknown[]) => {
+    // taskkill ends the tree; Node reports the shell's exit a little later.
+    setTimeout(() => wrapper.emit('exit', 1, null), 20)
+    ;(args.at(-1) as (error: null, stdout: string) => void)(null, '')
+  }) as unknown as typeof childProcess.execFile)
+  const owner = new OwnedChildProcesses({ info() {}, error() {} })
+  owner.own(wrapper)
+  Object.defineProperty(process, 'platform', platform)
+  assert.equal(owner.running, 1)
+  await owner.close()
+  assert.equal(owner.running, 0, 'the ended process is no longer counted')
+  assert.ok(owner.lastExit, 'and its exit is reported')
+  assert.equal(owner.lastExit.code, 1)
+})
+
+test('close waits until every ended process has reported its exit', async (t) => {
+  enableFakeTimers(t)
+  t.mock.method(process, 'kill', () => {
+    throw gone()
+  })
+  const owner = new OwnedChildProcesses({ info() {}, error() {} })
+  const first = child(2000004341)
+  const second = child(2000004342)
+  owner.own(first)
+  owner.own(second)
+  let closed = false
+  const closing = owner.close().then(() => {
+    closed = true
+  })
+  for (let i = 0; i < 10; i++) await Promise.resolve()
+  assert.equal(closed, false, 'neither has reported its exit')
+  first.emit('exit', null, 'SIGTERM')
+  for (let i = 0; i < 10; i++) await Promise.resolve()
+  assert.equal(closed, false, 'one has not reported its exit')
+  second.emit('exit', null, 'SIGTERM')
+  await closing
+  assert.equal(owner.running, 0)
+})
+
+test('an exit report that never comes holds close up for two seconds, no longer', async (t) => {
+  enableFakeTimers(t)
+  t.mock.method(process, 'kill', () => {
+    throw gone()
+  })
+  const owner = new OwnedChildProcesses({ info() {}, error() {} })
+  owner.own(child(2000004343))
+  let closed = false
+  const closing = owner.close().then(() => {
+    closed = true
+  })
+  for (let i = 0; i < 10; i++) await Promise.resolve()
+  t.mock.timers.tick(1999)
+  for (let i = 0; i < 10; i++) await Promise.resolve()
+  assert.equal(closed, false)
+  t.mock.timers.tick(1)
+  await closing
+  assert.equal(owner.running, 1, 'still counted: its exit was never reported')
+})
+
+test('a process the gateway could not end is not waited for', async (t) => {
+  enableFakeTimers(t)
+  const failure = Object.assign(new Error('invalid'), { code: 'EINVAL' })
+  t.mock.method(process, 'kill', () => {
+    throw failure
+  })
+  const owner = new OwnedChildProcesses({ info() {}, error() {} })
+  owner.own(child(2000004344))
+  // No timer is ticked: close finishes without one.
+  await owner.close()
+  assert.equal(owner.running, 1)
+})

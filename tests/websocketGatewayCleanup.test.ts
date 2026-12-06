@@ -20,6 +20,8 @@ test('WebSocket gateway stops every connection’s child on shutdown, and a fail
     }
     kill() {
       events.push(`kill:${this.name}`)
+      // Node reports a killed child's exit a moment later.
+      queueMicrotask(() => this.emit('exit', null, 'SIGTERM'))
       return true
     }
   }
@@ -118,9 +120,18 @@ test('WebSocket gateway stops every connection’s child on shutdown, and a fail
     events.length = 0
     signals.get(signal)!()
     await settle()
+    // Each child reports its exit before the gateway exits; the transport is
+    // closed by then, so ending its connection reaches no client.
     assert.deepEqual(
       events,
-      ['transport.close', `kill:${a.name}`, `kill:${b.name}`, 'exit:0'],
+      [
+        'transport.close',
+        `kill:${a.name}`,
+        `kill:${b.name}`,
+        'disconnect:a:MCP server process exited',
+        'disconnect:b:MCP server process exited',
+        'exit:0',
+      ],
       signal,
     )
   }

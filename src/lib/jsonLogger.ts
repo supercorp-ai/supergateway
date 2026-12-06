@@ -65,14 +65,39 @@ export const jsonLine = (
   }
 }
 
+/**
+ * An info line a program can find by `event` without reading `msg`, which
+ * stays the text a person reads. `data` is plain JSON already.
+ */
+export const jsonEvent = (
+  event: string,
+  msg: string,
+  data: Record<string, unknown>,
+  time = new Date(),
+  server?: string,
+): string =>
+  JSON.stringify({
+    time: time.toISOString(),
+    level: 'info',
+    msg,
+    ...(server === undefined ? {} : { server }),
+    event,
+    data,
+  })
+
 /** Info and errors on the same streams the text format uses. */
 export const jsonLogger = (
   outputTransport: string,
   server?: string,
-): Logger => ({
-  info:
-    outputTransport === 'stdio'
-      ? (...args) => console.error(jsonLine('info', args, undefined, server))
-      : (...args) => console.log(jsonLine('info', args, undefined, server)),
-  error: (...args) => console.error(jsonLine('error', args, undefined, server)),
-})
+): Logger => {
+  // Looked up at each call, as before, so a console patched later is used.
+  const out = (line: string) =>
+    outputTransport === 'stdio' ? console.error(line) : console.log(line)
+  return {
+    info: (...args) => out(jsonLine('info', args, undefined, server)),
+    error: (...args) =>
+      console.error(jsonLine('error', args, undefined, server)),
+    event: (name, msg, data) =>
+      out(jsonEvent(name, msg, data, undefined, server)),
+  }
+}

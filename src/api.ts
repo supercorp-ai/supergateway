@@ -15,7 +15,6 @@ import {
   type Sources,
   checkRun,
   resolveInvocation,
-  routesOf,
 } from './invocation.js'
 import {
   type Host,
@@ -25,8 +24,8 @@ import {
   prepare,
 } from './launch.js'
 import { argsOf, CLI_ONLY, misread } from './flags.js'
-import { endpointHost } from './lib/listenHost.js'
-import { jsonLine } from './lib/jsonLogger.js'
+import { jsonEvent, jsonLine } from './lib/jsonLogger.js'
+import { reportedServers, type SupergatewayServer } from './reportedServers.js'
 import { watchProcess } from './lib/exitWithProcess.js'
 import { printableConfig } from './config/printableConfig.js'
 import type { ServerStatus } from './lib/serverStatus.js'
@@ -279,18 +278,7 @@ export interface SupergatewayOptions extends SupergatewayHooks {
   logger?: Logger
 }
 
-/** A server the gateway serves, and where. */
-export interface SupergatewayServer {
-  name: string
-  /** The path its URLs start with: `/` for a command line, `/<name>` in a config unless it sets `path`. */
-  path: string
-  outputTransport: 'stdio' | 'sse' | 'ws' | 'streamableHttp'
-  /**
-   * The URL a client connects to: its SSE, WebSocket or Streamable HTTP
-   * endpoint. None for a server on stdio.
-   */
-  url?: string
-}
+export type { SupergatewayServer }
 
 export interface Supergateway {
   /** The port it listens on, as bound; none when nothing listens. */
@@ -338,8 +326,16 @@ const loggerOf = (
       info: (...args) => logger.info(jsonLine('info', args, undefined, server)),
       error: (...args) =>
         logger.error(jsonLine('error', args, undefined, server)),
+      event: (name, msg, data) =>
+        logger.info(jsonEvent(name, msg, data, undefined, server)),
     }
-  if (server === undefined) return logger
+  // Text has no events: a caller's own `event` is never called, and the
+  // listening line reaches `info` as it always has.
+  if (server === undefined)
+    return {
+      info: (...args) => logger.info(...args),
+      error: (...args) => logger.error(...args),
+    }
   return {
     info: (...args) => logger.info(`[${server}]`, ...args),
     error: (...args) => logger.error(`[${server}]`, ...args),
@@ -646,28 +642,15 @@ export async function startSupergateway(
     })
 
   const { host: listenHost } = prepared.checked
-  const urlHost = endpointHost(listenHost)
   const where = {
     ...(bound && { port: bound.port }),
     ...(listenHost !== undefined && { host: listenHost }),
   }
-  const servers = prepared.servers.map((server) => {
-    const { name, path, argv: settings } = server
-    const output =
-      settings.outputTransport as SupergatewayServer['outputTransport']
-    if (output === 'stdio')
-      return { server, reported: { name, path, outputTransport: output } }
-    const scheme = output === 'ws' ? 'ws' : 'http'
-    return {
-      server,
-      reported: {
-        name,
-        path,
-        outputTransport: output,
-        url: `${scheme}://${urlHost}:${bound!.port}${routesOf(settings)[0]}`,
-      },
-    }
-  })
+  const reported = reportedServers(prepared.servers, listenHost, bound?.port)
+  const servers = prepared.servers.map((server, index) => ({
+    server,
+    reported: reported[index],
+  }))
   const { status: statusOf } = launched!
   return {
     ...where,

@@ -64,6 +64,22 @@ export type ServeOptions = ListenerOptions & {
   healthEndpoints: string[]
   /** Told where the port opened, after the mounts have logged it. */
   onListening?: (bound: AddressInfo) => void
+  /** What the `listening` event says about the port: see `announce`. */
+  describe?: Describe
+}
+
+/** The `listening` event's data, once the port is known. */
+export type Describe = (port: number) => Record<string, unknown>
+
+/**
+ * The line that says the port is open. A logger with events (JSON) gets it
+ * as the `listening` event, with what `describe` says; any other gets the
+ * same text it always has.
+ */
+const announce = (logger: Logger, port: number, describe?: Describe) => {
+  const msg = `Listening on port ${port}`
+  if (logger.event && describe) logger.event('listening', msg, describe(port))
+  else logger.info(msg)
 }
 
 /**
@@ -78,13 +94,14 @@ export function serveMounts({
   mounts,
   healthEndpoints,
   onListening: told,
+  describe,
   ...listener
 }: ServeOptions): Server {
   const { host } = listener
   const handler = shared(mounts, healthEndpoints)
 
   const onListening = (bound: AddressInfo) => {
-    logger.info(`Listening on port ${bound.port}`)
+    announce(logger, bound.port, describe)
     // Never empty: a gateway serves at least one server.
     mounts.forEach((mount) => mount.listening(host, bound.port))
     told?.(bound)
@@ -123,9 +140,10 @@ export function listenAlone(
   listener: ListenerOptions,
   logger: Logger,
   onListening: (bound: AddressInfo) => void,
+  describe?: Describe,
 ): Server {
   const ready = (bound: AddressInfo) => {
-    logger.info(`Listening on port ${bound.port}`)
+    announce(logger, bound.port, describe)
     mount.listening(listener.host, bound.port)
     onListening(bound)
   }

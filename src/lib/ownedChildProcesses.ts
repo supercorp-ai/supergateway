@@ -24,11 +24,22 @@ const TASKKILL_RETRY_MS = 250
 // How long a stopped server has between SIGTERM and SIGKILL, unless its
 // `processStopTimeout` says otherwise.
 export const STOP_GRACE_MS = 5000
+// Node reports a process's exit a moment after the process is gone: on
+// Windows after taskkill has ended it, on POSIX after its group stops
+// answering signals. The gateway's close waits up to this long for the
+// reports of the processes it ended, so that once it has closed, status()
+// and the sessions it counts have seen every exit. A process the gateway
+// could not end is not waited for.
+const EXIT_REPORT_MS = 2000
 
 export class OwnedChildProcesses {
   private readonly children = new Set<() => Promise<void>>()
   // The server processes not yet seen to exit.
   private readonly started = new Set<ChildProcessWithoutNullStreams>()
+  // Processes ended by a stop whose exit Node has not reported yet.
+  private readonly ending = new Set<ChildProcessWithoutNullStreams>()
+  // Told when the last of them has reported its exit.
+  private allReported?: () => void
   closing = false
   /** The last server process to exit, for `status()`. */
   lastExit?: { code: number | null; signal: string | null; at: string }
@@ -51,6 +62,8 @@ export class OwnedChildProcesses {
     const pid = child.pid
     let stopped: Promise<void> | undefined
     let refusedSince: number | undefined
+    // Whether the stop ended the process: its exit report is on its way.
+    let ended = false
     // Signals the child's process group. Only POSIX has one: on Windows the
     // tree is ended by taskkill (terminate, below).
     const signal = (name: NodeJS.Signals | 0): boolean => {
@@ -61,7 +74,10 @@ export class OwnedChildProcesses {
         return true
       } catch (error) {
         const { code } = error as NodeJS.ErrnoException
-        if (code === 'ESRCH') return false
+        if (code === 'ESRCH') {
+          ended = true
+          return false
+        }
         if (code === 'EPERM') {
           refusedSince ??= Date.now()
           if (Date.now() - refusedSince < UNREAPED_GRACE_MS) return true
@@ -79,7 +95,10 @@ export class OwnedChildProcesses {
         const running = () => child.exitCode == null && child.signalCode == null
         if (pid !== undefined)
           for (let attempt = 1; running(); attempt++) {
-            if (await this.endTree(pid)) break
+            if (await this.endTree(pid)) {
+              ended = true
+              break
+            }
             if (attempt === TASKKILL_ATTEMPTS) {
               this.logger.error(
                 `Could not end server tree ${pid} in ${TASKKILL_ATTEMPTS} attempts; it may still be running`,
@@ -90,6 +109,7 @@ export class OwnedChildProcesses {
               setTimeout(resolve, TASKKILL_RETRY_MS),
             )
           }
+        this.awaitReport(child, ended)
         this.children.delete(stop)
         return
       }
@@ -97,12 +117,13 @@ export class OwnedChildProcesses {
         const deadline = Date.now() + stopGraceMs
         while (signal(0)) {
           if (Date.now() >= deadline) {
-            signal('SIGKILL')
+            ended = signal('SIGKILL')
             break
           }
           await new Promise<void>((resolve) => setTimeout(resolve, 25))
         }
       }
+      this.awaitReport(child, ended)
       this.children.delete(stop)
     }
     const stop = () => (stopped ??= terminate())
@@ -113,9 +134,16 @@ export class OwnedChildProcesses {
       this.started.delete(child)
       this.lastExit = { code, signal: exitSignal, at: new Date().toISOString() }
       this.exited({ pid, code, signal: exitSignal })
+      this.ending.delete(child)
+      if (!this.ending.size) this.allReported?.()
       void stop()
     })
     return stop
+  }
+
+  // A process the stop ended, whose exit Node has not reported yet.
+  private awaitReport(child: ChildProcessWithoutNullStreams, ended: boolean) {
+    if (ended && this.started.has(child)) this.ending.add(child)
   }
 
   /** How many server processes run now: started, and not yet exited. */
@@ -190,5 +218,12 @@ export class OwnedChildProcesses {
     while (this.children.size) {
       await Promise.all([...this.children].map((stop) => stop()))
     }
+    if (!this.ending.size) return
+    let timer: NodeJS.Timeout | undefined
+    await new Promise<void>((resolve) => {
+      this.allReported = resolve
+      timer = setTimeout(resolve, EXIT_REPORT_MS)
+    })
+    clearTimeout(timer)
   }
 }

@@ -1,0 +1,445 @@
+name: Channel health
+
+# Every day, each place supergateway is installed from is checked the way a
+# user meets it: on a clean runner, install from the channel, check that
+# `--version` is npm's `latest`, and hold a real MCP session through it
+# (scripts/channel-check.mjs: initialize and a tool call, over Streamable
+# HTTP, to a stdio server the gateway starts).
+#
+# Channels that follow npm (Docker, the tap, homebrew-core, winget, Scoop)
+# get some hours after a release to catch up; within them, the version they
+# serve is checked as it is. homebrew-core, winget and Scoop are skipped,
+# with a message, until supergateway is in them (docs/packaging.md); so are
+# the Debian image tags until a release has published them.
+#
+# A channel that fails gets one open issue, "Channel health: <channel>"
+# labelled channel-health. Each later failure comments on it, and the first
+# run where the channel passes again closes it.
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: channel-health
+  cancel-in-progress: false
+
+env:
+  # Hours a channel has to follow a new npm latest: ours are updated by the
+  # release itself, the others by a bot's or a maintainer's pull request.
+  OUR_GRACE_HOURS: '12'
+  THEIR_GRACE_HOURS: '72'
+
+jobs:
+  latest:
+    name: npm latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.latest.outputs.version }}
+      published: ${{ steps.latest.outputs.published }}
+    steps:
+      - name: The version npm calls latest, and when it was published
+        id: latest
+        run: |
+          set -euo pipefail
+          version=$(npm view supergateway dist-tags.latest)
+          published=$(npm view supergateway time --json | node -pe "JSON.parse(require('fs').readFileSync(0, 'utf8'))['$version']")
+          echo "npm latest is $version, published $published"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+
+  npm:
+    name: npm on ${{ matrix.runner }}
+    needs: latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      LATEST: ${{ needs.latest.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Install supergateway@latest and check it
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global supergateway@latest --no-audit --no-fund
+          # On Windows npm installs a .cmd, which only a shell can start; it
+          # runs this.
+          if [ "$RUNNER_OS" = Windows ]; then
+            command=(node "$(npm root --global)/supergateway/dist/index.js")
+          else
+            command=(supergateway)
+          fi
+          node scripts/channel-check.mjs "$LATEST" "$RUNNER_TEMP/channel-check" "${command[@]}"
+
+  docker-hub:
+    name: Docker Hub supercorp/supergateway:${{ matrix.tag }}
+    needs: latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The tags docker-bake.hcl moves on every stable release.
+        tag: [latest, base, uvx, deno, debian, uvx-debian, deno-debian]
+    env:
+      LATEST: ${{ needs.latest.outputs.version }}
+      PUBLISHED: ${{ needs.latest.outputs.published }}
+      TAG: ${{ matrix.tag }}
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+    steps:
+      - name: Is the tag published
+        id: tag
+        run: |
+          set -euo pipefail
+          status=$(curl -s -o /dev/null -w '%{http_code}' "https://hub.docker.com/v2/namespaces/supercorp/repositories/supergateway/tags/$TAG")
+          case "$status:$TAG" in
+            200:*) echo "published=true" >> "$GITHUB_OUTPUT" ;;
+            404:*debian*)
+              echo "supercorp/supergateway:$TAG is not published yet (the Debian images start with the first release that has them); skipped."
+              echo "published=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Docker Hub answered $status for supercorp/supergateway:$TAG"; exit 1 ;;
+          esac
+      - name: Checkout
+        if: steps.tag.outputs.published == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up Node 24
+        if: steps.tag.outputs.published == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      # Signed in when the publishing account's secrets are there, so the
+      # pull does not count against the runners' shared anonymous limit.
+      - name: Login to Docker Hub
+        if: steps.tag.outputs.published == 'true' && env.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Pull and check it
+        if: steps.tag.outputs.published == 'true'
+        run: |
+          set -euo pipefail
+          image="docker.io/supercorp/supergateway:$TAG"
+          docker pull "$image"
+          served=$(docker run --rm "$image" --version)
+          expected=$(node scripts/channel-check.mjs --expected "$served" "$LATEST" "$PUBLISHED" "$OUR_GRACE_HOURS")
+          dir="$RUNNER_TEMP/channel-check"
+          mkdir -p "$dir"
+          node scripts/channel-check.mjs "$expected" "$dir" \
+            docker run --rm -p '{port}:{port}' -v "$dir:$dir" "$image"
+
+  ghcr:
+    name: GHCR ghcr.io/supercorp-ai/supergateway:${{ matrix.tag }}
+    needs: latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: [latest, base, uvx, deno, debian, uvx-debian, deno-debian]
+    env:
+      LATEST: ${{ needs.latest.outputs.version }}
+      PUBLISHED: ${{ needs.latest.outputs.published }}
+      TAG: ${{ matrix.tag }}
+    steps:
+      - name: Is the tag published
+        id: tag
+        run: |
+          set -euo pipefail
+          token=$(curl -fsS "https://ghcr.io/token?scope=repository:supercorp-ai/supergateway:pull" | jq -r .token)
+          status=$(curl -s -o /dev/null -w '%{http_code}' --head \
+            -H "Authorization: Bearer $token" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+            "https://ghcr.io/v2/supercorp-ai/supergateway/manifests/$TAG")
+          case "$status:$TAG" in
+            200:*) echo "published=true" >> "$GITHUB_OUTPUT" ;;
+            404:*debian*)
+              echo "ghcr.io/supercorp-ai/supergateway:$TAG is not published yet (the Debian images start with the first release that has them); skipped."
+              echo "published=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::GHCR answered $status for ghcr.io/supercorp-ai/supergateway:$TAG"; exit 1 ;;
+          esac
+      - name: Checkout
+        if: steps.tag.outputs.published == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up Node 24
+        if: steps.tag.outputs.published == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Pull and check it
+        if: steps.tag.outputs.published == 'true'
+        run: |
+          set -euo pipefail
+          image="ghcr.io/supercorp-ai/supergateway:$TAG"
+          docker pull "$image"
+          served=$(docker run --rm "$image" --version)
+          expected=$(node scripts/channel-check.mjs --expected "$served" "$LATEST" "$PUBLISHED" "$OUR_GRACE_HOURS")
+          dir="$RUNNER_TEMP/channel-check"
+          mkdir -p "$dir"
+          node scripts/channel-check.mjs "$expected" "$dir" \
+            docker run --rm -p '{port}:{port}' -v "$dir:$dir" "$image"
+
+  # brew install supercorp-ai/tap/supergateway: the standalone executable on
+  # Apple Silicon and Linux, the npm package on Intel Macs.
+  tap:
+    name: Homebrew tap on ${{ matrix.runner }}
+    needs: latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, macos-15-intel, ubuntu-latest]
+    env:
+      LATEST: ${{ needs.latest.outputs.version }}
+      PUBLISHED: ${{ needs.latest.outputs.published }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Install from the tap and check it
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = Linux ]; then eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"; fi
+          brew install supercorp-ai/tap/supergateway
+          gateway="$(brew --prefix)/bin/supergateway"
+          served=$("$gateway" --version)
+          expected=$(node scripts/channel-check.mjs --expected "$served" "$LATEST" "$PUBLISHED" "$OUR_GRACE_HOURS")
+          node scripts/channel-check.mjs "$expected" "$RUNNER_TEMP/channel-check" "$gateway"
+          brew test supercorp-ai/tap/supergateway
+
+  # brew install supergateway, once homebrew-core has it (docs/packaging.md).
+  homebrew-core:
+    name: homebrew-core on ${{ matrix.runner }}
+    needs: latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, ubuntu-latest]
+    env:
+      LATEST: ${{ needs.latest.outputs.version }}
+      PUBLISHED: ${{ needs.latest.outputs.published }}
+    steps:
+      - name: Is supergateway in homebrew-core
+        id: listed
+        run: |
+          set -euo pipefail
+          status=$(curl -s -o /dev/null -w '%{http_code}' https://formulae.brew.sh/api/formula/supergateway.json)
+          case "$status" in
+            200) echo "listed=true" >> "$GITHUB_OUTPUT" ;;
+            404)
+              echo "homebrew-core has no supergateway formula yet; skipped. See docs/packaging.md."
+              echo "listed=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::formulae.brew.sh answered $status"; exit 1 ;;
+          esac
+      - name: Checkout
+        if: steps.listed.outputs.listed == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up Node 24
+        if: steps.listed.outputs.listed == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Install from homebrew-core and check it
+        if: steps.listed.outputs.listed == 'true'
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = Linux ]; then eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"; fi
+          brew install homebrew/core/supergateway
+          gateway="$(brew --prefix)/bin/supergateway"
+          served=$("$gateway" --version)
+          expected=$(node scripts/channel-check.mjs --expected "$served" "$LATEST" "$PUBLISHED" "$THEIR_GRACE_HOURS")
+          node scripts/channel-check.mjs "$expected" "$RUNNER_TEMP/channel-check" "$gateway"
+          brew test homebrew/core/supergateway
+
+  # winget install SupercorpAI.Supergateway, once winget-pkgs has it.
+  winget:
+    name: winget
+    needs: latest
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      LATEST: ${{ needs.latest.outputs.version }}
+      PUBLISHED: ${{ needs.latest.outputs.published }}
+    steps:
+      - name: Is SupercorpAI.Supergateway in winget-pkgs
+        id: listed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if found=$(gh api repos/microsoft/winget-pkgs/contents/manifests/s/SupercorpAI/Supergateway --jq 'length' 2>&1); then
+            echo "listed=true" >> "$GITHUB_OUTPUT"
+          elif grep -q 'HTTP 404' <<<"$found"; then
+            echo "winget-pkgs has no SupercorpAI.Supergateway yet; skipped. See docs/packaging.md."
+            echo "listed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "$found"
+            exit 1
+          fi
+      - name: Checkout
+        if: steps.listed.outputs.listed == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up Node 24
+        if: steps.listed.outputs.listed == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      # The Windows Server runners have no winget; Microsoft's own module
+      # installs it.
+      - name: Install winget, then SupercorpAI.Supergateway
+        if: steps.listed.outputs.listed == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Install-PackageProvider -Name NuGet -Force | Out-Null
+          Install-Module -Name Microsoft.WinGet.Client -RequiredVersion 1.29.380 -Repository PSGallery -Force
+          Repair-WinGetPackageManager -AllUsers -Latest
+          winget --version
+          winget install --id SupercorpAI.Supergateway --exact --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # winget links a portable package's command in one of these (user
+          # or machine scope); PATH has it only in a new shell.
+          $link = @(
+            "$env:LOCALAPPDATA\Microsoft\WinGet\Links\supergateway.exe",
+            "$env:ProgramFiles\WinGet\Links\supergateway.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $link) { throw 'winget installed SupercorpAI.Supergateway but linked no supergateway.exe' }
+          "SUPERGATEWAY_EXE=$link" >> $env:GITHUB_ENV
+      - name: Check it
+        if: steps.listed.outputs.listed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          gateway=$SUPERGATEWAY_EXE
+          served=$("$gateway" --version)
+          expected=$(node scripts/channel-check.mjs --expected "$served" "$LATEST" "$PUBLISHED" "$THEIR_GRACE_HOURS")
+          node scripts/channel-check.mjs "$expected" "$RUNNER_TEMP/channel-check" "$gateway"
+
+  # scoop install supergateway, once Scoop's Main bucket has it.
+  scoop:
+    name: Scoop
+    needs: latest
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      LATEST: ${{ needs.latest.outputs.version }}
+      PUBLISHED: ${{ needs.latest.outputs.published }}
+    steps:
+      - name: Is supergateway in Scoop's Main bucket
+        id: listed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if found=$(gh api repos/ScoopInstaller/Main/contents/bucket/supergateway.json --jq .name 2>&1); then
+            echo "listed=true" >> "$GITHUB_OUTPUT"
+          elif grep -q 'HTTP 404' <<<"$found"; then
+            echo "Scoop's Main bucket has no supergateway yet; skipped. See docs/packaging.md."
+            echo "listed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "$found"
+            exit 1
+          fi
+      - name: Checkout
+        if: steps.listed.outputs.listed == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up Node 24
+        if: steps.listed.outputs.listed == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      # Scoop's installer at a fixed commit of ScoopInstaller/Install, checked
+      # against its SHA-256 before it runs.
+      - name: Install Scoop, then supergateway
+        if: steps.listed.outputs.listed == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = "$env:RUNNER_TEMP\install-scoop.ps1"
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/ScoopInstaller/Install/e983215f03f87e63e341337fe106fb5fc9c35bd1/install.ps1' -OutFile $installer
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne '4D2E09DDC6DEBA5268DC8125F5234C16327CC3F39B104172E91FE3838AC9C639') { throw 'install.ps1 is not the file this workflow pins' }
+          & $installer -RunAsAdmin
+          & "$env:USERPROFILE\scoop\shims\scoop.ps1" install main/supergateway
+      - name: Check it
+        if: steps.listed.outputs.listed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          gateway="$USERPROFILE/scoop/shims/supergateway.exe"
+          served=$("$gateway" --version)
+          expected=$(node scripts/channel-check.mjs --expected "$served" "$LATEST" "$PUBLISHED" "$THEIR_GRACE_HOURS")
+          node scripts/channel-check.mjs "$expected" "$RUNNER_TEMP/channel-check" "$gateway"
+
+  # One issue per channel, found by its exact title and label, so a channel
+  # that keeps failing keeps one issue. Only a failed job counts: a skipped or
+  # cancelled one changes nothing.
+  report:
+    name: Open, update or close the channel issues
+    if: always()
+    needs: [latest, npm, docker-hub, ghcr, tap, homebrew-core, winget, scoop]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - name: One issue per failing channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # npm's own job cannot run without npm latest, so a failure to read
+          # it is npm's.
+          RESULTS: |
+            npm|${{ needs.latest.result == 'failure' && 'failure' || needs.npm.result }}
+            Docker Hub|${{ needs.docker-hub.result }}
+            GHCR|${{ needs.ghcr.result }}
+            Homebrew tap|${{ needs.tap.result }}
+            homebrew-core|${{ needs.homebrew-core.result }}
+            winget|${{ needs.winget.result }}
+            Scoop|${{ needs.scoop.result }}
+        run: |
+          set -euo pipefail
+          gh label create channel-health --color B60205 \
+            --description 'A place supergateway is installed from failed its daily check' 2>/dev/null || true
+          while IFS='|' read -r channel result; do
+            [ -n "$channel" ] || continue
+            title="Channel health: $channel"
+            issue=$(gh issue list --label channel-health --state open --limit 100 --json number,title \
+              --jq ".[] | select(.title == \"$title\") | .number" | head -1)
+            echo "$channel: $result${issue:+ (open issue #$issue)}"
+            if [ "$result" = failure ]; then
+              if [ -n "$issue" ]; then
+                gh issue comment "$issue" --body "Failed again: $RUN_URL"
+              else
+                gh issue create --title "$title" --label channel-health --body "$(printf '%s\n\n%s\n\n%s' \
+                  "The daily channel health check failed for **$channel**: $RUN_URL" \
+                  "It installs supergateway from the channel on a clean runner, checks that \`--version\` is npm's \`latest\` (within the hours the channel has to follow a release), and holds a real MCP session through it. See \`.github/workflows/channels.yaml\` and \`scripts/channel-check.mjs\`." \
+                  "Each later failure comments here; the first run where $channel passes again closes this issue.")"
+              fi
+            elif [ "$result" = success ] && [ -n "$issue" ]; then
+              gh issue close "$issue" --comment "Passing again: $RUN_URL"
+            fi
+          done <<<"$RESULTS"

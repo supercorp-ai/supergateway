@@ -12,7 +12,13 @@ import {
   keyedServers,
 } from './invocation.js'
 import { mountOf } from './serverOptions.js'
-import { type Mount, listenAlone, serveMounts } from './lib/serve.js'
+import {
+  type Describe,
+  type Mount,
+  listenAlone,
+  serveMounts,
+} from './lib/serve.js'
+import { reportedServers } from './reportedServers.js'
 import { onStdio } from './stdioOutput.js'
 import type { BridgeLifecycle } from './lib/stdioBridge.js'
 import { corsOrigin } from './lib/corsOrigin.js'
@@ -144,6 +150,13 @@ export async function launch(
     browsable.length === 0
       ? undefined
       : () => warn(browserWarning(names(browsable)))
+  // What the JSON `listening` line says: where, and each server as
+  // `startSupergateway` reports it.
+  const describe: Describe = (port) => ({
+    port,
+    ...(checked.host !== undefined && { host: checked.host }),
+    servers: reportedServers(servers, checked.host, port),
+  })
   const listenerOptions = {
     port: argv.port,
     host: checked.host,
@@ -204,7 +217,13 @@ export async function launch(
       host.registerShutdown(mount.close, true)
       let listener!: Server
       const listening = new Promise<AddressInfo>((resolve) => {
-        listener = listenAlone(mount, listenerOptions, logger, resolve)
+        listener = listenAlone(
+          mount,
+          listenerOptions,
+          logger,
+          resolve,
+          describe,
+        )
       })
       return { ...launched, listener, listening, shutdown: mount.close }
     }
@@ -259,6 +278,7 @@ export async function launch(
       mounts,
       healthEndpoints: (run as { healthEndpoints: string[] }).healthEndpoints,
       onListening: resolve,
+      describe,
     })
   })
   if (bridged) {

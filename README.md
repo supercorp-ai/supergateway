@@ -34,7 +34,14 @@ npx -y supergateway --stdio "uvx mcp-server-git"
 - **`--header "x-user-id: 123"`**: Add one or more headers (stdio→SSE, stdio→Streamable HTTP, SSE→stdio, or Streamable HTTP→stdio mode; can be used multiple times). With a local server they go on the gateway's responses; with a remote one (`--sse`, `--streamableHttp`) they are sent to the remote server
 - **`--oauth2Bearer "some-access-token"`**: Adds an `Authorization` header with the provided Bearer token
 - **`--logLevel debug | info | none`**: Controls logging level (default: `info`). Use `debug` for more verbose logs, `none` to suppress all logs except the [startup warnings](#security).
-- **`--logFormat text | json`**: Log line format (default: `text`). `json` writes one JSON object per line with `time`, `level`, `msg` and, when a log call carries values, `data`, for ELK and similar log pipelines. Logs go to the same streams as `text`, so stdio output still carries only MCP messages.
+- **`--logFormat text | json`**: Log line format (default: `text`). `json` writes one JSON object per line with `time`, `level`, `msg` and, when a log call carries values, `data`, for ELK and similar log pipelines. Logs go to the same streams as `text`, so stdio output still carries only MCP messages. Once the port is open, the line with `"event": "listening"` gives the bound port and each server's URL, so a script started with `--port 0` can read where to connect instead of parsing text (next release):
+
+  ```text
+  {"time":"…","level":"info","msg":"Listening on port 51234","event":"listening","data":{"port":51234,"servers":[{"name":"default","path":"/","outputTransport":"sse","url":"http://localhost:51234/sse"}]}}
+  ```
+
+  For example: `supergateway --stdio "…" --port 0 --logFormat json | jq -r --unbuffered 'select(.event == "listening") | .data.servers[0].url'`
+
 - **`--cors`**: Enable CORS (stdio→SSE or stdio→WS mode). Use `--cors` with no values to allow all origins, or supply one or more allowed origins (e.g. `--cors "http://example.com"` or `--cors "/example\\.com$/"` for regex matching). With origins, a web page from any other origin can't open a WebSocket either (`403`); clients that aren't browsers send no origin and are unaffected. Without `--cors` or a key, a page on another site can't open a WebSocket to this machine's loopback address (see [Security](#security)).
 - **`--healthEndpoint /healthz`**: Register one or more endpoints (every mode but stdio output; can be used multiple times) that respond with `"ok"`
 - **`--healthCheck gateway | server`**: What the health endpoints check (default: `gateway`). `gateway` answers `"ok"` while the gateway is up. `server` also checks the MCP server: it starts one (or, for `--sse`/`--streamableHttp`, opens a session with the remote server), initializes and pings it, and stops it. It answers `"ok"` if the server responded within 10 seconds, and `503` with the reason otherwise (e.g. `unhealthy: the server exited (code=1, signal=null)`). The answer is reused for 10 seconds, so polling every second starts at most one server per 10 seconds. The startup log says when health turns bad and when it recovers

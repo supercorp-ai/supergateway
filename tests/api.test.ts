@@ -357,7 +357,22 @@ test(
     )
     const parsed = lines.map((line) =>
       JSON.parse(line.replace(/^error: /, '')),
-    ) as { level: string; msg: string; server?: string }[]
+    ) as {
+      level: string
+      msg: string
+      server?: string
+      event?: string
+      data?: unknown
+    }[]
+    // map: the listening line is an event, saying what `servers` says
+    const listening = parsed.filter((line) => line.event === 'listening')
+    assert.equal(listening.length, 1, lines.join('\n'))
+    assert.equal(listening[0].msg, `Listening on port ${gateway.port}`)
+    assert.deepEqual(listening[0].data, {
+      port: gateway.port,
+      host: '127.0.0.1',
+      servers: gateway.servers,
+    })
     assert.ok(
       parsed.some(
         (line) => line.level === 'error' && line.msg.startsWith('Warning: '),
@@ -369,6 +384,25 @@ test(
           line.server === 'a' &&
           line.msg === `SSE endpoint: ${gateway.servers[0].url}`,
       ),
+      lines.join('\n'),
+    )
+  },
+)
+
+test(
+  "logFormat text never calls a logger's own event method: listening reaches info as text",
+  options,
+  async (t) => {
+    const { lines, logger } = recording()
+    const events: unknown[] = []
+    const gateway = await started(
+      t,
+      { stdio: mockCommand, ...local },
+      { logger: { ...logger, event: (...args) => events.push(args) } },
+    )
+    assert.deepEqual(events, [])
+    assert.ok(
+      lines.includes(`Listening on port ${gateway.port}`),
       lines.join('\n'),
     )
   },

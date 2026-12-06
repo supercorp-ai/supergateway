@@ -189,3 +189,57 @@ test(
     assert.equal(status, 404)
   },
 )
+
+test(
+  'a logger with events gets listening as an event when the caller describes the port, as text otherwise',
+  options,
+  async (t) => {
+    const { serveMounts } = await import('../src/lib/serve.js')
+    const listen = async (
+      describe?: (port: number) => Record<string, unknown>,
+    ) => {
+      const info: unknown[][] = []
+      const events: unknown[][] = []
+      let ready!: () => void
+      const listening = new Promise<void>((resolve) => (ready = resolve))
+      const port = await unusedPort()
+      const server = serveMounts({
+        port,
+        host: '127.0.0.1',
+        logger: {
+          info: (...args) => info.push(args),
+          error() {},
+          event: (...args) => events.push(args),
+        },
+        mounts: [
+          {
+            app: mounted('/', 'root'),
+            path: '/',
+            listening: () => ready(),
+            close: async () => {},
+            status: () => ({}) as never,
+          },
+        ],
+        healthEndpoints: [],
+        ...(describe && { describe }),
+      })
+      await listening
+      t.after(() => server.close())
+      return { port, info, events }
+    }
+    // map: described, it is one event with the text line as its msg
+    const described = await listen((port) => ({ port, servers: [] }))
+    assert.deepEqual(described.events, [
+      [
+        'listening',
+        `Listening on port ${described.port}`,
+        { port: described.port, servers: [] },
+      ],
+    ])
+    assert.deepEqual(described.info, [])
+    // map: nothing to describe it with, it is the text line it always was
+    const plain = await listen()
+    assert.deepEqual(plain.events, [])
+    assert.deepEqual(plain.info, [[`Listening on port ${plain.port}`]])
+  },
+)

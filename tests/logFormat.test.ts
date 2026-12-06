@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { getLogger } from '../src/lib/getLogger.js'
-import { jsonLine } from '../src/lib/jsonLogger.js'
+import { jsonEvent, jsonLine } from '../src/lib/jsonLogger.js'
 import {
   gatewayTimeout,
   initialize,
@@ -153,6 +153,37 @@ test('a multi-line message stays on one line', () => {
   assert.equal(JSON.parse(text).msg, 'Child stderr: one\ntwo\r\nthree\n')
 })
 
+test('an event is an info line a program finds by its event name, with msg left for people', () => {
+  const data = { port: 8000, servers: [{ name: 'default', url: 'x' }] }
+  const event = JSON.parse(
+    jsonEvent('listening', 'Listening on port 8000', data, at),
+  )
+  // map: the same time, level and msg as the text line, then event and data
+  assert.deepEqual(Object.keys(event), [
+    'time',
+    'level',
+    'msg',
+    'event',
+    'data',
+  ])
+  assert.deepEqual(event, {
+    time: '2026-10-02T12:34:56.789Z',
+    level: 'info',
+    msg: 'Listening on port 8000',
+    event: 'listening',
+    data,
+  })
+  // map: a server's name goes where it goes on every other line
+  assert.deepEqual(
+    Object.keys(JSON.parse(jsonEvent('listening', 'm', {}, at, 'git'))),
+    ['time', 'level', 'msg', 'server', 'event', 'data'],
+  )
+  // With no clock passed, the line is stamped now.
+  const before = Date.now()
+  const stamped = Date.parse(JSON.parse(jsonEvent('e', 'm', {})).time)
+  assert.ok(stamped >= before && stamped <= Date.now())
+})
+
 // The console as the logger sees it, with the clock held still.
 const capture = (t: TestContext) => {
   t.mock.timers.enable({ apis: ['Date'], now: at.getTime() })
@@ -173,15 +204,18 @@ for (const outputTransport of ['stdio', 'sse', 'ws', 'streamableHttp']) {
     })
     logger.info('value', { answer: 42 })
     logger.error('failure', 7)
+    logger.event!('listening', 'Listening on port 1', { port: 1 })
     const info = jsonLine('info', ['value', { answer: 42 }], at)
     const error = jsonLine('error', ['failure', 7], at)
+    // An event is info, on info's stream.
+    const event = jsonEvent('listening', 'Listening on port 1', { port: 1 }, at)
     // One argument per call: the line itself, with no prefix and nothing
     // for console to format.
     assert.deepEqual(
       { stdout, stderr },
       outputTransport === 'stdio'
-        ? { stdout: [], stderr: [[info], [error]] }
-        : { stdout: [[info]], stderr: [[error]] },
+        ? { stdout: [], stderr: [[info], [error], [event]] }
+        : { stdout: [[info], [event]], stderr: [[error]] },
     )
   })
 }
@@ -226,6 +260,8 @@ test('json at log level none prints nothing', (t) => {
     })
     logger.info('value', { answer: 42 })
     logger.error('failure', 7)
+    // Nothing to announce through either: the listening line goes to info.
+    assert.equal(logger.event, undefined)
   }
   assert.deepEqual({ stdout, stderr }, { stdout: [], stderr: [] })
 })
@@ -241,7 +277,16 @@ test('text, named or by default, is the prefixed console call it always was', (t
     })
     logger.info('value', value)
     logger.error('failure', 7)
+    // Text has no events: the listening line stays the text line it was.
+    assert.equal(logger.event, undefined)
   }
+  for (const logLevel of ['debug', 'info'])
+    for (const outputTransport of ['stdio', 'sse'])
+      for (const server of [undefined, 'git'])
+        assert.equal(
+          getLogger({ logLevel, outputTransport, server }).event,
+          undefined,
+        )
   assert.deepEqual(stdout, [
     ['[supergateway]', 'value', value],
     ['[supergateway]', 'value', value],
@@ -271,12 +316,15 @@ test('an entry served beside others is named after the prefix, or in a server fi
     ['[supergateway]', '[git]', 'failure', 7],
   ])
   stdout.length = stderr.length = 0
-  getLogger({
+  const named = getLogger({
     logLevel: 'info',
     outputTransport: 'sse',
     logFormat: 'json',
     server: 'git',
-  }).info('value', value)
+  })
+  named.event!('listening', 'm', {})
+  assert.equal(JSON.parse(String(stdout.pop())).server, 'git')
+  named.info('value', value)
   // map: JSON gives it a field after msg, and the line is otherwise the same
   assert.deepEqual(Object.keys(JSON.parse(String(stdout[0]))), [
     'time',
@@ -336,6 +384,30 @@ test(
       [...new Set(errors.map((entry) => entry.level))],
       ['error'],
     )
+    // The line tools wait for: found by its event, the bound port and the URL
+    // to connect to as data, and msg the text it always was.
+    const listening = info.filter(
+      (entry) => (entry as { event?: string }).event === 'listening',
+    )
+    assert.deepEqual(listening, [
+      {
+        time: listening[0].time,
+        level: 'info',
+        msg: `Listening on port ${port}`,
+        event: 'listening',
+        data: {
+          port,
+          servers: [
+            {
+              name: 'default',
+              path: '/',
+              outputTransport: 'sse',
+              url: `http://localhost:${port}/sse`,
+            },
+          ],
+        },
+      },
+    ])
     const startup = info.map((entry) => entry.msg)
     for (const expected of [
       'Starting...',

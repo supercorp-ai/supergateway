@@ -70,7 +70,7 @@ Still on 3.4.3? A typical 3.x command line works unchanged. [Coming from 3.x](do
 - **[Standalone executables](#without-node-standalone-executables)** with Node built in, and a Homebrew formula (4.2.0).
 - **[Debian (glibc) images](#debian-glibc-images)**: `debian`, `uvx-debian` and `deno-debian` (next release).
 - **[Signed images](#verifying-what-you-downloaded)** with an SBOM (next release).
-- **[Recipes](#recipes)** for a gateway per user, a reverse proxy, Docker and Kubernetes, and starting it from code.
+- **[Recipes](#recipes)** for a gateway per user, a reverse proxy, Docker and Kubernetes, Docker Compose, systemd, a Windows service, Render's free plan, and starting it from code.
 
 ## stdio → SSE
 
@@ -494,6 +494,14 @@ Each release also ships Supergateway as a single executable with Node built in, 
 brew install supercorp-ai/tap/supergateway
 ```
 
+**[mise](https://mise.jdx.dev)** (macOS, Linux and Windows):
+
+```bash
+mise use -g github:supercorp-ai/supergateway
+```
+
+It picks the archive for the platform (the `linux-musl` one on Alpine), and checks its build attestation. Pin a version with `@4.4.0`; executables exist from 4.2.0. On an Intel Mac, `mise use -g npm:supergateway` installs the npm package instead, on mise's or your Node.
+
 **macOS (Apple Silicon) and Linux**: download and unpack. Use `linux-x64`, `linux-arm64`, `linux-musl-x64` or `linux-musl-arm64` in place of `darwin-arm64` as needed.
 
 ```bash
@@ -841,6 +849,191 @@ Clients in the cluster use `http://mcp-fetch/mcp` with the key.
 - **Liveness** is a TCP check: with one server, every health endpoint checks the server, and a failing server shouldn't restart the pod. With several servers in a [config file](#several-servers-from-a-config-file), a top-level `healthEndpoint` answers for the gateway alone and can be the liveness probe.
 - **Shutdown:** Kubernetes sends SIGTERM and waits 30 seconds by default; the gateway needs at most about 5.
 - **Replicas:** SSE connections, stateful sessions and 2026-07-28 continuations live in one pod's memory. With more than one replica, each client must keep reaching the same pod.
+
+### Docker Compose
+
+The same container with Compose, a health check, and the key in a file rather than the environment:
+
+```yaml
+services:
+  mcp-fetch:
+    image: supercorp/supergateway:4.4.0-uvx
+    command:
+      - --stdio
+      - uvx mcp-server-fetch
+      - --outputTransport
+      - streamableHttp
+      - --healthEndpoint
+      - /healthz
+      - --healthCheck
+      - server
+    environment:
+      SUPERGATEWAY_API_KEY_FILE: /run/secrets/mcp_api_key
+    secrets:
+      - mcp_api_key
+    ports:
+      - '8000:8000'
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8000/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 30s
+      timeout: 15s
+      start_period: 10s
+      retries: 3
+
+secrets:
+  mcp_api_key:
+    file: ./mcp_api_key.txt
+```
+
+```bash
+(umask 077; openssl rand -hex 32 > mcp_api_key.txt)
+docker compose up -d
+docker compose ps   # STATUS turns to "healthy"
+```
+
+- **The check uses `node`**, which every image has; they have no `curl`, and the Debian ones no `wget`. The double quotes around the script matter: unquoted, YAML reads `r.ok ? 0 : 1` as a mapping.
+- **`--healthCheck server`** makes "healthy" mean the server starts and answers; while it can't, the endpoint answers `503` with the reason and the container turns `unhealthy`. Docker doesn't restart an unhealthy container. It shows in `docker compose ps`, and another service can wait for it with `depends_on: { mcp-fetch: { condition: service_healthy } }`. `restart: unless-stopped` restarts the gateway if it exits.
+- **The key** is read from the file at startup. To rotate it, add the new key on a line of its own, restart, move clients over, then remove the old one.
+
+### systemd
+
+On a Linux server, run the [standalone executable](#without-node-standalone-executables) as a service. The key stays in a root-only file, handed to the service with `LoadCredential`:
+
+```bash
+curl -fsSL https://github.com/supercorp-ai/supergateway/releases/latest/download/supergateway-linux-x64.tar.gz \
+  | sudo tar -xz -C /usr/local/bin supergateway
+sudo install -d -m 700 /etc/supergateway
+sudo sh -c 'umask 077; openssl rand -hex 32 > /etc/supergateway/api-key'
+```
+
+`/etc/systemd/system/supergateway.service`:
+
+```ini
+[Unit]
+Description=Supergateway: mcp-server-fetch over Streamable HTTP
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/supergateway --stdio "uvx mcp-server-fetch" \
+    --outputTransport streamableHttp --port 8000 --healthEndpoint /healthz
+LoadCredential=api-key:/etc/supergateway/api-key
+Environment=SUPERGATEWAY_API_KEY_FILE=%d/api-key
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+
+# A user of its own, created while the service runs; uv's cache in /var/cache.
+DynamicUser=yes
+CacheDirectory=supergateway
+Environment=HOME=/var/cache/supergateway
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now supergateway
+journalctl -u supergateway -f
+```
+
+- **The server's runtime** must be installed system-wide, here `uvx` in `/usr/local/bin` or `/usr/bin`; `ProtectHome` hides anything under `/home`. `HOME` points at the cache directory, the one place the service can write, so `uv` and `npx` keep their downloads there between restarts. Give servers more places to write with `ReadWritePaths=`.
+- **The hardening leaves out** `MemoryDenyWriteExecute`, which stops Node's and Python's JIT, and `PrivateNetwork`, `IPAddressDeny` and `RestrictAddressFamilies=none`, which would cut off servers that call the internet. `systemd-analyze security supergateway` rates the unit above at 3.0 ("OK").
+- **`LoadCredential`** and `%d` need systemd 248 or newer (Debian 12, Ubuntu 22.04, RHEL 9). Credentials are readable by the service alone, and never appear in `systemctl show`.
+- **Stopping** sends SIGTERM; the gateway stops each server process and exits with code 0. `Restart=on-failure` restarts it if it exits with an error, such as the port being in use. A server that exits doesn't stop the gateway: the next client gets a new one (see [Coming from 3.x](docs/coming-from-3x.md#when-the-server-exits)).
+- **Started by systemd**, stdin is `/dev/null`, so the gateway keeps running (see [Shutdown](#shutdown)).
+
+### Windows service
+
+A Windows service must answer the Service Control Manager, and `supergateway.exe` is a console program that doesn't, so `sc.exe create` with it alone fails to start (error 1053). [WinSW](https://github.com/winsw/winsw) (free, MIT) is a small wrapper that does: it runs the program as a service, restarts it when it fails, stops it with Ctrl+C and writes its logs.
+
+In `C:\supergateway`, put `supergateway.exe` from the `win-x64` archive, `WinSW-x64.exe` from [WinSW's releases](https://github.com/winsw/winsw/releases) renamed to `supergateway-service.exe`, and beside it `supergateway-service.xml`:
+
+```xml
+<service>
+  <id>supergateway</id>
+  <name>Supergateway</name>
+  <description>MCP servers over HTTP</description>
+  <executable>cmd.exe</executable>
+  <arguments>/c C:\supergateway\supergateway.exe --config C:\supergateway\servers.json &lt; NUL</arguments>
+  <env name="SUPERGATEWAY_API_KEY_FILE" value="C:\supergateway\api-key.txt" />
+  <onfailure action="restart" delay="10 sec" />
+  <stopparentprocessfirst>true</stopparentprocessfirst>
+  <stoptimeout>15 sec</stoptimeout>
+  <log mode="roll-by-size" />
+</service>
+```
+
+`C:\supergateway\servers.json`:
+
+```jsonc
+{
+  "port": 8000,
+  "healthEndpoint": "/healthz",
+  "outputTransport": "streamableHttp",
+  "mcpServers": {
+    "fetch": {
+      "command": "C:\\Users\\me\\.local\\bin\\uvx.exe",
+      "args": ["mcp-server-fetch"],
+    },
+  },
+}
+```
+
+In an Administrator PowerShell:
+
+```powershell
+$bytes = New-Object byte[] 32
+[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+-join ($bytes | ForEach-Object { '{0:x2}' -f $_ }) | Set-Content C:\supergateway\api-key.txt
+New-NetFirewallRule -DisplayName Supergateway -Direction Inbound -Protocol TCP -LocalPort 8000 -Action Allow
+C:\supergateway\supergateway-service.exe install
+C:\supergateway\supergateway-service.exe start
+```
+
+- **`< NUL`:** a service has no stdin, and the gateway stops when its stdin ends. `cmd.exe` gives it `NUL` instead, as `< /dev/null` does on Linux and macOS (see [Shutdown](#shutdown)).
+- **The config file** keeps the command line free of quotes, which `cmd.exe /c` would otherwise need care with. Clients use `http://<host>:8000/fetch/mcp`.
+- **The service runs as LocalSystem,** which doesn't have your user's `PATH`: give `command` as a full path, or install the server's runtime for all users. Its downloads go under `C:\Windows\System32\config\systemprofile`.
+- **Stopping** sends Ctrl+C. `stopparentprocessfirst` lets the gateway end its servers' process trees itself and exit with code 0 before WinSW ends anything left.
+- **Logs** are `supergateway-service.out.log` and `supergateway-service.err.log` beside the XML.
+- **The firewall rule** lets other machines reach the port; leave it out if only this machine's clients use the gateway.
+
+### Render (free)
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/supercorp-ai/supergateway)
+
+The button creates the service in [render.yaml](render.yaml) on [Render](https://render.com)'s free plan: the published `4.4.0-uvx` image, serving `mcp-server-fetch` over Streamable HTTP, with a generated key. No payment method is needed.
+
+- **Clients** use `https://<service>.onrender.com/mcp` with the key, which is `SUPERGATEWAY_API_KEY` on the service's Environment page.
+- **Another server:** change the service's Docker Command in the dashboard, or copy `render.yaml` into a repository of your own and change `dockerCommand`. It starts with `supergateway` because Render runs it in place of the image's entrypoint.
+- **Port:** Render sends traffic to port 10000, its `PORT`. The gateway doesn't read `PORT`, so the command passes `--port 10000`.
+- **Free web services** stop after 15 minutes without traffic and take about a minute to start on the next request. They have 512 MB and a tenth of a CPU, which is enough for a light server or two. Sessions don't survive a stop: clients get `404` for their session and start a new one. A workspace has 750 free hours a month.
+- **Health:** Render checks `/healthz` before sending traffic and while the service runs.
 
 ### From your own program
 

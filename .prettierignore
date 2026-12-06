@@ -7,3 +7,5 @@ npm-shrinkwrap.json
 .DS_Store
 **/.hermit/**
 **/cache/**
+# Drafts for aqua-registry, kept in its own style
+docs/packaging/aqua/

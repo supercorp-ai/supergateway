@@ -93,7 +93,8 @@
     "prev-modelcontextprotocol-sdk": "npm:@modelcontextprotocol/sdk@1.4.0",
     "ts-node": "^10.9.2",
     "tsx": "^4.23.15",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "yaml": "^2.9.1"
   },
   "engines": {
     "node": ">=20"

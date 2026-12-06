@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "supergateway.fullname" . }}
+  labels:
+    {{- include "supergateway.labels" . | nindent 4 }}
+data:
+  config.json: |
+    {{- include "supergateway.config" . | nindent 4 }}

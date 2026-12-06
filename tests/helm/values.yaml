@@ -1,0 +1,17 @@
+# What scripts/helm-chart-proof.sh installs. Only values every published
+# chart version has: it installs the last published chart with these, then
+# upgrades to the chart in this checkout.
+image:
+  # Built from this checkout and loaded into kind: never pulled.
+  repository: supergateway-chart-test
+  tag: ci
+  pullPolicy: Never
+config:
+  outputTransport: streamableHttp
+  healthEndpoint: /healthz
+  healthCheck: server
+  mcpServers:
+    add:
+      # tests/helm/add-server.cjs, which the proof puts in ADD_SERVER: the
+      # shell running this line expands it, the gateway leaves it as it is.
+      stdio: node -e "$ADD_SERVER"

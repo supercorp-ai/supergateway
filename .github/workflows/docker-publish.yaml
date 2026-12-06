@@ -37,6 +37,8 @@ jobs:
       packages: write
     outputs:
       digests: ${{ steps.digests.outputs.digests }}
+      version: ${{ steps.release.outputs.version }}
+      channel: ${{ steps.release.outputs.channel }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -232,3 +234,115 @@ jobs:
             done
             echo "verified ${target} ${digest}"
           done < digests.txt
+
+  # The Helm chart, at oci://ghcr.io/supercorp-ai/charts/supergateway, with
+  # the release's version as its own and as the image tag it runs. A release
+  # candidate's version is a pre-release chart version, which Helm installs
+  # only when asked for by version or with --devel. Only after every image is
+  # out and signed, so no chart points at an image that is not there.
+  #
+  # A stable-looking version published to npm under `next` gets no chart
+  # until it is published as `latest`: Helm would take it for the newest
+  # stable chart. A chart version already published is left as it is.
+  chart:
+    name: Publish the Helm chart
+    needs: [publish, sign]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.sign.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      VERSION: ${{ needs.publish.outputs.version }}
+      CHANNEL: ${{ needs.publish.outputs.channel }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Helm, checked against its pinned checksum
+        run: |
+          set -euo pipefail
+          curl -fsSLo helm.tar.gz https://get.helm.sh/helm-v3.22.1-linux-amd64.tar.gz
+          echo "896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea  helm.tar.gz" | sha256sum -c -
+          tar -xzf helm.tar.gz linux-amd64/helm
+          install -m 755 linux-amd64/helm "$RUNNER_TEMP/helm"
+          echo "HELM=$RUNNER_TEMP/helm" >> "$GITHUB_ENV"
+
+      - name: Login to GHCR
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+        run: echo "$TOKEN" | "$HELM" registry login ghcr.io --username "$OWNER" --password-stdin
+
+      - name: Package and push the chart
+        id: push
+        run: |
+          set -euo pipefail
+          if [ "$CHANNEL" = next ] && [[ "$VERSION" != *-* ]]; then
+            echo "::notice::$VERSION is a stable version under next: its chart is published when it is published as latest"
+            exit 0
+          fi
+          chart="oci://${GHCR_REGISTRY}/charts/supergateway"
+          if "$HELM" show chart "$chart" --version "$VERSION" >/dev/null 2>&1; then
+            echo "::notice::The chart $VERSION is already published; it is left as it is"
+            exit 0
+          fi
+          "$HELM" package charts/supergateway --version "$VERSION" --app-version "$VERSION" --destination .chart
+          "$HELM" push ".chart/supergateway-${VERSION}.tgz" "oci://${GHCR_REGISTRY}/charts" 2>&1 | tee push.log
+          digest=$(sed -n 's/^Digest: \(sha256:[0-9a-f]\{64\}\)$/\1/p' push.log)
+          test -n "$digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+  # Its own job, as for the images: "Re-run failed jobs" signs the same
+  # digest again without pushing the chart again.
+  chart-sign:
+    name: Sign and attest the Helm chart
+    needs: chart
+    if: ${{ !cancelled() && needs.chart.outputs.digest != '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      DIGEST: ${{ needs.chart.outputs.digest }}
+    steps:
+      - name: Login to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v2.6.6
+
+      # Beside the chart, as a `sha256-<digest>.sig` tag, as for the images.
+      - name: Sign the chart (keyless)
+        run: cosign sign --yes "${GHCR_REGISTRY}/charts/supergateway@${DIGEST}"
+
+      - name: Attest how the chart was built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/supercorp-ai/charts/supergateway
+          subject-digest: ${{ needs.chart.outputs.digest }}
+          push-to-registry: false
+
+      # As a user would, with no registry login: a chart package that is
+      # private, or a signature from another workflow, fails here.
+      - name: Anyone can verify the chart
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          identity="^https://github.com/${GITHUB_REPOSITORY}/\.github/workflows/docker-publish\.yaml@refs/"
+          DOCKER_CONFIG="$(mktemp -d)" cosign verify "${GHCR_REGISTRY}/charts/supergateway@${DIGEST}" \
+            --certificate-identity-regexp "$identity" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+          gh attestation verify "oci://${GHCR_REGISTRY}/charts/supergateway@${DIGEST}" -R "$GITHUB_REPOSITORY" >/dev/null
+          echo "verified the chart ${DIGEST}"

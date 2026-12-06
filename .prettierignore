@@ -7,3 +7,5 @@ npm-shrinkwrap.json
 .DS_Store
 **/.hermit/**
 **/cache/**
+# Helm templates are Go templates, not YAML Prettier can read.
+charts/*/templates/**

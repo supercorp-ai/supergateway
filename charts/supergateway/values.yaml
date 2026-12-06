@@ -1,0 +1,113 @@
+# The Supergateway config file, written here in YAML. It is rendered as it
+# is, as JSON, into a ConfigMap, and the gateway runs with `--config` on it.
+# Every key is the config file's own: see "Several servers from a config file"
+# in the README (https://github.com/supercorp-ai/supergateway#several-servers-from-a-config-file).
+# Required: at least one server in `mcpServers`.
+#
+# The chart reads three keys itself, and changes none of them:
+# - `port` (default 8000): the container port the Service sends traffic to.
+# - `healthEndpoint` (top level): the first one is the readiness probe's path.
+#   Without it, the pod has no probes. With several servers it answers for
+#   the gateway alone.
+# - `healthCheck`: where it is "server" (at the top level or on any server),
+#   the liveness probe is a TCP check instead, so a failing MCP server takes
+#   the pod out of the Service without restarting it.
+#
+# `${VAR}` in a value is read from the gateway's environment (see `extraEnv`),
+# which is how to give a server a token from a Secret. A literal `$` is `$$`.
+#
+# For example:
+#
+# config:
+#   outputTransport: streamableHttp
+#   healthEndpoint: /healthz
+#   healthCheck: server
+#   mcpServers:
+#     fetch:
+#       command: uvx
+#       args: [mcp-server-fetch]
+config: {}
+
+image:
+  # Also published as docker.io/supercorp/supergateway: the same images,
+  # with the same digests.
+  repository: ghcr.io/supercorp-ai/supergateway
+  # Which image: base (Node), uvx (Python servers with uv), deno, or their
+  # Debian (glibc) counterparts debian, uvx-debian and deno-debian.
+  variant: base
+  # The whole tag, used as it is (`variant` is then not used). Empty: the
+  # chart's own version, with the variant: `<version>` or `<version>-<variant>`.
+  tag: ''
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+replicaCount: 1
+
+# Keys every client must present, as `Authorization: Bearer <key>` or
+# `X-API-Key: <key>`, for every server in the config. They are mounted as a
+# file and given to the gateway as SUPERGATEWAY_API_KEY_FILE. Health
+# endpoints never need a key. For a key on one server only, use `apiKey` on
+# that server in `config`.
+apiKey:
+  # The keys, kept in a Secret the chart creates. Changing them restarts the
+  # pods.
+  keys: []
+  # Or the name of a Secret of your own. It is read when a pod starts, so
+  # restart the pods after changing it (kubectl rollout restart).
+  existingSecret: ''
+  # The key in `existingSecret` whose value holds the keys, one per line.
+  existingSecretKey: api-keys
+
+# More environment variables for the gateway, as in a container's `env`:
+# for `${VAR}` in `config`, or for the MCP servers it starts, which inherit
+# them. For example:
+#
+# extraEnv:
+#   - name: GITHUB_TOKEN
+#     valueFrom:
+#       secretKeyRef:
+#         name: github
+#         key: token
+extraEnv: []
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: ''
+  annotations: {}
+  hosts: []
+  #  - host: mcp.example.com
+  #    paths:
+  #      - path: /
+  #        pathType: Prefix
+  tls: []
+  #  - secretName: mcp-example-com-tls
+  #    hosts:
+  #      - mcp.example.com
+
+resources: {}
+
+# The images' `node` user. They run as root unless told otherwise.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+
+nodeSelector: {}
+
+tolerations: []
+
+affinity: {}

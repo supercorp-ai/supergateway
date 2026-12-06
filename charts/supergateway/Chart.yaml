@@ -1,0 +1,20 @@
+apiVersion: v2
+name: supergateway
+description: Supergateway in Kubernetes. Runs MCP stdio servers over SSE, WebSockets or Streamable HTTP, set up by a Supergateway config file.
+type: application
+# Both are set to the release's version when the chart is published (see
+# .github/workflows/docker-publish.yaml), so the chart and the image it runs
+# always have the same version. This copy in the repository is never
+# published as it is.
+version: 0.0.0
+appVersion: '0.0.0'
+home: https://github.com/supercorp-ai/supergateway
+sources:
+  - https://github.com/supercorp-ai/supergateway
+icon: https://raw.githubusercontent.com/supercorp-ai/supergateway/main/supergateway.png
+keywords:
+  - mcp
+  - gateway
+  - sse
+  - streamable-http
+  - websocket

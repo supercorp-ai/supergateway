@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createSoakCommandGroup } from './soak-command-group.mjs'
 
@@ -89,8 +90,26 @@ const lifecycle = [
   'sessionRaceOrdersE2e',
   'httpDisconnectRegressionE2e',
 ]
+// The library API (4.5.0), imported by name as a dependent does. NODE_OPTIONS
+// points `supergateway` at the installed package in these tests and in every
+// process they start, and refuses the checkout's build
+// (scripts/published-package.mjs).
+const library = [
+  'api',
+  'apiHooks',
+  'apiStatus',
+  'apiServerProcess',
+  'apiSafety',
+  'libraryConfiguration',
+]
+const published = pathToFileURL(resolve('scripts/published-package.mjs')).href
+assert.ok(!published.includes(' '), 'NODE_OPTIONS cannot carry a space here')
+const libraryEnv = {
+  NODE_OPTIONS:
+    `${process.env.NODE_OPTIONS ?? ''} --import ${published}`.trim(),
+}
 // Every platform runs every group: the suite runs on Windows too since #335.
-const groups = [modern, portable, lifecycle]
+const groups = [modern, portable, lifecycle, library]
 events({
   phase: 'start',
   seconds,
@@ -141,6 +160,7 @@ async function batteries() {
           ...groups[index].map((name) => `tests/${name}.test.ts`),
         ],
         GROUP_BUDGET,
+        groups[index] === library ? libraryEnv : {},
       )
     }
     for (const old of [false, true]) {
@@ -200,8 +220,14 @@ async function batteries() {
     )
   } while (Date.now() < deadline && !commands.stopped)
 }
-// One finite default-lifetime check per lane/phase, against the installed CLI.
-let preflightError
+// One finite default-lifetime check per lane/phase, against the installed CLI,
+// and every way a dependent imports the installed package.
+const preflightErrors = []
+try {
+  await run('import-ways', ['scripts/soak-import-ways.mjs'], 5 * 60000)
+} catch (error) {
+  preflightErrors.push(String(error))
+}
 try {
   await run(
     'continuation-lifetime',
@@ -216,7 +242,7 @@ try {
     9 * 60000,
   )
 } catch (error) {
-  preflightError = String(error)
+  preflightErrors.push(String(error))
 }
 deadline = Date.now() + seconds * 1000
 const jobs = commands.stopped ? [] : [batteries()]
@@ -247,7 +273,7 @@ const errors = results
   .filter((result) => result.status === 'rejected')
   .map((result) => String(result.reason))
 errors.push(...batteryErrors)
-if (preflightError) errors.unshift(preflightError)
+errors.unshift(...preflightErrors)
 // A cancelled lane is not a passing lane, but it is not evidence against the
 // release either: the workflow stopped this runner because a *different* job
 // failed, and fail-fast means that job is the one worth reading.

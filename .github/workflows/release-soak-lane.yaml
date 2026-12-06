@@ -83,8 +83,8 @@ jobs:
       # cmd.exe.
       SUPERGATEWAY_REAL_SERVERS: '1'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ matrix.node }}
           cache: npm
@@ -95,7 +95,7 @@ jobs:
       - name: Install exact published RC and verify its digest
         run: npm exec -- node scripts/install-soak-artifact.mjs
       - name: Set up uv for the Python servers
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       # Downloads and caches the pinned servers and Inspector before the clock
       # starts, and fails fast if a registry is down or a server misbehaves
       # rather than after hours of soak.
@@ -106,7 +106,7 @@ jobs:
         run: node scripts/overnight-release.mjs
       - name: Preserve results, including failures
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: soak-${{ inputs.label }}-${{ matrix.os }}-node${{ matrix.node }}
           path: |
@@ -141,20 +141,20 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
       - run: npm ci --no-audit --no-fund
       - name: Install exact published RC and verify its digest
         run: npm exec -- node scripts/install-soak-artifact.mjs
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.13'
       - name: Install the Python MCP client
         run: pip install 'mcp==2.2.0'
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.25'
       - name: Build the Go driver
@@ -166,7 +166,7 @@ jobs:
           go get github.com/modelcontextprotocol/go-sdk@v0.2.0
           go mod tidy
           go build -o "$RUNNER_TEMP/go-battery$([ "$RUNNER_OS" = Windows ] && echo .exe)" .
-      - uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
         with:
           ruby-version: '3.3'
       - name: Install the Ruby MCP client
@@ -181,7 +181,7 @@ jobs:
           SOAK_BATTERY_RUBY: '["ruby", "tests/clients/battery.rb"]'
       - name: Preserve results, including failures
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: soak-${{ inputs.label }}-languages-${{ matrix.os }}
           path: .release/languages/
@@ -212,8 +212,8 @@ jobs:
       SOAK_DIRECTORY: .release/scenarios
       SOAK_GATEWAY_LOG_DIR: ${{ github.workspace }}/.release/scenarios/gateways
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -230,7 +230,7 @@ jobs:
           SOAK_REPORT: ${{ github.workspace }}/.release/scenarios/scenarios.jsonl
       - name: Preserve results, including failures
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: soak-${{ inputs.label }}-scenarios-${{ matrix.os }}
           path: .release/scenarios/

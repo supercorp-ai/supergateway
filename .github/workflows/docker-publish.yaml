@@ -12,6 +12,11 @@ on:
         type: choice
         options: [next, latest]
         default: next
+      images:
+        description: Which images to build and push. A release builds all; if only the Debian ones failed, publish those alone and the Alpine tags stay as they are.
+        type: choice
+        options: [all, debian-images]
+        default: all
   push:
     tags:
       - 'v*.*.*'
@@ -30,13 +35,15 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      digests: ${{ steps.digests.outputs.digests }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
 
@@ -66,27 +73,29 @@ jobs:
           node --input-type=module -e 'import fs from "node:fs"; fs.appendFileSync(process.env.GITHUB_ENV, `PACKAGE_SHA256=${JSON.parse(fs.readFileSync(".release/manifest.json")).sha256}\n`);'
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Login to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: docker.io
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build & push the Alpine images (Bake)
-        uses: docker/bake-action@v6
+        id: bake_alpine
+        if: ${{ inputs.images != 'debian-images' }}
+        uses: docker/bake-action@5be5f02ff8819ecd3092ea6b2e6261c31774f2b4 # v6.10.0
         env:
           VERSION: ${{ steps.release.outputs.version }}
           CHANNEL: ${{ steps.release.outputs.channel }}
@@ -106,7 +115,8 @@ jobs:
 
       # Only after every Alpine image is out: see docker-bake.hcl.
       - name: Build & push the Debian images (Bake)
-        uses: docker/bake-action@v6
+        id: bake_debian
+        uses: docker/bake-action@5be5f02ff8819ecd3092ea6b2e6261c31774f2b4 # v6.10.0
         env:
           VERSION: ${{ steps.release.outputs.version }}
           CHANNEL: ${{ steps.release.outputs.channel }}
@@ -123,3 +133,96 @@ jobs:
             *.labels.org.opencontainers.image.source=https://github.com/${{ github.repository }}
             *.cache-from=type=gha
             *.cache-to=type=gha,mode=max
+
+      # What was pushed, by digest: the same index goes to Docker Hub and GHCR,
+      # so one signature and one attestation cover both. Only entries with a
+      # digest: bake adds others (build warnings) beside the targets.
+      # Runs even if the Debian images failed, so the Alpine ones still get
+      # signed.
+      - name: The digests pushed
+        id: digests
+        if: ${{ !cancelled() && steps.bake_alpine.outcome != 'failure' }}
+        env:
+          ALPINE: ${{ steps.bake_alpine.outputs.metadata || '{}' }}
+          DEBIAN: ${{ steps.bake_debian.outputs.metadata || '{}' }}
+        run: |
+          set -euo pipefail
+          jq -s 'add' <(echo "$ALPINE") <(echo "$DEBIAN") | jq -r 'to_entries[] | select(.value | type == "object" and has("containerimage.digest")) | "\(.value["containerimage.digest"]) \(.key)"' | tee digests.txt
+          test -s digests.txt
+          { echo 'digests<<EOF'; cat digests.txt; echo EOF; } >> "$GITHUB_OUTPUT"
+
+  # Its own job: if signing or verifying fails (Sigstore down, the signatures
+  # package not yet public), "Re-run failed jobs" signs the same digests again
+  # without rebuilding or re-pushing a single tag.
+  sign:
+    name: Sign and attest the pushed images
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.outputs.digests != '' }}
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write
+      # Keyless signing and attestations: GitHub's OIDC token, no stored keys.
+      id-token: write
+      attestations: write
+    steps:
+      - name: Login to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: The digests to sign
+        env:
+          DIGESTS: ${{ needs.publish.outputs.digests }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$DIGESTS" | tee digests.txt
+          test -n "$DIGESTS"
+          # Subject lines for the attestation, in sha256sum form: each image
+          # under both of the names it is pulled by.
+          awk '{ sub(/^sha256:/, "", $1); print $1 "  docker.io/supercorp/supergateway"; print $1 "  ghcr.io/supercorp-ai/supergateway" }' digests.txt > subjects.txt
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v2.6.6
+
+      # Signatures live in a repository of their own, so the image repositories
+      # get no new tags: tag listings, update bots and scripts see exactly what
+      # they saw before.
+      - name: Sign each image (keyless)
+        env:
+          COSIGN_REPOSITORY: ghcr.io/supercorp-ai/supergateway-signatures
+        run: |
+          set -euo pipefail
+          while read -r digest target; do
+            cosign sign --yes "ghcr.io/supercorp-ai/supergateway@${digest}"
+          done < digests.txt
+
+      # Kept in GitHub's attestation store, not pushed to the registry.
+      - name: Attest how each image was built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: subjects.txt
+          push-to-registry: false
+
+      # Checked as a user would, with no registry login: a signature that is
+      # missing, private or from another workflow fails the release here.
+      - name: Anyone can verify what was pushed
+        env:
+          COSIGN_REPOSITORY: ghcr.io/supercorp-ai/supergateway-signatures
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          identity="^https://github.com/${GITHUB_REPOSITORY}/\.github/workflows/docker-publish\.yaml@refs/"
+          while read -r digest target; do
+            for repo in docker.io/supercorp/supergateway ghcr.io/supercorp-ai/supergateway; do
+              DOCKER_CONFIG="$(mktemp -d)" cosign verify "${repo}@${digest}" \
+                --certificate-identity-regexp "$identity" \
+                --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+              gh attestation verify "oci://${repo}@${digest}" -R "$GITHUB_REPOSITORY" >/dev/null
+            done
+            echo "verified ${target} ${digest}"
+          done < digests.txt

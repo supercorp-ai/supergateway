@@ -18,6 +18,11 @@ target "common" {
   args = { VERSION = VERSION, PACKAGE_SHA256 = PACKAGE_SHA256 }
   context   = "."
   platforms = ["linux/amd64", "linux/arm64"]
+  # Stored beside each image in the attestation entries the index already has.
+  # Full provenance is what the publish workflow already produced (spelled
+  # out so it cannot silently drop to minimal); the SBOM of every package
+  # inside is new. A pull or run never fetches them; the image is unchanged.
+  attest = ["type=provenance,mode=max", "type=sbom"]
 }
 
 group "default" {

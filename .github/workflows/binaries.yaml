@@ -311,3 +311,60 @@ jobs:
           brew install supercorp-ai/tap/supergateway
           test "$(supergateway --version)" = "$version"
           brew test supercorp-ai/tap/supergateway
+
+  # winget (microsoft/winget-pkgs) for a stable release, with Komac: it
+  # copies the last version's manifests, points them at this release's
+  # win-x64 zip with its checksum, and opens the pull request. winget-pkgs
+  # takes stable releases only, so a prerelease stops here.
+  #
+  # Needs WINGET_TOKEN: a classic token with public_repo, of the account whose
+  # fork of winget-pkgs the pull request comes from (Komac cannot open it
+  # with a fine-grained token). Without it this says so and stops.
+  #
+  # The first submission of a new package is made by hand, so a person
+  # reviews it with winget-pkgs' moderators (docs/packaging.md). Until that
+  # is merged, SupercorpAI.Supergateway is not in winget-pkgs and this does
+  # nothing: Komac only updates a package winget-pkgs already has.
+  winget:
+    name: Open the winget-pkgs pull request
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Update SupercorpAI.Supergateway with Komac
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ env.TAG }}
+          # russellbanks/Komac's release, pinned by its archive's SHA-256.
+          KOMAC_VERSION: 2.17.2
+          KOMAC_SHA256: b03b020eec98acfb0b53e284a6e21815b884be33de6785b97e7a120f0e748966
+        run: |
+          set -euo pipefail
+          version="${VERSION#v}"
+          if [ -z "${WINGET_TOKEN:-}" ]; then
+            echo "WINGET_TOKEN is not set, so no winget-pkgs pull request is opened."
+            exit 0
+          fi
+          prerelease=$(gh release view "v$version" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease)
+          if [ "$prerelease" != false ]; then
+            echo "v$version is a prerelease; winget-pkgs takes stable releases only."
+            exit 0
+          fi
+          if ! found=$(gh api repos/microsoft/winget-pkgs/contents/manifests/s/SupercorpAI/Supergateway --jq 'length' 2>&1); then
+            if grep -q 'HTTP 404' <<<"$found"; then
+              echo "SupercorpAI.Supergateway is not in winget-pkgs yet: its first version is submitted by hand (docs/packaging.md)."
+              exit 0
+            fi
+            echo "$found"
+            exit 1
+          fi
+          curl -fsSL -o "$RUNNER_TEMP/komac.tar.gz" \
+            "https://github.com/russellbanks/Komac/releases/download/v$KOMAC_VERSION/komac-$KOMAC_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$KOMAC_SHA256  $RUNNER_TEMP/komac.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/komac.tar.gz" -C "$RUNNER_TEMP" komac
+          "$RUNNER_TEMP/komac" update SupercorpAI.Supergateway \
+            --version "$version" \
+            --urls "https://github.com/$GITHUB_REPOSITORY/releases/download/v$version/supergateway-win-x64.zip" \
+            --submit \
+            --token "$WINGET_TOKEN"

@@ -1,4 +1,4 @@
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createServer, connect } from 'node:net'
@@ -18,7 +18,7 @@ import {
   type SupergatewayFlags,
   type Logger,
 } from 'supergateway'
-import { initialize, rpc } from './helpers/gateway-process.js'
+import { initialize, requestTimeout, rpc } from './helpers/gateway-process.js'
 import { declaredFlags, LIBRARY_FLAGS, CLI_ONLY } from '../src/flags.js'
 
 const mock = {
@@ -762,6 +762,16 @@ test('configOf: the config the flags stand for, nothing redacted', async () => {
 // A gateway on stdio output takes this process's stdin and stdout, so each
 // runs in a child of its own. Its process ends at the end of stdin only if
 // the gateway stopped everything it started.
+// Every child onStdio starts, killed once the file's tests are done if a
+// failed test left it running: a live child would hold the file open until
+// the soak's silence limit, hiding the failure behind a stall.
+const children = new Set<ReturnType<typeof spawn>>()
+after(() => {
+  for (const child of children)
+    if (child.exitCode === null && child.signalCode === null)
+      child.kill('SIGKILL')
+})
+
 const onStdio = (
   flags: SupergatewayFlags,
   env: Record<string, string> = {},
@@ -771,6 +781,7 @@ const onStdio = (
     ['tests/helpers/api-start.mjs', JSON.stringify(flags)],
     { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env } },
   )
+  children.add(child)
   let stderr = ''
   child.stderr.on('data', (chunk) => (stderr += chunk))
   let stdout = ''
@@ -779,8 +790,10 @@ const onStdio = (
     (resolve) =>
       child.once('exit', (code, signal) => resolve({ code, signal })),
   )
+  // Ten seconds, scaled for slow runners like every other wait on a child.
   const answer = async (id: number) => {
-    for (let i = 0; i < 200; i++) {
+    const deadline = Date.now() + requestTimeout(10000)
+    while (Date.now() < deadline) {
       const line = stdout.split('\n').find((one) => one.includes(`"id":${id}`))
       if (line) return JSON.parse(line)
       await delay(50)

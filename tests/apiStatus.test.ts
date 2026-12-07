@@ -8,7 +8,8 @@ import {
   type SupergatewayFlags,
   type SupergatewayStatus,
 } from 'supergateway'
-import { initialize, rpc } from './helpers/gateway-process.js'
+import { gatewayTimeout, initialize, rpc } from './helpers/gateway-process.js'
+import { readyTimeout } from './helpers/slow-host.js'
 
 // gateway.status(): what each server is doing, read from what the gateway
 // keeps. Each case drives a gateway and reads it back.
@@ -302,24 +303,42 @@ test(
 )
 
 // A server on stdio output: in a child of its own, which prints its status.
-const onStdio = async (flags: SupergatewayFlags, send: object[]) => {
+// It gets as long to start as any spawned gateway (readyTimeout, raised for
+// slow runners), and is killed after the test whatever happened, so a failure
+// is reported instead of leaving the file waiting on a live child.
+const statusAfter = 1500
+const onStdio = async (
+  t: { after: (fn: () => Promise<void>) => void },
+  flags: SupergatewayFlags,
+  send: object[],
+) => {
   const child = spawn(
     process.execPath,
     ['tests/helpers/api-start.mjs', JSON.stringify(flags)],
-    { env: { ...process.env, STATUS_AFTER_MS: '1500' } },
+    { env: { ...process.env, STATUS_AFTER_MS: String(statusAfter) } },
   )
+  const exited = new Promise((resolve) => child.once('exit', resolve))
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null)
+      child.kill('SIGKILL')
+    await exited
+  })
   let stderr = ''
   child.stderr.on('data', (chunk) => (stderr += chunk))
   for (const message of send) child.stdin.write(`${JSON.stringify(message)}\n`)
-  await until(() => /status /.test(stderr), `a status: ${stderr}`)
+  const deadline = Date.now() + readyTimeout() + statusAfter
+  while (!/status /.test(stderr)) {
+    assert.ok(Date.now() < deadline, `a status: ${stderr}`)
+    await delay(25)
+  }
   child.stdin.end()
-  await new Promise((resolve) => child.once('exit', resolve))
+  await exited
   return JSON.parse(/status (.*)\n/.exec(stderr)![1]) as SupergatewayStatus
 }
 
 test(
   "a server on stdio: its client, and a combined one's processes",
-  options,
+  { timeout: gatewayTimeout(30000) },
   async (t) => {
     const upstream = await started(t, {
       stdio: mockCommand,
@@ -327,6 +346,7 @@ test(
       ...local,
     })
     const remote = await onStdio(
+      t,
       { streamableHttp: upstream.servers[0].url },
       [],
     )
@@ -344,6 +364,7 @@ test(
       ],
     })
     const combined = await onStdio(
+      t,
       {
         config: {
           mcpServers: {

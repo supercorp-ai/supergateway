@@ -34,11 +34,14 @@ const rotated = { access_token: 'a2', refresh_token: 'r2' }
 const failure = (code: string) =>
   Object.assign(new Error(`refused: ${code}`), { code })
 
-const onWindows = (t: TestContext) => {
+const as = (value: NodeJS.Platform) => (t: TestContext) => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
-  Object.defineProperty(process, 'platform', { value: 'win32' })
+  Object.defineProperty(process, 'platform', { value })
   t.after(() => Object.defineProperty(process, 'platform', platform))
 }
+const onWindows = as('win32')
+// Where EPERM is no busy file: every test meets it as Linux would, Windows too.
+const elsewhere = as('linux')
 
 const storageWith = async (
   t: TestContext,
@@ -331,6 +334,7 @@ test('at one generation, the record put in place wins in whatever order the dire
 })
 
 test('on a file system without links, each generation is created whole by one writer only', async (t) => {
+  elsewhere(t)
   let code = ''
   let links = 0
   const { FileOAuthStorage, OAuthConflictError } = await storageWith(

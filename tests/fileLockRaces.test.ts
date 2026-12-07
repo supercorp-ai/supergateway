@@ -48,11 +48,14 @@ const ownerOf = (lock: string) =>
 const failure = (code: string) =>
   Object.assign(new Error(`refused: ${code}`), { code })
 
-const onWindows = (t: TestContext) => {
+const as = (value: NodeJS.Platform) => (t: TestContext) => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
-  Object.defineProperty(process, 'platform', { value: 'win32' })
+  Object.defineProperty(process, 'platform', { value })
   t.after(() => Object.defineProperty(process, 'platform', platform))
 }
+const onWindows = as('win32')
+// Where EPERM is no busy file: every test meets it as Linux would, Windows too.
+const elsewhere = as('linux')
 
 test('a lock taken by another just before this waiter moved it aside is put back, not removed', async (t) => {
   const lock = join(directory(t), 'grant.lock')
@@ -179,6 +182,7 @@ test('on Windows, a lock briefly held open while being put in place is tried aga
 })
 
 test('elsewhere, a lock that cannot be put in place for want of permission is refused at once', async (t) => {
+  elsewhere(t)
   const lock = join(directory(t), 'grant.lock')
   const withFileLock = await fresh(t, 'posix-eperm', {
     rename: (async (from: string, to: string) => {

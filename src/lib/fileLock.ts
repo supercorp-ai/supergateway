@@ -59,6 +59,14 @@ export interface HeldLock {
   check(): Promise<void>
 }
 
+/** Another holder kept the lock for as long as this one was to wait. */
+export class LockBusyError extends Error {
+  constructor(path: string, wait: number) {
+    super(`Waited ${wait} ms for the lock ${path}`)
+    this.name = 'LockBusyError'
+  }
+}
+
 /** The lock was taken from its holder, who should not act on what it guarded. */
 export class LockLostError extends Error {
   constructor(path: string) {
@@ -131,7 +139,7 @@ async function take<T>(
     if (watch.abandoned(await ownerOf(path, settings.lease / 3)))
       await takeOver(path, watch.observed, settings)
     if (settings.clock() >= deadline)
-      throw new Error(`Waited ${settings.wait} ms for the lock ${path}`)
+      throw new LockBusyError(path, settings.wait)
     await delay(settings.poll)
   }
   holdOnExit(path, id)

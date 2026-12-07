@@ -303,7 +303,7 @@ test('a lock held elsewhere is waited for until the limit, then refused', async 
       poll: 10,
       lease: 60000,
     }),
-    { message: `Waited 100 ms for the lock ${lock}` },
+    { name: 'LockBusyError', message: `Waited 100 ms for the lock ${lock}` },
   )
   assert.equal(ran, false)
   assert.deepEqual(ownerOf(lock), { id: 'other', beat: 0 })

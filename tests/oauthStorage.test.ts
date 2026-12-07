@@ -20,6 +20,7 @@ import {
   FileOAuthStorage,
   OAuthConflictError,
   OAuthStorageError,
+  recordId,
   type OAuthRecord,
 } from '../src/lib/oauthStorage.js'
 
@@ -171,6 +172,8 @@ test('files are readable by their user only, and named for nothing in them', asy
   const names = readdirSync(dir)
   assert.equal(names.length, 1)
   assert.match(names[0], /^grant-[0-9a-f]{32}\.1\.json$/)
+  // Named by the record's identity, which any store can compute alike.
+  assert.equal(names[0], `grant-${recordId(grant).slice(0, 32)}.1.json`)
   assert.ok(!readdirSync(dir).some((one) => one.includes('kling')))
   if (posix) {
     assert.equal(statSync(dir).mode & 0o777, 0o700)
@@ -213,6 +216,20 @@ test('the same directory named another way is the same store', async (t) => {
   })
 })
 
+test('a record’s identity is its kind and key fields, in any order', () => {
+  const reordered: OAuthRecord = {
+    kind: 'grant',
+    key: Object.fromEntries(Object.entries(grant.key).reverse()),
+  }
+  assert.match(recordId(grant), /^[0-9a-f]{64}$/)
+  assert.equal(recordId(reordered), recordId(grant))
+  assert.notEqual(recordId({ ...grant, kind: 'client' }), recordId(grant))
+  assert.notEqual(
+    recordId({ ...grant, key: { ...grant.key, principal: 'other' } }),
+    recordId(grant),
+  )
+})
+
 test('a record that is there but wrong is an error, never “no record”', async (t) => {
   const changes: Array<[string, (stored: any) => unknown, RegExp]> = [
     ['not JSON', () => undefined, /is not a record this can read/],
@@ -220,6 +237,21 @@ test('a record that is there but wrong is an error, never “no record”', asyn
     ['no format', (s) => ({ ...s, format: undefined }), /is not a record/],
     ['no generation', (s) => ({ ...s, generation: 'one' }), /is not a record/],
     ['newer', (s) => ({ ...s, format: 2 }), /written by a newer supergateway/],
+    [
+      'encrypted',
+      (s) => ({ ...s, encryption: 'aes-256-gcm' }),
+      /written by a newer supergateway/,
+    ],
+    [
+      'no encryption said',
+      (s) => ({ ...s, encryption: undefined }),
+      /written by a newer supergateway/,
+    ],
+    [
+      'needing a feature',
+      (s) => ({ ...s, requires: ['dpop'] }),
+      /written by a newer supergateway/,
+    ],
     ['another kind', (s) => ({ ...s, kind: 'client' }), /holds another record/],
     [
       'another key',

@@ -28,7 +28,9 @@ import {
  * - `pending`: a sign-in started and not yet finished;
  * - `key`: a key the gateway itself keeps.
  * `key` holds the strings that identify it; two records match only if every
- * field does.
+ * field does, in any order (see `recordId`). A key field equal to its
+ * documented default is left out, so fields can be added later without
+ * changing the identity of a record written before them.
  */
 export interface OAuthRecord {
   kind: 'grant' | 'client' | 'pending' | 'key'
@@ -75,7 +77,9 @@ export interface OAuthStorage {
   /**
    * Runs `fn` while no other holder, in any process, has this record.
    * `signal` aborts, and `check()` throws LockLostError, once the holder
-   * has lost it; a store whose locks cannot be lost may never abort.
+   * has lost it; a store whose locks cannot be lost may never abort. A
+   * store may stop waiting for another holder with LockBusyError, which
+   * callers may meet by asking again.
    */
   lock<T>(record: OAuthRecord, fn: (lock: HeldLock) => Promise<T>): Promise<T>
 }
@@ -469,7 +473,14 @@ export class FileOAuthStorage implements OAuthStorage {
     if (!stored && passable) return null
     if (!stored)
       throw new OAuthStorageError(`${path} is not a record this can read`)
-    if (stored.format > FORMAT)
+    // A later version may encrypt values, or add features a reader must
+    // understand (`requires`, written only when there are any): either way
+    // this one cannot use the record, and must not write over it.
+    if (
+      stored.format > FORMAT ||
+      stored.encryption !== 'none' ||
+      stored.requires !== undefined
+    )
       throw new OAuthStorageError(
         `${path} was written by a newer supergateway; it is left as it is`,
       )
@@ -494,10 +505,7 @@ export class FileOAuthStorage implements OAuthStorage {
   private base(record: OAuthRecord) {
     if (Object.values(record.key).some((value) => typeof value !== 'string'))
       throw new TypeError('Every field of an OAuth record key is a string')
-    const digest = createHash('sha256')
-      .update(identity(record.key))
-      .digest('hex')
-    return join(this.dir, `${record.kind}-${digest.slice(0, 32)}`)
+    return join(this.dir, `${record.kind}-${recordId(record).slice(0, 32)}`)
   }
 }
 
@@ -506,6 +514,18 @@ const ownFile =
   /^([a-z]+-[0-9a-f]{32})\.(\d+)\.(?:[0-9a-f-]{36}\.)?(json|unsaved|tmp)$/
 // A record's files reads can find, by the record's name.
 const committed = /^([a-z]+-[0-9a-f]{32})\.\d+\.(?:json|unsaved)$/
+
+/**
+ * A record's identity, the same for the same kind and key fields in any
+ * order: what the file store names its files by, and what any other store
+ * should key on, so that every store agrees on which record is which.
+ */
+export function recordId(record: OAuthRecord) {
+  return createHash('sha256')
+    .update(identity(record.key))
+    .update(`\0${record.kind}`)
+    .digest('hex')
+}
 
 // The same fields, in any order, are the same record.
 const identity = (key: unknown) =>
@@ -544,6 +564,8 @@ async function writeSynced(path: string, text: string) {
 
 interface Envelope {
   format: number
+  encryption?: unknown
+  requires?: unknown
   kind: unknown
   key: unknown
   generation: number

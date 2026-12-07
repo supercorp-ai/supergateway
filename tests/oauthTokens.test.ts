@@ -238,8 +238,8 @@ test('a GitHub-style form answer is read like JSON', async (t) => {
   ])
   assert.equal((await requestTokens(as, pub, refresh)).accessToken, 'gho_x')
   const error = await failure(requestTokens(as, pub, refresh))
-  assert.equal(error.failure, 'invalid_grant')
-  assert.equal(error.code, 'bad_verification_code')
+  assert.equal(error.failure, 'invalidGrant')
+  assert.equal(error.serverError, 'bad_verification_code')
   assert.match(error.message, /\(bad_verification_code: The code is wrong\)$/)
 })
 
@@ -247,26 +247,26 @@ test('each refusal says what it means for the grant', async (t) => {
   const cases: Array<[Answer, string, string | undefined]> = [
     [
       { status: 400, body: { error: 'invalid_grant' } },
-      'invalid_grant',
+      'invalidGrant',
       'invalid_grant',
     ],
     // GitHub sends its errors with status 200.
     [
       { status: 200, body: { error: 'invalid_grant' } },
-      'invalid_grant',
+      'invalidGrant',
       'invalid_grant',
     ],
     [
       { status: 401, body: { error: 'invalid_client' } },
-      'invalid_client',
+      'invalidClient',
       'invalid_client',
     ],
     [
       { status: 400, body: { error: 'unauthorized_client' } },
-      'invalid_client',
+      'invalidClient',
       'unauthorized_client',
     ],
-    [{ status: 401, body: '' }, 'invalid_client', undefined],
+    [{ status: 401, body: '' }, 'invalidClient', undefined],
     [
       { status: 400, body: { error: 'invalid_scope' } },
       'rejected',
@@ -303,12 +303,12 @@ test('each refusal says what it means for the grant', async (t) => {
     // GitHub's own names.
     [
       { status: 200, body: { error: 'bad_refresh_token' } },
-      'invalid_grant',
+      'invalidGrant',
       'bad_refresh_token',
     ],
     [
       { status: 200, body: { error: 'incorrect_client_credentials' } },
-      'invalid_client',
+      'invalidClient',
       'incorrect_client_credentials',
     ],
     [{ status: 429, body: '' }, 'transient', undefined],
@@ -317,7 +317,7 @@ test('each refusal says what it means for the grant', async (t) => {
       'pending',
       'authorization_pending',
     ],
-    [{ status: 400, body: { error: 'slow_down' } }, 'slow_down', 'slow_down'],
+    [{ status: 400, body: { error: 'slow_down' } }, 'slowDown', 'slow_down'],
     [
       { status: 400, body: { error: 'expired_token' } },
       'expired',
@@ -345,7 +345,7 @@ test('each refusal says what it means for the grant', async (t) => {
     const error = await failure(requestTokens(as, pub, refresh))
     const what = JSON.stringify(answer)
     assert.equal(error.failure, kind, what)
-    assert.equal(error.code, code, what)
+    assert.equal(error.serverError, code, what)
     assert.ok(error.message.includes(origin), what)
     assert.ok(!error.message.includes('rt-1'), what)
   }
@@ -460,7 +460,7 @@ test('a device login starts with what the user must type, and where', async (t) 
     /missing device_code, user_code or verification_uri/,
   )
   const refused = await failure(startDeviceLogin(as, pub, {}))
-  assert.equal(refused.code, 'invalid_scope')
+  assert.equal(refused.serverError, 'invalid_scope')
   assert.match(refused.message, /The device login at .* was refused/)
   const none = await failure(
     startDeviceLogin(
@@ -470,6 +470,42 @@ test('a device login starts with what the user must type, and where', async (t) 
     ),
   )
   assert.match(none.message, /does not offer device login$/)
+})
+
+test('a device login whose code or page could not be shown safely is refused; a bad shortcut is dropped', async (t) => {
+  const answer = (change: Record<string, unknown>) => ({
+    body: {
+      device_code: 'dc',
+      user_code: 'ABCD',
+      verification_uri: 'https://as.example/activate',
+      ...change,
+    },
+  })
+  const { as } = await endpoint(t, [
+    answer({ user_code: 'AB\x1b[2J\x1b[HCD' }),
+    answer({ user_code: 'AB\nCD' }),
+    answer({ verification_uri: 'javascript:alert(1)' }),
+    answer({ verification_uri: 'http://as.example/activate' }),
+    answer({
+      verification_uri_complete: 'file:///etc/passwd',
+      expires_in: 10 * 365 * 24 * 3600,
+    }),
+  ])
+  for (const message of [
+    /has a user_code with control characters$/,
+    /has a user_code with control characters$/,
+    /The verification_uri must use https/,
+    /The verification_uri must use https/,
+  ]) {
+    const refused = await failure(startDeviceLogin(as, pub, {}))
+    assert.equal(refused.failure, 'rejected')
+    assert.match(refused.message, message)
+  }
+  const started = Date.now()
+  const device = await startDeviceLogin(as, pub, {})
+  assert.equal(device.verificationUriComplete, undefined)
+  // Waited on for a day at most.
+  assert.ok(device.expiresAt - started <= 24 * 3600 * 1000 + 5000)
 })
 
 test('revoking is tried where offered, and never fails the caller', async (t) => {

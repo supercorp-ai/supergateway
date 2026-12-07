@@ -7,6 +7,7 @@ import {
   clientFor,
   forgetClient,
   type ClientNeeds,
+  type Registration,
 } from '../src/lib/oauthClient.js'
 import { discover, type AuthServer } from '../src/lib/oauthDiscovery.js'
 import {
@@ -219,13 +220,24 @@ test('what a server answers to a registration is checked before it is kept', asy
       message,
     })
   }
+  // A way to authenticate this cannot do is no registration to use.
+  const keyed = await setUp(t, {
+    registrationChange: (answer) => ({
+      body: { ...answer, token_endpoint_auth_method: 'private_key_jwt' },
+    }),
+  })
+  await assert.rejects(clientFor(keyed.authServer, {}, needs, keyed.storage), {
+    name: 'OAuthClientError',
+    message: `The authorization server ${keyed.authServer.issuer} registered supergateway to authenticate with private_key_jwt, which it cannot do. Register it by hand, and set clientId`,
+  })
   // Odd fields are left out, not trusted.
   const { authServer, storage } = await setUp(t, {
     registrationChange: (answer) => ({
       body: {
         ...answer,
         client_secret: '',
-        token_endpoint_auth_method: 'private_key_jwt',
+        // Not said: left to the server's default.
+        token_endpoint_auth_method: undefined,
         client_secret_expires_at: 'never',
       },
     }),
@@ -233,6 +245,43 @@ test('what a server answers to a registration is checked before it is kept', asy
   const client = await clientFor(authServer, {}, needs, storage)
   assert.equal(client.clientSecret, undefined)
   assert.equal(client.authMethod, undefined)
+})
+
+test('a registration is kept whole, as the server answered it, and one this version cannot use is made again', async (t) => {
+  const { as, authServer, storage } = await setUp(t, {
+    registrationChange: (answer) => ({
+      body: {
+        ...answer,
+        registration_access_token: 'rat',
+        registration_client_uri: 'https://as.example/register/1',
+      },
+    }),
+  })
+  const before = Date.now()
+  const first = await clientFor(authServer, {}, needs, storage)
+  const record = {
+    kind: 'client' as const,
+    key: { issuer: authServer.issuer, redirectUri: needs.redirectUri! },
+  }
+  const kept = (await storage.read(record))!
+  const value = kept.value as Registration
+  assert.equal(value.metadata!.client_id, first.clientId)
+  assert.equal(value.metadata!.registration_access_token, 'rat')
+  assert.equal(
+    value.metadata!.registration_client_uri,
+    'https://as.example/register/1',
+  )
+  assert.ok(value.registeredAt! >= before && value.registeredAt! <= Date.now())
+  // Registered by a later version, to authenticate in a way this one
+  // cannot: registered again.
+  await storage.write(
+    record,
+    { ...value, authMethod: 'private_key_jwt' },
+    kept.generation,
+  )
+  const again = await clientFor(authServer, {}, needs, storage)
+  assert.notEqual(again.clientId, first.clientId)
+  assert.equal(registrations(as).length, 2)
 })
 
 test('a server that registers nobody says what to do instead', async (t) => {

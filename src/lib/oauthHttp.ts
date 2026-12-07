@@ -1,4 +1,5 @@
 import { isIP } from 'node:net'
+import { getVersion } from './getVersion.js'
 
 /**
  * Every request OAuth makes on its own (discovery, registration, tokens,
@@ -9,6 +10,8 @@ import { isIP } from 'node:net'
  * - https only; http only for this machine (an authorization server in
  *   development).
  * - Redirects followed within one origin only, and at most a few.
+ * - Sent as `supergateway/<version>`: firewalls in front of some servers
+ *   turn away Node's own user agent.
  * - A time limit and a size cap: a URL learned from a server is chosen by
  *   that server, and may answer slowly or without end.
  */
@@ -34,6 +37,14 @@ export class OAuthHttpError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options)
     this.name = 'OAuthHttpError'
+  }
+}
+
+/** A redirect to another site, which OAuth does not follow. */
+export class OAuthRedirectError extends OAuthHttpError {
+  constructor(message: string) {
+    super(message)
+    this.name = 'OAuthRedirectError'
   }
 }
 
@@ -175,7 +186,11 @@ async function send(
     try {
       response = await fetch(url, {
         ...init,
-        headers: { accept: 'application/json', ...init.headers },
+        headers: {
+          accept: 'application/json',
+          'user-agent': userAgent(),
+          ...init.headers,
+        },
         redirect: 'manual',
         signal,
       })
@@ -187,7 +202,7 @@ async function send(
       await response.body!.cancel()
       const next = new URL(location, url)
       if (next.origin !== start.origin)
-        throw new OAuthHttpError(
+        throw new OAuthRedirectError(
           `The ${what} at ${start.origin} redirected to another site (${next.origin}); OAuth follows redirects only within one site`,
         )
       if (redirects === MAX_REDIRECTS)
@@ -321,3 +336,6 @@ export function proxyIgnored(
     return undefined
   return env.HTTPS_PROXY === undefined ? 'https_proxy' : 'HTTPS_PROXY'
 }
+
+let agent: string | undefined
+const userAgent = () => (agent ??= `supergateway/${getVersion()}`)

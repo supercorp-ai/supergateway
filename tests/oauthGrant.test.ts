@@ -341,15 +341,19 @@ test('a refresh lost twice is left marked, and the next holder sends it again', 
 test('any other refusal to refresh needs a login too, rather than asking again and again', async (t) => {
   const { as, context } = await setUp(t)
   const tokens = await login(as, context)
-  as.options.tokenFailures = [{ status: 400, body: { error: 'invalid_scope' } }]
+  as.options.tokenFailures = [
+    { status: 400, body: { error: 'invalid_target' } },
+  ]
   await assert.rejects(accessToken(context, tokens.accessToken), {
     name: 'LoginRequiredError',
-    code: 'refresh_refused',
+    code: 'refreshRefused',
     message:
-      /^Login required: the authorization server refused to refresh: .*\(invalid_scope\)$/,
+      /^Login required: the authorization server refused to refresh: .*\(invalid_target\)$/,
   })
   const value = (await grantOf(context)).value as GrantValue
-  assert.equal(value.loginRequired!.code, 'refresh_refused')
+  assert.equal(value.loginRequired!.code, 'refreshRefused')
+  // The server's own word, kept as it said it.
+  assert.equal(value.loginRequired!.serverError, 'invalid_target')
   assert.equal(value.inflight, undefined)
   assert.equal(value.accessToken, tokens.accessToken)
 })
@@ -363,15 +367,19 @@ test('a grant issued to another client, or whose refresh token has expired, need
       tokens.accessToken,
     ),
     {
-      code: 'client_changed',
+      code: 'clientChanged',
       message:
         'Login required: the grant was issued to the client gw, and other is configured now',
     },
   )
+  // Not kept: a gateway configured with the grant's own client still uses
+  // it.
+  assert.equal((await grantOf(context)).value.loginRequired, undefined)
+  assert.ok(await accessToken(context, tokens.accessToken))
   const second = await login(as, context)
   await change(context, { refreshTokenExpiresAt: Date.now() - 1 })
   await assert.rejects(accessToken(context, second.accessToken), {
-    code: 'refresh_token_expired',
+    code: 'refreshTokenExpired',
     message: 'Login required: the refresh token has expired',
   })
   assert.equal(as.grants.refresh_token, undefined)
@@ -386,7 +394,14 @@ test('a grant issued to another client, or whose refresh token has expired, need
 
 test('a grant is never refreshed at a server other than its own', async (t) => {
   const { as, context } = await setUp(t)
-  await login(as, context)
+  const tokens = await login(as, context)
+  // Its own, named with a trailing slash, is its own.
+  assert.ok(
+    await accessToken(
+      { ...context, server: { ...context.server, issuer: `${as.issuer}/` } },
+      tokens.accessToken,
+    ),
+  )
   await assert.rejects(
     accessToken({
       ...context,
@@ -404,7 +419,7 @@ test('a refresh token refused after a refresh was interrupted says the interrupt
   await change(context, { inflight: { startedAt: Date.now() - 60_000 } })
   as.options.tokenFailures = [{ status: 400, body: { error: 'invalid_grant' } }]
   await assert.rejects(accessToken(context, tokens.accessToken), {
-    code: 'refresh_token_refused',
+    code: 'refreshTokenRefused',
     message:
       'Login required: the authorization server no longer accepts the refresh token (a refresh that was interrupted may have used it)',
   })
@@ -435,7 +450,7 @@ test('tokens a holder got after losing its lock are kept if the grant still hold
             ...(kept.value as GrantValue),
             inflight: undefined,
             loginRequired: {
-              code: 'refresh_token_refused',
+              code: 'refreshTokenRefused',
               reason: 'x',
               at: 1,
             },
@@ -473,7 +488,7 @@ test('tokens got after a logout are not kept', async (t) => {
   })
   await assert.rejects(
     accessToken({ ...context, storage: raced }, tokens.accessToken),
-    { code: 'not_logged_in' },
+    { code: 'notLoggedIn' },
   )
   assert.equal(await real.read(record), undefined)
 })
@@ -499,14 +514,154 @@ test('a server that does not rotate keeps the refresh token good, and the scope 
   const value = (await grantOf(context)).value as GrantValue
   assert.equal(value.refreshToken, tokens.refreshToken)
   assert.equal(value.scope, tokens.scope)
-  // Sent with every refresh: the resource, and a scope when configured.
+  // Sent with every refresh: the resource, and the scope granted, or the
+  // one configured when the server granted none it named.
+  const sent = () => new URLSearchParams(as.requests.at(-1)!.body)
+  const configured = { ...context, resource: 'https://r/mcp', scope: 'read' }
+  await accessToken(configured, value.accessToken)
+  assert.equal(sent().get('resource'), 'https://r/mcp')
+  assert.equal(sent().get('scope'), 'read')
+  // Never more than was granted, which many servers refuse.
+  await change(context, { scope: 'read write' })
   await accessToken(
-    { ...context, resource: 'https://r/mcp', scope: 'read' },
-    value.accessToken,
+    { ...configured, scope: 'read write admin' },
+    ((await grantOf(context)).value as GrantValue).accessToken,
   )
-  const form = new URLSearchParams(as.requests.at(-1)!.body)
-  assert.equal(form.get('resource'), 'https://r/mcp')
-  assert.equal(form.get('scope'), 'read')
+  assert.equal(sent().get('scope'), 'read write')
+})
+
+test('a refresh refused for its scope is sent again without one, and never names one again', async (t) => {
+  for (const error of ['invalid_scope', 'invalid_request']) {
+    const { as, context } = await setUp(t)
+    const tokens = await login(as, context)
+    await change(context, { scope: 'read' })
+    as.options.tokenFailures = [{ status: 400, body: { error } }]
+    const scopes = () =>
+      as.requests
+        .filter((request) => request.body?.includes('grant_type=refresh'))
+        .map((request) => new URLSearchParams(request.body).get('scope'))
+    const first = await accessToken(context, tokens.accessToken)
+    assert.deepEqual(scopes(), ['read', null], error)
+    const value = (await grantOf(context)).value as GrantValue
+    assert.equal(value.accessToken, first, error)
+    assert.equal(value.refreshScope, 'omit', error)
+    // Every process shares what was learned, even one configured with a scope.
+    await accessToken({ ...context, scope: 'read' }, first)
+    assert.deepEqual(scopes(), ['read', null, null], error)
+    assert.equal(
+      ((await grantOf(context)).value as GrantValue).refreshScope,
+      'omit',
+      error,
+    )
+    // Refused without one too: only a login can help.
+    as.options.tokenFailures = [{ status: 400, body: { error } }]
+    await assert.rejects(
+      accessToken(
+        context,
+        ((await grantOf(context)).value as GrantValue).accessToken,
+      ),
+      { code: 'refreshRefused' },
+      error,
+    )
+  }
+})
+
+test('a server failing with a scope error is failing, not refusing the scope', async (t) => {
+  const { as, context } = await setUp(t)
+  const tokens = await login(as, context)
+  await change(context, { scope: 'read' })
+  as.options.tokenFailures = [{ status: 503, body: { error: 'invalid_scope' } }]
+  await assert.rejects(accessToken(context, tokens.accessToken), {
+    name: 'OAuthTokenError',
+    failure: 'transient',
+  })
+  const value = (await grantOf(context)).value as GrantValue
+  assert.equal(value.refreshScope, undefined)
+  assert.equal(value.backoff!.failures, 1)
+})
+
+test('a grant a newer supergateway wrote is neither used nor refreshed nor marked', async (t) => {
+  const { as, context } = await setUp(t)
+  const tokens = await login(as, context)
+  await change(context, { tokenType: 'DPoP' as 'Bearer' })
+  const before = await grantOf(context)
+  for (const refused of [undefined, tokens.accessToken])
+    await assert.rejects(accessToken(context, refused), {
+      name: 'OAuthStorageError',
+      message:
+        'The grant was written by a newer supergateway (its tokens are DPoP); it is left as it is',
+    })
+  assert.deepEqual(await grantOf(context), before)
+  assert.equal(as.grants.refresh_token, undefined)
+})
+
+test('what a grant holds that this version does not know survives its refreshes, failures and logins', async (t) => {
+  const { as, context } = await setUp(t)
+  const tokens = await login(as, context)
+  const later = { boundKey: 'k1', account: { hint: 'a' } }
+  await change(context, later as Partial<GrantValue>)
+  const kept = async () => {
+    const value = (await grantOf(context)).value as Record<string, unknown>
+    return { boundKey: value.boundKey, account: value.account }
+  }
+  const refreshed = await accessToken(context, tokens.accessToken)
+  assert.deepEqual(await kept(), later)
+  as.options.tokenFailures = [
+    { status: 503, body: '' },
+    { status: 503, body: '' },
+  ]
+  await assert.rejects(accessToken(context, refreshed), { failure: 'unknown' })
+  assert.deepEqual(await kept(), later)
+  await change(context, { backoff: undefined })
+  as.options.tokenFailures = [{ status: 400, body: { error: 'invalid_grant' } }]
+  await assert.rejects(accessToken(context, refreshed), {
+    code: 'refreshTokenRefused',
+  })
+  assert.deepEqual(await kept(), later)
+  // A login starts the grant anew, keeping only what it does not decide.
+  await login(as, context)
+  const value = (await grantOf(context)).value as GrantValue
+  assert.deepEqual(await kept(), later)
+  assert.equal(value.loginRequired, undefined)
+  assert.equal(value.backoff, undefined)
+  assert.equal(value.inflight, undefined)
+})
+
+test('a client the server no longer knows is let go of before the grant says so', async (t) => {
+  const { as, context } = await setUp(t)
+  // With nothing to let go of (a client configured, not registered).
+  const first = await login(as, context)
+  as.options.tokenFailures = [{ status: 401, body: '' }]
+  await assert.rejects(accessToken(context, first.accessToken), {
+    code: 'clientUnknown',
+  })
+  const unsaid = (await grantOf(context)).value as GrantValue
+  assert.equal(unsaid.loginRequired!.serverError, undefined)
+  const tokens = await login(as, context)
+  const order: string[] = []
+  as.options.tokenFailures = [
+    { status: 401, body: { error: 'invalid_client' } },
+  ]
+  await assert.rejects(
+    accessToken(
+      {
+        ...context,
+        clientRefused: async () => {
+          order.push(
+            String(
+              ((await grantOf(context)).value as GrantValue).loginRequired,
+            ),
+          )
+        },
+      },
+      tokens.accessToken,
+    ),
+    { code: 'clientUnknown' },
+  )
+  assert.deepEqual(order, ['undefined'])
+  const value = (await grantOf(context)).value as GrantValue
+  assert.equal(value.loginRequired!.code, 'clientUnknown')
+  assert.equal(value.loginRequired!.serverError, 'invalid_client')
 })
 
 test('a holder that lost its lock uses what the new holder saved, or says what went wrong', async (t) => {

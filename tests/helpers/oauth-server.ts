@@ -1,0 +1,447 @@
+// An authorization server, and the metadata of the resource it guards, for
+// the OAuth tests: in this process, on a random loopback port. Each test
+// starts its own and sets the quirks it needs; every request is recorded,
+// so a test can say what was sent where.
+import { createHash, randomBytes } from 'node:crypto'
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from 'node:http'
+import type { AddressInfo } from 'node:net'
+
+export interface OAuthServerOptions {
+  /** The issuer's path: '' (the root) or e.g. '/tenant-a'. */
+  issuerPath?: string
+  /** Where the resource's metadata (RFC 9728) is served, if anywhere. */
+  prm?: 'path' | 'root' | 'none' | 'html'
+  /** Which metadata document the issuer serves. */
+  metadata?: 'oauth' | 'oidc' | 'oidc-appended' | 'none'
+  /** Changes made to the authorization server's metadata. */
+  metadataChange?: (metadata: Record<string, unknown>) => unknown
+  /** Changes made to the resource's metadata. */
+  prmChange?: (prm: Record<string, unknown>) => unknown
+  /** Whether clients may register themselves (RFC 7591). */
+  registration?: boolean
+  /** Changes made to a registration's answer (status 201 unless changed). */
+  registrationChange?: (
+    answer: Record<string, unknown>,
+  ) => { status?: number; body: unknown } | undefined
+  /** Clients registered in advance: id → secret ('' for a public client). */
+  clients?: Record<string, string>
+  /** Whether each refresh hands out a new refresh token. */
+  rotate?: boolean
+  /** Whether a refresh token used twice revokes the whole grant. */
+  reuseRevokes?: boolean
+  /** Access token lifetime in seconds; `expires_in` as sent, if set. */
+  expiresIn?: unknown
+  /** Refresh token lifetime in seconds, sent if set (as GitHub does). */
+  refreshExpiresIn?: number
+  /** Answers the token endpoint gives before answering properly. */
+  tokenFailures?: Array<{
+    status?: number
+    body?: unknown
+    type?: string
+    /** Never answers (the refresh may or may not have been acted on). */
+    hang?: boolean
+  }>
+  /** Answers with errors as HTTP 200, and forms not JSON (as GitHub does). */
+  github?: boolean
+  /** Sends `iss` back to the client with the code (RFC 9207). */
+  iss?: boolean
+  /** The user turns the request down. */
+  deny?: boolean
+  /** Scopes the server lists. */
+  scopes?: string[]
+}
+
+export interface Recorded {
+  method: string
+  path: string
+  headers: IncomingMessage['headers']
+  body: string
+}
+
+interface Code {
+  clientId: string
+  redirectUri: string
+  challenge: string
+  scope: string
+  resource?: string
+}
+
+interface Refresh {
+  clientId: string
+  scope: string
+  family: string
+  used: boolean
+}
+
+export interface OAuthServer {
+  /** The server's origin, e.g. http://127.0.0.1:1234. */
+  origin: string
+  issuer: string
+  /** The protected resource, whose metadata names the issuer. */
+  resource: string
+  requests: Recorded[]
+  /** How many times each grant type reached the token endpoint. */
+  grants: Record<string, number>
+  /** Access tokens the server considers valid. */
+  valid: Set<string>
+  /** Grant families revoked for reuse. */
+  revoked: Set<string>
+  options: OAuthServerOptions
+  /** The user approves every device code waiting. */
+  approveDevices(): void
+  close(): Promise<void>
+}
+
+export async function startOAuthServer(
+  options: OAuthServerOptions = {},
+): Promise<OAuthServer> {
+  const codes = new Map<string, Code>()
+  const refreshes = new Map<string, Refresh>()
+  const devices = new Map<
+    string,
+    { clientId: string; scope: string; approved: boolean; polls: number }
+  >()
+  const clients = new Map<string, { secret: string; redirectUris: string[] }>(
+    Object.entries(options.clients ?? {}).map(([id, secret]) => [
+      id,
+      { secret, redirectUris: [] },
+    ]),
+  )
+  const state: OAuthServer = {
+    origin: '',
+    issuer: '',
+    resource: '',
+    requests: [],
+    grants: {},
+    valid: new Set(),
+    revoked: new Set(),
+    options,
+    approveDevices: () => devices.forEach((device) => (device.approved = true)),
+    close: async () => {},
+  }
+  const path = options.issuerPath ?? ''
+
+  const json = (res: ServerResponse, status: number, body: unknown) => {
+    res.writeHead(status, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(body))
+  }
+  // An answer from the token endpoint, as this server's quirks have it.
+  const tokenAnswer = (res: ServerResponse, status: number, body: object) => {
+    if (options.github) {
+      res.writeHead(200, {
+        'content-type': 'application/x-www-form-urlencoded',
+      })
+      res.end(
+        new URLSearchParams(
+          Object.entries(body).map(([k, v]) => [k, String(v)]),
+        ).toString(),
+      )
+    } else json(res, status, body)
+  }
+  const tokens = (clientId: string, scope: string, family: string) => {
+    const accessToken = `at-${randomBytes(8).toString('hex')}`
+    state.valid.add(accessToken)
+    const body: Record<string, unknown> = {
+      access_token: accessToken,
+      token_type: 'Bearer',
+      scope,
+    }
+    if ('expiresIn' in options) {
+      if (options.expiresIn !== undefined) body.expires_in = options.expiresIn
+    } else body.expires_in = 3600
+    if (family) {
+      const refreshToken = `rt-${randomBytes(8).toString('hex')}`
+      refreshes.set(refreshToken, { clientId, scope, family, used: false })
+      body.refresh_token = refreshToken
+      if (options.refreshExpiresIn !== undefined)
+        body.refresh_token_expires_in = options.refreshExpiresIn
+    }
+    return body
+  }
+  // The client, if it authenticated as a registered one may.
+  const client = (req: IncomingMessage, form: URLSearchParams) => {
+    let id = form.get('client_id') ?? ''
+    let secret = form.get('client_secret') ?? ''
+    const basic = /^Basic (.+)$/i.exec(req.headers.authorization ?? '')
+    if (basic) {
+      const [user, pass] = Buffer.from(basic[1], 'base64').toString().split(':')
+      id = decodeURIComponent(user)
+      secret = decodeURIComponent(pass ?? '')
+    }
+    const known = clients.get(id)
+    if (!known || known.secret !== secret) return undefined
+    return id
+  }
+
+  const metadata = () => {
+    const base = `${state.origin}${path}`
+    const document: Record<string, unknown> = {
+      issuer: state.issuer,
+      authorization_endpoint: `${base}/authorize`,
+      token_endpoint: `${base}/token`,
+      revocation_endpoint: `${base}/revoke`,
+      device_authorization_endpoint: `${base}/device`,
+      response_types_supported: ['code'],
+      grant_types_supported: [
+        'authorization_code',
+        'refresh_token',
+        'client_credentials',
+        'urn:ietf:params:oauth:grant-type:device_code',
+      ],
+      code_challenge_methods_supported: ['S256'],
+      token_endpoint_auth_methods_supported: [
+        'client_secret_basic',
+        'client_secret_post',
+        'none',
+      ],
+      authorization_response_iss_parameter_supported: Boolean(options.iss),
+      scopes_supported: options.scopes ?? ['read', 'write'],
+    }
+    if (options.registration ?? true)
+      document.registration_endpoint = `${base}/register`
+    return options.metadataChange?.(document) ?? document
+  }
+  const prm = () => {
+    const document = {
+      resource: state.resource,
+      authorization_servers: [state.issuer],
+      scopes_supported: options.scopes ?? ['read', 'write'],
+    }
+    return options.prmChange?.(document) ?? document
+  }
+
+  const handle = async (req: IncomingMessage, res: ServerResponse) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(chunk as Buffer)
+    const body = Buffer.concat(chunks).toString()
+    const url = new URL(req.url!, state.origin)
+    state.requests.push({
+      method: req.method!,
+      path: url.pathname,
+      headers: req.headers,
+      body,
+    })
+    const at = url.pathname
+
+    // The resource's metadata.
+    const prmPath = '/.well-known/oauth-protected-resource'
+    if (at === `${prmPath}/mcp` || at === prmPath) {
+      const where = options.prm ?? 'path'
+      if (where === 'html') {
+        res.writeHead(200, { 'content-type': 'text/html' })
+        return res.end('<html>Sign in to continue</html>')
+      }
+      if (
+        (where === 'path' && at === `${prmPath}/mcp`) ||
+        (where === 'root' && at === prmPath)
+      )
+        return json(res, 200, prm())
+      return json(res, 404, { error: 'not_found' })
+    }
+
+    // The issuer's metadata, where its kind says it lives.
+    const kind = options.metadata ?? 'oauth'
+    const wellKnown: Record<string, string> = {
+      oauth: `/.well-known/oauth-authorization-server${path}`,
+      oidc: `/.well-known/openid-configuration${path}`,
+      'oidc-appended': `${path}/.well-known/openid-configuration`,
+    }
+    if (kind !== 'none' && at === wellKnown[kind])
+      return json(res, 200, metadata())
+    if (at.startsWith('/.well-known/')) return json(res, 404, {})
+
+    if (at === `${path}/register` && req.method === 'POST') {
+      if (!(options.registration ?? true)) return json(res, 404, {})
+      const request = JSON.parse(body)
+      const id = `dyn-${randomBytes(6).toString('hex')}`
+      const secret =
+        request.token_endpoint_auth_method === 'none'
+          ? ''
+          : randomBytes(12).toString('hex')
+      clients.set(id, { secret, redirectUris: request.redirect_uris ?? [] })
+      const answer = {
+        ...request,
+        client_id: id,
+        ...(secret ? { client_secret: secret } : {}),
+        client_id_issued_at: Math.floor(Date.now() / 1000),
+      }
+      const changed = options.registrationChange?.(answer)
+      if (
+        changed &&
+        typeof (changed.body as { client_secret?: unknown })?.client_secret ===
+          'string'
+      )
+        clients.set(id, {
+          secret: (changed.body as { client_secret: string }).client_secret,
+          redirectUris: request.redirect_uris ?? [],
+        })
+      return json(res, changed?.status ?? 201, changed ? changed.body : answer)
+    }
+
+    if (at === `${path}/authorize`) {
+      const q = url.searchParams
+      const redirect = new URL(q.get('redirect_uri') ?? '')
+      const id = q.get('client_id') ?? ''
+      const known = clients.get(id)
+      if (
+        !known ||
+        (known.redirectUris.length &&
+          !known.redirectUris.includes(redirect.href))
+      )
+        return json(res, 400, { error: 'invalid_request' })
+      const reply = new URLSearchParams()
+      if (options.deny) reply.set('error', 'access_denied')
+      else {
+        const code = `code-${randomBytes(8).toString('hex')}`
+        codes.set(code, {
+          clientId: id,
+          redirectUri: redirect.href,
+          challenge: q.get('code_challenge') ?? '',
+          scope: q.get('scope') ?? '',
+          resource: q.get('resource') ?? undefined,
+        })
+        reply.set('code', code)
+      }
+      reply.set('state', q.get('state') ?? '')
+      if (options.iss) reply.set('iss', state.issuer)
+      redirect.search = reply.toString()
+      res.writeHead(302, { location: redirect.href })
+      return res.end()
+    }
+
+    if (at === `${path}/device` && req.method === 'POST') {
+      const form = new URLSearchParams(body)
+      const id = client(req, form)
+      if (!id) return json(res, 401, { error: 'invalid_client' })
+      const deviceCode = `dc-${randomBytes(8).toString('hex')}`
+      devices.set(deviceCode, {
+        clientId: id,
+        scope: form.get('scope') ?? '',
+        approved: false,
+        polls: 0,
+      })
+      return json(res, 200, {
+        device_code: deviceCode,
+        user_code: 'ABCD-EFGH',
+        verification_uri: `${state.origin}${path}/activate`,
+        verification_uri_complete: `${state.origin}${path}/activate?user_code=ABCD-EFGH`,
+        expires_in: 600,
+        interval: 1,
+      })
+    }
+
+    if (at === `${path}/revoke` && req.method === 'POST') {
+      const token = new URLSearchParams(body).get('token') ?? ''
+      state.valid.delete(token)
+      refreshes.delete(token)
+      res.writeHead(200)
+      return res.end()
+    }
+
+    if (at === `${path}/token` && req.method === 'POST') {
+      // Read each time, so a test can set failures as it goes.
+      const failure = options.tokenFailures?.shift()
+      if (failure?.hang) {
+        state.grants.hung = (state.grants.hung ?? 0) + 1
+        return
+      }
+      if (failure) {
+        res.writeHead(failure.status ?? 500, {
+          'content-type': failure.type ?? 'application/json',
+        })
+        return res.end(
+          typeof failure.body === 'string'
+            ? failure.body
+            : JSON.stringify(failure.body ?? { error: 'server_error' }),
+        )
+      }
+      const form = new URLSearchParams(body)
+      const grant = form.get('grant_type') ?? ''
+      state.grants[grant] = (state.grants[grant] ?? 0) + 1
+      const id = client(req, form)
+      if (!id) return tokenAnswer(res, 401, { error: 'invalid_client' })
+
+      if (grant === 'authorization_code') {
+        const code = codes.get(form.get('code') ?? '')
+        codes.delete(form.get('code') ?? '')
+        const verifier = form.get('code_verifier') ?? ''
+        const challenge = createHash('sha256')
+          .update(verifier)
+          .digest('base64url')
+        if (
+          !code ||
+          code.clientId !== id ||
+          code.redirectUri !== form.get('redirect_uri') ||
+          code.challenge !== challenge
+        )
+          return tokenAnswer(res, 400, { error: 'invalid_grant' })
+        return tokenAnswer(
+          res,
+          200,
+          tokens(id, code.scope, randomBytes(4).toString('hex')),
+        )
+      }
+
+      if (grant === 'refresh_token') {
+        const token = form.get('refresh_token') ?? ''
+        const known = refreshes.get(token)
+        if (!known || known.clientId !== id || state.revoked.has(known.family))
+          return tokenAnswer(res, 400, { error: 'invalid_grant' })
+        if (known.used && options.reuseRevokes) {
+          state.revoked.add(known.family)
+          return tokenAnswer(res, 400, { error: 'invalid_grant' })
+        }
+        if (options.rotate ?? true) known.used = true
+        const answer = tokens(id, known.scope, known.family)
+        if (!(options.rotate ?? true)) {
+          refreshes.delete(String(answer.refresh_token))
+          delete answer.refresh_token
+        }
+        return tokenAnswer(res, 200, answer)
+      }
+
+      if (grant === 'client_credentials')
+        return tokenAnswer(res, 200, tokens(id, form.get('scope') ?? '', ''))
+
+      if (grant === 'urn:ietf:params:oauth:grant-type:device_code') {
+        const device = devices.get(form.get('device_code') ?? '')
+        if (!device || device.clientId !== id)
+          return tokenAnswer(res, 400, { error: 'invalid_grant' })
+        device.polls++
+        if (!device.approved)
+          return tokenAnswer(res, 400, { error: 'authorization_pending' })
+        devices.delete(form.get('device_code') ?? '')
+        return tokenAnswer(
+          res,
+          200,
+          tokens(id, device.scope, randomBytes(4).toString('hex')),
+        )
+      }
+      return tokenAnswer(res, 400, { error: 'unsupported_grant_type' })
+    }
+
+    json(res, 404, { error: 'not_found' })
+  }
+
+  const server = createServer((req, res) => {
+    handle(req, res).catch((error) => {
+      res.writeHead(500)
+      res.end(String(error))
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as AddressInfo
+  state.origin = `http://127.0.0.1:${port}`
+  state.issuer = `${state.origin}${path}`
+  state.resource = `${state.origin}/mcp`
+  state.close = () =>
+    new Promise((resolve) => {
+      server.closeAllConnections()
+      server.close(() => resolve())
+    })
+  return state
+}

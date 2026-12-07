@@ -1,0 +1,359 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash, randomUUID } from 'node:crypto'
+import { readFileSync, renameSync, rmSync } from 'node:fs'
+import {
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
+import { performance } from 'node:perf_hooks'
+import { setTimeout as delay } from 'node:timers/promises'
+import { busy, untilFree } from './busyFile.js'
+
+/**
+ * A lock across processes: the gateway, its per-connection children, replicas
+ * on a shared volume and `supergateway login` all refresh one OAuth grant,
+ * and a rotating refresh token sent twice revokes the whole grant.
+ *
+ * Node has no kernel file lock, so this one is a directory that appears
+ * whole (made aside, then renamed into place) holding an `owner` file, which
+ * names the holder and never changes, and a `beat.<id>` file, which the
+ * holder rewrites with a higher count while it holds it. A holder only ever
+ * writes the file named for itself, so a late beat from one that lost the
+ * lock lands beside the new holder's, never over it. A waiter takes the lock
+ * over only once the count has not changed for a whole lease by the waiter's
+ * own clock: no clocks are compared, so skew between hosts,
+ * or between a laptop and its Docker VM, cannot make a live lock look dead,
+ * and file times, which network volumes cache, are never read.
+ *
+ * Taking over moves the lock aside to a name made from what the waiter
+ * watched, and leaves it there: a second waiter that watched the same
+ * abandoned lock, and acts on it late, finds that name taken and moves
+ * nothing, rather than moving aside the live lock made since.
+ *
+ * A holder can still be frozen past its lease (a laptop asleep) and wake to
+ * find the lock gone. It is told: `signal` aborts once it notices, and
+ * `check()` asks now. The store's generations catch whatever slips past both
+ * (oauthStorage.ts): the lock keeps refreshes apart, fencing keeps writes.
+ */
+export interface FileLockOptions {
+  /** How long the owner file may stay unchanged before the lock is taken over, in ms. */
+  lease?: number
+  /** How long to wait for the lock, counted from the call, in ms. */
+  wait?: number
+  /** How often a waiter looks again, in ms. */
+  poll?: number
+  /** @internal A monotonic clock in ms, for tests. */
+  clock?: () => number
+}
+
+export interface HeldLock {
+  /** Aborts once the holder notices the lock was taken from it. */
+  readonly signal: AbortSignal
+  /** Throws unless the lock is still this holder's, read from the file now. */
+  check(): Promise<void>
+}
+
+/** The lock was taken from its holder, who should not act on what it guarded. */
+export class LockLostError extends Error {
+  constructor(path: string) {
+    super(`The lock ${path} was taken over while it was held`)
+    this.name = 'LockLostError'
+  }
+}
+
+interface Owner {
+  id: string
+  beat: number
+}
+
+// Callers in this process take turns here, so they never poll each other.
+const turns = new Map<string, Promise<unknown>>()
+// The locks this async context holds: taking one again would wait forever.
+const holding = new AsyncLocalStorage<ReadonlySet<string>>()
+// The locks this process holds, released on the way out if it exits holding
+// them. Node runs 'exit' for process.exit(), which the gateway's own SIGINT
+// and SIGTERM handlers call (onSignals.ts); a command that holds locks must
+// stop that way too, or a stopped one holds everyone up a lease.
+const held = new Map<string, string>()
+let exitHook = false
+
+export function withFileLock<T>(
+  path: string,
+  fn: (lock: HeldLock) => Promise<T>,
+  options: FileLockOptions = {},
+): Promise<T> {
+  if (holding.getStore()?.has(path))
+    return Promise.reject(
+      new Error(`The lock ${path} is already held by this caller`),
+    )
+  const settings = {
+    lease: options.lease ?? 30000,
+    wait: options.wait ?? 60000,
+    poll: options.poll ?? 25,
+    clock: options.clock ?? (() => performance.now()),
+  }
+  const deadline = settings.clock() + settings.wait
+  // A turn settles but never rejects, so the queue goes on after a failure.
+  const previous = turns.get(path) ?? Promise.resolve()
+  const mine = previous.then(() =>
+    holding.run(new Set([...(holding.getStore() ?? []), path]), () =>
+      take(path, fn, settings, deadline),
+    ),
+  )
+  const settled = mine.then(
+    () => {},
+    () => {},
+  )
+  turns.set(path, settled)
+  void settled.then(() => {
+    if (turns.get(path) === settled) turns.delete(path)
+  })
+  return mine
+}
+
+type Settings = Required<FileLockOptions>
+
+async function take<T>(
+  path: string,
+  fn: (lock: HeldLock) => Promise<T>,
+  settings: Settings,
+  deadline: number,
+): Promise<T> {
+  const id = randomUUID()
+  const watch = new Watch(settings)
+  while (!(await made(path, id))) {
+    if (watch.abandoned(await ownerOf(path, settings.lease / 3)))
+      await takeOver(path, watch.observed, settings)
+    if (settings.clock() >= deadline)
+      throw new Error(`Waited ${settings.wait} ms for the lock ${path}`)
+    await delay(settings.poll)
+  }
+  holdOnExit(path, id)
+  const lost = new AbortController()
+  // Lost only if the lock is gone or another's: a file that cannot be read
+  // now (busy, too many open) is an error, not a loss.
+  const check = async () => {
+    if ((await ownerOf(path, settings.lease / 3))?.id !== id) {
+      lost.abort(new LockLostError(path))
+      throw lost.signal.reason
+    }
+  }
+  let beat = 0
+  let renewing: Promise<void> = Promise.resolve()
+  const renew = setInterval(() => {
+    renewing = check().then(
+      () =>
+        untilFree(() => writeBeat(path, id, ++beat), settings.lease / 3).catch(
+          ignore,
+        ),
+      ignore,
+    )
+  }, settings.lease / 3)
+  renew.unref()
+  try {
+    return await fn({ signal: lost.signal, check })
+  } finally {
+    clearInterval(renew)
+    held.delete(path)
+    // A beat still being written would land in whatever lock is there next.
+    await renewing
+    await release(path, id, settings.lease).catch(ignore)
+  }
+}
+
+// What a waiter has seen of the owner file, and since when, by its own
+// clock. An owner it cannot read counts as one more state: a lock left with
+// none (a crash, a hand-made directory) is taken over after a lease too.
+class Watch {
+  observed: Partial<Owner> | undefined
+  private seen: string | undefined
+  private since = 0
+  private last = 0
+
+  constructor(private readonly settings: Settings) {}
+
+  // Whether the same owner, at the same count, has been seen for a lease.
+  // A waiter that was itself asleep saw nothing meanwhile, and starts over.
+  abandoned(owner: Partial<Owner> | undefined) {
+    const now = this.settings.clock()
+    const away = now - this.last > this.settings.lease / 2
+    this.last = now
+    const seen = said(owner)
+    if (away || seen !== this.seen) {
+      this.observed = owner
+      this.seen = seen
+      this.since = now
+      return false
+    }
+    return now - this.since >= this.settings.lease
+  }
+}
+
+// Makes the lock whole, owner file and all, aside, then renames it into
+// place: renaming a directory onto one that exists, and is not empty, fails
+// everywhere, so only one maker gets it and no one sees it half made.
+async function made(path: string, id: string) {
+  const staging = `${path}.${id}.new`
+  await mkdir(staging)
+  try {
+    await writeFile(join(staging, 'owner'), JSON.stringify({ id }))
+    await writeBeat(staging, id, 0)
+    await rename(staging, path)
+    return true
+  } catch (error) {
+    // Taken by another: renaming onto a directory that is not empty fails
+    // with ENOTEMPTY or EEXIST, or on Windows EPERM, as a file briefly held
+    // open by a scanner also does. All mean try again. Anything else (no
+    // permission, a full disk) would never clear.
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOTEMPTY' || code === 'EEXIST' || busy(error)) return false
+    throw error
+  } finally {
+    await rm(staging, { recursive: true, force: true })
+  }
+}
+
+// Moves the abandoned lock aside, to a name made from what was watched, and
+// leaves it there: a waiter that watched the same lock and comes late cannot
+// move a live one aside to that name, which is taken (a directory cannot be
+// renamed onto one that is not empty). A lock with no owner has no name of
+// its own, and is moved to a fresh one. One taken meanwhile, live, is put
+// back if its place is still free; if not, its holder finds it gone at its
+// next check and stops.
+async function takeOver(
+  path: string,
+  watched: Partial<Owner> | undefined,
+  settings: Settings,
+) {
+  const name = watched
+    ? createHash('sha256').update(said(watched)).digest('hex').slice(0, 32)
+    : randomUUID()
+  const aside = `${path}.${name}.gone`
+  const moved = await untilFree(() => rename(path, aside), settings.lease).then(
+    yes,
+    no,
+  )
+  if (!moved) return
+  const there = await ownerOf(aside, settings.lease / 3).catch(() => null)
+  if (there === null || said(there) !== said(watched))
+    return rename(aside, path).catch(ignore)
+  if (!watched) await rm(aside, { recursive: true, force: true })
+  // Dated now, so it is kept a day from now, not from its last beat.
+  else await writeFile(join(aside, 'gone'), '').catch(ignore)
+  await clearLeftovers(path)
+}
+
+// What locks left behind long ago: abandoned locks moved aside, and the
+// remains of processes killed while making or releasing one. A day is long
+// past any lease, and any waiter still acting on what it saw then.
+async function clearLeftovers(path: string) {
+  const now = Date.now()
+  const own = basename(path)
+  const parent = dirname(path)
+  const names = await readdir(parent)
+  await Promise.all(
+    names
+      .filter(
+        (name) =>
+          name.startsWith(`${own}.`) && /\.(?:gone|done|new)$/.test(name),
+      )
+      .map(async (name) => {
+        const left = join(parent, name)
+        const info = await stat(left).catch(() => undefined)
+        if (info && now - info.mtimeMs > LEFTOVER)
+          await rm(left, { recursive: true, force: true }).catch(ignore)
+      }),
+  )
+}
+
+/** How old what a lock left behind must be to be cleared, in ms. */
+export const LEFTOVER = 24 * 3600 * 1000
+
+// Removes the lock if it is still this holder's, by moving it aside first so
+// a lock taken over in between is not the one removed. On Windows a waiter
+// reading the owner file can hold the move up for a moment: it is retried.
+async function release(path: string, id: string, budget: number) {
+  if ((await ownerOf(path, budget))?.id !== id) return
+  const aside = `${path}.${id}.done`
+  await untilFree(() => rename(path, aside), budget)
+  if ((await ownerOf(aside, budget).catch(() => undefined))?.id === id)
+    await rm(aside, { recursive: true, force: true })
+  else await rename(aside, path).catch(ignore)
+}
+
+function holdOnExit(path: string, id: string) {
+  held.set(path, id)
+  if (exitHook) return
+  exitHook = true
+  process.on('exit', releaseHeld)
+}
+
+/**
+ * Releases, at once, every lock this process holds and still owns: what it
+ * does on its way out. Exported for tests, which cannot exit to see it.
+ */
+export function releaseHeld() {
+  for (const [path, id] of held)
+    try {
+      if (parseOwner(readFileSync(join(path, 'owner'), 'utf8'))?.id !== id)
+        continue
+      const aside = `${path}.${id}.done`
+      renameSync(path, aside)
+      rmSync(aside, { recursive: true, force: true })
+    } catch {
+      // Exiting: a lock left behind is taken over after its lease.
+    }
+}
+
+// The holder's count, in the file named for it, replaced whole.
+async function writeBeat(dir: string, id: string, beat: number) {
+  const temporary = join(dir, `beat.${id}.${randomUUID()}`)
+  await writeFile(temporary, String(beat))
+  await rename(temporary, join(dir, `beat.${id}`))
+}
+
+// Who holds the lock and its count, or undefined if there is no owner. A
+// count that is missing is one more state a waiter watches. A file there
+// that cannot be read (busy on Windows past `budget`, too many files open)
+// throws: it is no answer either way.
+async function ownerOf(dir: string, budget: number) {
+  const owner = parseOwner(await readIfThere(join(dir, 'owner'), budget))
+  if (typeof owner?.id !== 'string') return owner
+  const beat = await readIfThere(join(dir, `beat.${owner.id}`), budget)
+  return { id: owner.id, beat: beat === '' ? undefined : Number(beat) }
+}
+
+// A file's text, or '' if there is no such file.
+const readIfThere = (path: string, budget: number) =>
+  untilFree(() => readFile(path, 'utf8'), budget).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return ''
+      throw error
+    },
+  )
+
+// What an owner file says. It is only compared with what a holder wrote,
+// never trusted, so it is not checked: one of another shape matches no
+// holder, and is taken over after a lease like any other.
+function parseOwner(text: string): Partial<Owner> | undefined {
+  try {
+    return Object(JSON.parse(text)) as Partial<Owner>
+  } catch {
+    return undefined
+  }
+}
+
+// What a waiter compares: a count that is not a number (NaN) still equals
+// itself here, so a lock with a garbled count is taken over too.
+const said = (owner: Partial<Owner> | undefined) =>
+  owner ? `${owner.id} ${owner.beat}` : ''
+
+const yes = () => true
+const no = () => false
+const ignore = () => {}

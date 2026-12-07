@@ -1,0 +1,507 @@
+import { test, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import {
+  defaultOAuthDir,
+  FileOAuthStorage,
+  OAuthConflictError,
+  OAuthStorageError,
+  type OAuthRecord,
+} from '../src/lib/oauthStorage.js'
+
+// FileOAuthStorage: OAuth records kept in files only their user can read,
+// one per generation, put in place whole, fenced by generation, and found again only by exactly the
+// record that wrote them. Anything wrong with a record is an error, never
+// "no record": that would send the user to sign in again over a grant that
+// may still be good.
+
+const posix = process.platform !== 'win32'
+
+const directory = (t: TestContext) => {
+  const dir = mkdtempSync(join(tmpdir(), 'oauth-storage-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return join(dir, 'oauth')
+}
+
+const grant: OAuthRecord = {
+  kind: 'grant',
+  key: {
+    principal: 'local',
+    upstream: 'kling',
+    issuer: 'https://kling.ai/auth',
+    resource: 'https://kling.ai/mcp/plugin',
+  },
+}
+const tokens = { access_token: 'a1', refresh_token: 'r1', expires_in: 3600 }
+
+// The newest written generation's file, and the name every file of the
+// record starts with.
+const recordFile = (dir: string) =>
+  join(
+    dir,
+    readdirSync(dir)
+      .filter((one) => /^grant-[0-9a-f]{32}\.\d+\.json$/.test(one))
+      .sort((a, b) => Number(b.split('.')[1]) - Number(a.split('.')[1]))[0],
+  )
+const baseOf = (dir: string) => recordFile(dir).replace(/\.\d+\.json$/, '')
+// The record's file, rewritten by hand.
+const tamper = (dir: string, change: (stored: any) => unknown) => {
+  const file = recordFile(dir)
+  writeFileSync(
+    file,
+    JSON.stringify(change(JSON.parse(readFileSync(file, 'utf8')))),
+  )
+}
+
+test('tokens live in the user’s own config directory unless told otherwise', () => {
+  const ending = join('supergateway', 'oauth')
+  assert.equal(
+    defaultOAuthDir({}, 'linux', '/home/ann'),
+    join('/home/ann', '.config', ending),
+  )
+  assert.equal(
+    defaultOAuthDir({ XDG_CONFIG_HOME: '/xdg' }, 'darwin', '/home/ann'),
+    join('/xdg', ending),
+  )
+  const windows = defaultOAuthDir({}, 'win32', 'C:\\Users\\ann')
+  assert.ok(windows.startsWith('C:\\Users\\ann'), windows)
+  assert.ok(windows.includes('AppData') && windows.includes('Roaming'))
+  assert.ok(windows.endsWith(ending), windows)
+  assert.equal(
+    defaultOAuthDir({ APPDATA: 'D:\\Roaming' }, 'win32', 'C:\\Users\\ann'),
+    join('D:\\Roaming', ending),
+  )
+  // With nothing said, this process's own environment and home.
+  assert.match(defaultOAuthDir(), /supergateway[\\/]oauth$/)
+})
+
+test('each write is the next generation, read back by the same record in any field order', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  assert.equal(await storage.read(grant), undefined)
+  assert.equal(await storage.write(grant, tokens, 0), 1)
+  const reordered: OAuthRecord = {
+    kind: 'grant',
+    key: Object.fromEntries(Object.entries(grant.key).reverse()),
+  }
+  assert.deepEqual(await storage.read(reordered), {
+    value: tokens,
+    generation: 1,
+  })
+  const rotated = { ...tokens, refresh_token: 'r2' }
+  assert.equal(await storage.write(grant, rotated, 1), 2)
+  assert.deepEqual(await storage.read(grant), { value: rotated, generation: 2 })
+})
+
+test('a write over a generation it did not read is refused, and changes nothing', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  await storage.write(grant, tokens, 0)
+  for (const stale of [0, 2, 5])
+    await assert.rejects(
+      storage.write(grant, { stale }, stale),
+      OAuthConflictError,
+    )
+  assert.deepEqual(await storage.read(grant), { value: tokens, generation: 1 })
+})
+
+test('of two writers of one generation, exactly one wins', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  await storage.write(grant, tokens, 0)
+  const writes = await Promise.allSettled(
+    ['a', 'b', 'c'].map((who) => storage.write(grant, { who }, 1)),
+  )
+  const won = writes.filter((one) => one.status === 'fulfilled')
+  assert.equal(won.length, 1)
+  for (const one of writes)
+    if (one.status === 'rejected')
+      assert.equal(one.reason.name, 'OAuthConflictError')
+  assert.equal((await storage.read(grant))?.generation, 2)
+})
+
+test('a writer killed part way leaves nothing in the next one’s way', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  await storage.write(grant, tokens, 0)
+  // Killed after writing generation 2's file, before putting it in place.
+  const killed = `${baseOf(storage.dir)}.2.${'0'.repeat(8)}-0000-0000-0000-${'0'.repeat(12)}.tmp`
+  writeFileSync(killed, '{"half')
+  assert.equal(await storage.write(grant, { next: 1 }, 1), 2)
+  assert.equal(await storage.write(grant, { next: 2 }, 2), 3)
+  assert.deepEqual(readdirSync(storage.dir), [
+    `${baseOf(storage.dir).slice(storage.dir.length + 1)}.3.json`,
+  ])
+})
+
+test('another user, upstream, resource or kind is another record', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  await storage.write(grant, tokens, 0)
+  for (const other of [
+    { ...grant, key: { ...grant.key, principal: 'bob' } },
+    { ...grant, key: { ...grant.key, upstream: 'kling-2' } },
+    { ...grant, key: { ...grant.key, resource: 'https://kling.ai/other' } },
+    { ...grant, key: { ...grant.key, extra: '' } },
+    { kind: 'client', key: grant.key } as OAuthRecord,
+  ])
+    assert.equal(await storage.read(other), undefined, JSON.stringify(other))
+})
+
+test('a key field that is not a string is refused, not quietly dropped', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  const loose = { kind: 'grant', key: { principal: undefined } } as any
+  await assert.rejects(storage.write(loose, tokens, 0), TypeError)
+  await assert.rejects(storage.read(loose), TypeError)
+})
+
+test('files are readable by their user only, and named for nothing in them', async (t) => {
+  const dir = directory(t)
+  const storage = new FileOAuthStorage(dir)
+  await storage.write(grant, tokens, 0)
+  const names = readdirSync(dir)
+  assert.equal(names.length, 1)
+  assert.match(names[0], /^grant-[0-9a-f]{32}\.1\.json$/)
+  assert.ok(!readdirSync(dir).some((one) => one.includes('kling')))
+  if (posix) {
+    assert.equal(statSync(dir).mode & 0o777, 0o700)
+    assert.equal(statSync(join(dir, names[0])).mode & 0o777, 0o600)
+  }
+})
+
+test('older generations are cleared once a newer one is in place', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  for (let generation = 0; generation < 6; generation++)
+    await storage.write(grant, { generation }, generation)
+  assert.deepEqual(
+    readdirSync(storage.dir).map((one) => one.split('.').slice(1).join('.')),
+    ['6.json'],
+  )
+})
+
+test('the same directory named another way is the same store', async (t) => {
+  const dir = directory(t)
+  await new FileOAuthStorage(dir).write(grant, tokens, 0)
+  for (const other of [`${dir}/`, join(dir, '.'), join(dir, '..', 'oauth')]) {
+    const storage = new FileOAuthStorage(other)
+    assert.equal(storage.dir, dir)
+    assert.deepEqual(await storage.read(grant), {
+      value: tokens,
+      generation: 1,
+    })
+  }
+  // With a copy kept from a failed save, found through any of them.
+  const rotated = { ...tokens, refresh_token: 'r2' }
+  writeFileSync(
+    `${baseOf(dir)}.2.unsaved`,
+    readFileSync(recordFile(dir), 'utf8')
+      .replace('"generation":1', '"generation":2')
+      .replace('"r1"', '"r2"'),
+  )
+  assert.deepEqual(await new FileOAuthStorage(`${dir}/`).read(grant), {
+    value: rotated,
+    generation: 2,
+  })
+})
+
+test('a record that is there but wrong is an error, never “no record”', async (t) => {
+  const changes: Array<[string, (stored: any) => unknown, RegExp]> = [
+    ['not JSON', () => undefined, /is not a record this can read/],
+    ['null', () => null, /is not a record this can read/],
+    ['no format', (s) => ({ ...s, format: undefined }), /is not a record/],
+    ['no generation', (s) => ({ ...s, generation: 'one' }), /is not a record/],
+    ['newer', (s) => ({ ...s, format: 2 }), /written by a newer supergateway/],
+    ['another kind', (s) => ({ ...s, kind: 'client' }), /holds another record/],
+    [
+      'another key',
+      (s) => ({ ...s, key: { ...s.key, principal: 'mallory' } }),
+      /holds another record/,
+    ],
+    ['a key not an object', (s) => ({ ...s, key: 'x' }), /another record/],
+  ]
+  for (const [what, change, message] of changes) {
+    const storage = new FileOAuthStorage(directory(t))
+    await storage.write(grant, tokens, 0)
+    if (what === 'not JSON') writeFileSync(recordFile(storage.dir), '{"form')
+    else tamper(storage.dir, change)
+    await assert.rejects(
+      storage.read(grant),
+      { name: 'OAuthStorageError', message },
+      what,
+    )
+    // Nor is it written over: a newer supergateway's record stays as it is.
+    await assert.rejects(storage.write(grant, tokens, 1), OAuthStorageError)
+  }
+})
+
+test('a record file that cannot be read is an error that says why', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  await storage.write(grant, tokens, 0)
+  const file = recordFile(storage.dir)
+  rmSync(file)
+  mkdirSync(file)
+  await assert.rejects(storage.read(grant), (error: OAuthStorageError) => {
+    assert.equal(error.name, 'OAuthStorageError')
+    assert.match(error.message, /^Could not read /)
+    assert.equal((error.cause as NodeJS.ErrnoException).code, 'EISDIR')
+    return true
+  })
+})
+
+test(
+  'a link planted where a record should be is not followed',
+  { skip: !posix && 'links need privileges on Windows' },
+  async (t) => {
+    const storage = new FileOAuthStorage(directory(t))
+    await storage.write(grant, tokens, 0)
+    const file = recordFile(storage.dir)
+    const elsewhere = join(storage.dir, '..', 'planted.json')
+    copyFileSync(file, elsewhere)
+    rmSync(file)
+    symlinkSync(elsewhere, file)
+    await assert.rejects(storage.read(grant), (error: OAuthStorageError) => {
+      assert.equal((error.cause as NodeJS.ErrnoException).code, 'ELOOP')
+      return true
+    })
+  },
+)
+
+test('a kept copy older than the record is not read in its place', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  await storage.write(grant, tokens, 0)
+  const generationOne = readFileSync(recordFile(storage.dir), 'utf8')
+  await storage.write(grant, { newer: true }, 1)
+  writeFileSync(`${baseOf(storage.dir)}.1.unsaved`, generationOne)
+  assert.deepEqual(await storage.read(grant), {
+    value: { newer: true },
+    generation: 2,
+  })
+})
+
+test('removing a record forgets it, yet its generations go on counting', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  await storage.write(grant, tokens, 0)
+  await storage.write(grant, tokens, 1)
+  await assert.rejects(storage.remove(grant, 1), OAuthConflictError)
+  await storage.remove(grant, 2)
+  assert.equal(await storage.read(grant), undefined)
+  assert.deepEqual(await storage.list('grant'), [])
+  await assert.rejects(storage.remove(grant, 2), OAuthConflictError)
+  // Signed in again: a writer that read generation 2 before the removal
+  // cannot replace the new grant.
+  assert.equal(await storage.write(grant, { again: true }, 0), 4)
+  await assert.rejects(storage.write(grant, { stale: true }, 2), {
+    name: 'OAuthConflictError',
+  })
+  assert.deepEqual(await storage.read(grant), {
+    value: { again: true },
+    generation: 4,
+  })
+})
+
+test('a record kept only in a copy is removed too', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  await storage.write(grant, tokens, 0)
+  const file = recordFile(storage.dir)
+  copyFileSync(file, `${baseOf(storage.dir)}.1.unsaved`)
+  rmSync(file)
+  await storage.remove(grant, 1)
+  assert.equal(await storage.read(grant), undefined)
+  assert.ok(!readdirSync(storage.dir).some((one) => one.endsWith('.unsaved')))
+})
+
+test('records are listed by kind and by any of their key’s fields', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  assert.deepEqual(await storage.list('grant'), [])
+  const bob = { ...grant, key: { ...grant.key, principal: 'bob' } }
+  await storage.write(grant, tokens, 0)
+  await storage.write(bob, { bob: true }, 0)
+  await storage.write({ kind: 'client', key: { issuer: 'x' } }, {}, 0)
+  const all = await storage.list('grant')
+  assert.deepEqual(all.map((one) => one.key.principal).sort(), ['bob', 'local'])
+  assert.deepEqual(await storage.list('grant', { principal: 'bob' }), [
+    { key: bob.key, value: { bob: true }, generation: 1 },
+  ])
+  assert.deepEqual(await storage.list('grant', { principal: 'eve' }), [])
+  // A record that cannot be read, or of another kind under this one's name,
+  // is skipped by the listing.
+  const files = readdirSync(storage.dir).filter(
+    (one) => one.startsWith('grant-') && one.endsWith('.json'),
+  )
+  writeFileSync(join(storage.dir, files[0]), 'not a record')
+  const second = join(storage.dir, files[1])
+  writeFileSync(
+    second,
+    JSON.stringify({
+      ...JSON.parse(readFileSync(second, 'utf8')),
+      kind: 'client',
+    }),
+  )
+  assert.deepEqual(await storage.list('grant'), [])
+})
+
+test('a record with an empty key is a record too, and something that cannot be read is not listed', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  const only: OAuthRecord = { kind: 'key', key: {} }
+  assert.equal(await storage.write(only, { secret: 'k' }, 0), 1)
+  assert.deepEqual(await storage.read(only), {
+    value: { secret: 'k' },
+    generation: 1,
+  })
+  mkdirSync(join(storage.dir, `key-${'0'.repeat(32)}.1.json`))
+  assert.deepEqual(await storage.list('key'), [
+    { key: {}, value: { secret: 'k' }, generation: 1 },
+  ])
+})
+
+test('files of other sorts beside the records are left alone', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  await storage.lock(grant, async () => {
+    await storage.write(grant, tokens, 0)
+    writeFileSync(join(storage.dir, 'notes.txt'), 'hello')
+    assert.deepEqual(await storage.read(grant), {
+      value: tokens,
+      generation: 1,
+    })
+    assert.equal(await storage.write(grant, tokens, 1), 2)
+    assert.equal((await storage.list('grant')).length, 1)
+  })
+  assert.ok(readdirSync(storage.dir).includes('notes.txt'))
+})
+
+test('at one generation, the record put in place is read over a copy kept beside it', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  await storage.write(grant, tokens, 0)
+  await storage.write(grant, { written: true }, 1)
+  const written = readFileSync(recordFile(storage.dir), 'utf8')
+  writeFileSync(
+    `${baseOf(storage.dir)}.2.unsaved`,
+    written.replace('"written":true', '"written":false'),
+  )
+  assert.deepEqual(await storage.read(grant), {
+    value: { written: true },
+    generation: 2,
+  })
+})
+
+test('a directory that is not one cannot be listed, and says so', async (t) => {
+  const dir = directory(t)
+  writeFileSync(dir, '')
+  await assert.rejects(new FileOAuthStorage(dir).list('grant'), {
+    code: 'ENOTDIR',
+  })
+})
+
+test('a record’s lock is held by one caller at a time, and made where it is kept', async (t) => {
+  const dir = directory(t)
+  const storage = new FileOAuthStorage(dir, { lock: { poll: 5 } })
+  const events: string[] = []
+  const hold = (name: string) =>
+    storage.lock(grant, async (held) => {
+      events.push(`${name} in`)
+      assert.ok(readdirSync(dir).some((one) => one.endsWith('.lock')))
+      await held.check()
+      await delay(20)
+      events.push(`${name} out`)
+      return name
+    })
+  assert.deepEqual(await Promise.all([hold('a'), hold('b')]), ['a', 'b'])
+  // Either may go first (each makes sure of the directory before queueing);
+  // never both at once.
+  assert.ok(
+    ['a in,a out,b in,b out', 'b in,b out,a in,a out'].includes(String(events)),
+    String(events),
+  )
+})
+
+test('a directory removed since is made again', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  await storage.write(grant, tokens, 0)
+  rmSync(storage.dir, { recursive: true })
+  assert.equal(await storage.write(grant, tokens, 0), 1)
+})
+
+test(
+  'a directory others can read is tightened; one they can write to is refused',
+  { skip: !posix && 'POSIX modes' },
+  async (t) => {
+    const dir = directory(t)
+    mkdirSync(dir)
+    chmodSync(dir, 0o755)
+    await new FileOAuthStorage(dir).write(grant, tokens, 0)
+    assert.equal(statSync(dir).mode & 0o777, 0o700)
+    for (const mode of [0o775, 0o777, 0o733]) {
+      chmodSync(dir, mode)
+      await assert.rejects(new FileOAuthStorage(dir).write(grant, tokens, 1), {
+        name: 'OAuthStorageError',
+        message: `Others can write to ${dir}; tokens are not kept there (to share it with a group, make it setgid: chmod g+s)`,
+      })
+      assert.equal(statSync(dir).mode & 0o777, mode)
+    }
+  },
+)
+
+test(
+  'a setgid directory of this process’s group is shared with that group on purpose, and with no one else',
+  { skip: !posix && 'POSIX modes' },
+  async (t) => {
+    const dir = directory(t)
+    mkdirSync(dir)
+    // As Kubernetes leaves a volume with fsGroup.
+    chmodSync(dir, 0o2775)
+    await new FileOAuthStorage(dir).write(grant, tokens, 0)
+    assert.equal(statSync(dir).mode & 0o7777, 0o2770)
+    chmodSync(dir, 0o2777)
+    await assert.rejects(new FileOAuthStorage(dir).write(grant, tokens, 1), {
+      message: /^Others can write to /,
+    })
+    // A group this process is not in shares nothing with it.
+    chmodSync(dir, 0o2770)
+    const real = process.getgroups!
+    const gid = process.getgid!
+    t.after(() => {
+      process.getgroups = real
+      process.getgid = gid
+    })
+    process.getgroups = () => []
+    process.getgid = () => statSync(dir).gid + 1
+    await assert.rejects(new FileOAuthStorage(dir).write(grant, tokens, 1), {
+      message: /^Others can write to /,
+    })
+    process.getgroups = () => [statSync(dir).gid]
+    assert.equal(await new FileOAuthStorage(dir).write(grant, tokens, 1), 2)
+  },
+)
+
+test(
+  'a directory of another user is refused, unless this process is root',
+  { skip: !posix && 'POSIX owners' },
+  async (t) => {
+    const dir = directory(t)
+    const real = process.getuid!
+    const as = (uid: number | undefined) => {
+      process.getuid = uid === undefined ? (undefined as any) : () => uid
+    }
+    t.after(() => (process.getuid = real))
+    as(real() + 1)
+    await assert.rejects(new FileOAuthStorage(dir).write(grant, tokens, 0), {
+      name: 'OAuthStorageError',
+      message: `${dir} belongs to another user; tokens are not kept there`,
+    })
+    as(0)
+    assert.equal(await new FileOAuthStorage(dir).write(grant, tokens, 0), 1)
+    // Where there are no users to compare (Windows), nothing is checked.
+    as(undefined)
+    chmodSync(dir, 0o777)
+    assert.equal(await new FileOAuthStorage(dir).write(grant, tokens, 1), 2)
+  },
+)

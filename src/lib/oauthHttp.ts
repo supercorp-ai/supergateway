@@ -1,0 +1,323 @@
+import { isIP } from 'node:net'
+
+/**
+ * Every request OAuth makes on its own (discovery, registration, tokens,
+ * device codes, keys) goes through here, never through the MCP transport's
+ * fetch: it carries none of the headers configured for the upstream, which
+ * are for the upstream's origin alone.
+ *
+ * - https only; http only for this machine (an authorization server in
+ *   development).
+ * - Redirects followed within one origin only, and at most a few.
+ * - A time limit and a size cap: a URL learned from a server is chosen by
+ *   that server, and may answer slowly or without end.
+ */
+export interface OAuthRequestOptions {
+  /** ms for the whole exchange, body included. */
+  timeout?: number
+  /** Most bytes of body read. */
+  maxBytes?: number
+  signal?: AbortSignal
+}
+
+export interface OAuthResponse {
+  status: number
+  headers: Headers
+  /** The body, if it was JSON (or a form, which some servers answer with). */
+  body: Record<string, unknown> | undefined
+  /** The URL that answered, after redirects. */
+  url: URL
+}
+
+/** A request that could not be made, or an answer that cannot be used. */
+export class OAuthHttpError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'OAuthHttpError'
+  }
+}
+
+const TIMEOUT = 10000
+const MAX_BYTES = 256 * 1024
+const MAX_REDIRECTS = 5
+// Statuses that send a client elsewhere; for a POST, only those that keep
+// it a POST (the others would turn it into a GET without its form).
+const REDIRECTS = new Set([301, 302, 303, 307, 308])
+const POST_REDIRECTS = new Set([307, 308])
+
+/** Whether a host name is this machine: 127/8, ::1 or localhost. */
+export function isLoopback(hostname: string) {
+  const host = hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  if (host.toLowerCase() === 'localhost') return true
+  if (isIP(host) === 4) return host.startsWith('127.')
+  return isIP(host) === 6 && host === '::1'
+}
+
+/**
+ * The URL, if OAuth may use it for `what`: absolute, https or loopback http,
+ * with no user name or password and no fragment. One learned `from` a
+ * server's answer may point at this machine only if that server is on it
+ * too: a remote server must not steer the gateway at local services. One
+ * configured (no `from`) may point anywhere.
+ */
+export function oauthUrl(value: unknown, what: string, from?: URL): URL {
+  let url: URL
+  try {
+    url = new URL(String(value))
+  } catch {
+    throw new OAuthHttpError(`The ${what} is not a URL: ${String(value)}`)
+  }
+  if (
+    url.protocol !== 'https:' &&
+    !(url.protocol === 'http:' && isLoopback(url.hostname))
+  )
+    throw new OAuthHttpError(
+      `The ${what} must use https (http only on this machine): ${url.href}`,
+    )
+  if (from && !isLoopback(from.hostname) && isLoopback(url.hostname))
+    throw new OAuthHttpError(
+      `The ${what} points at this machine, and ${from.origin} is not on it: ${url.href}`,
+    )
+  if (url.username || url.password)
+    throw new OAuthHttpError(
+      `The ${what} must not carry a user name: ${url.origin}`,
+    )
+  if (url.hash)
+    throw new OAuthHttpError(
+      `The ${what} must not have a fragment: ${url.href}`,
+    )
+  return url
+}
+
+export function getJson(
+  url: URL,
+  what: string,
+  options: OAuthRequestOptions = {},
+) {
+  return request(url, what, { method: 'GET' }, options)
+}
+
+export function postForm(
+  url: URL,
+  what: string,
+  form: URLSearchParams,
+  headers: Record<string, string> = {},
+  options: OAuthRequestOptions = {},
+) {
+  return request(
+    url,
+    what,
+    {
+      method: 'POST',
+      headers: {
+        ...headers,
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: form.toString(),
+    },
+    options,
+  )
+}
+
+export function postJson(
+  url: URL,
+  what: string,
+  json: unknown,
+  options: OAuthRequestOptions = {},
+) {
+  return request(
+    url,
+    what,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(json),
+    },
+    options,
+  )
+}
+
+async function request(
+  start: URL,
+  what: string,
+  init: { method: string; headers?: Record<string, string>; body?: string },
+  options: OAuthRequestOptions,
+): Promise<OAuthResponse> {
+  const timeout = options.timeout ?? TIMEOUT
+  const deadline = AbortSignal.timeout(timeout)
+  const limits = { timeout, deadline, maxBytes: options.maxBytes ?? MAX_BYTES }
+  if (!options.signal) return send(start, what, init, deadline, limits)
+  const { signal, done } = either(options.signal, deadline)
+  try {
+    return await send(start, what, init, signal, limits)
+  } finally {
+    done()
+  }
+}
+
+interface Limits {
+  timeout: number
+  deadline: AbortSignal
+  maxBytes: number
+}
+
+async function send(
+  start: URL,
+  what: string,
+  init: { method: string; headers?: Record<string, string>; body?: string },
+  signal: AbortSignal,
+  { timeout, deadline, maxBytes }: Limits,
+): Promise<OAuthResponse> {
+  const follows = init.method === 'GET' ? REDIRECTS : POST_REDIRECTS
+  let url = start
+  for (let redirects = 0; ; redirects++) {
+    let response: Response
+    try {
+      response = await fetch(url, {
+        ...init,
+        headers: { accept: 'application/json', ...init.headers },
+        redirect: 'manual',
+        signal,
+      })
+    } catch (error) {
+      throw failed(what, url, error, timeout, deadline)
+    }
+    const location = response.headers.get('location')
+    if (follows.has(response.status) && location) {
+      await response.body!.cancel()
+      const next = new URL(location, url)
+      if (next.origin !== start.origin)
+        throw new OAuthHttpError(
+          `The ${what} at ${start.origin} redirected to another site (${next.origin}); OAuth follows redirects only within one site`,
+        )
+      if (redirects === MAX_REDIRECTS)
+        throw new OAuthHttpError(
+          `The ${what} at ${start.href} redirected too many times`,
+        )
+      url = next
+      continue
+    }
+    let text: string
+    try {
+      text = await readCapped(response, maxBytes)
+    } catch (error) {
+      if (error instanceof OAuthHttpError)
+        throw new OAuthHttpError(`The ${what} at ${url.href} ${error.message}`)
+      throw failed(what, url, error, timeout, deadline)
+    }
+    return {
+      status: response.status,
+      headers: response.headers,
+      body: parseBody(response.headers.get('content-type'), text),
+      url,
+    }
+  }
+}
+
+// Aborts when either does, until `done`, which stops listening to the
+// caller's signal (it may outlive many requests). AbortSignal.any is Node
+// 20.3+; this works on every Node 20. The deadline is never already aborted
+// here.
+function either(signal: AbortSignal, deadline: AbortSignal) {
+  if (signal.aborted) return { signal, done: () => {} }
+  const controller = new AbortController()
+  const stop = () => controller.abort(signal.reason)
+  signal.addEventListener('abort', stop, { once: true })
+  deadline.addEventListener('abort', () => controller.abort(deadline.reason), {
+    once: true,
+  })
+  return {
+    signal: controller.signal,
+    done: () => signal.removeEventListener('abort', stop),
+  }
+}
+
+// The body as text, refused past `max` bytes without reading the rest.
+async function readCapped(response: Response, max: number) {
+  if (!response.body) return ''
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > max) {
+      await reader.cancel()
+      throw new OAuthHttpError(`answered with more than ${max} bytes`)
+    }
+    chunks.push(value)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+// JSON (or `+json`), or a form: GitHub's token endpoint answers with one
+// unless asked for JSON, and some servers ignore the asking. Anything else,
+// an HTML page from a firewall or a login wall among them, is no body.
+function parseBody(type: string | null, text: string) {
+  const media = (type ?? '').split(';')[0].trim().toLowerCase()
+  if (media === 'application/json' || media.endsWith('+json')) {
+    try {
+      const json: unknown = JSON.parse(text)
+      return json && typeof json === 'object' && !Array.isArray(json)
+        ? (json as Record<string, unknown>)
+        : undefined
+    } catch {
+      return undefined
+    }
+  }
+  if (media === 'application/x-www-form-urlencoded')
+    return Object.fromEntries(new URLSearchParams(text))
+  return undefined
+}
+
+const TLS_CODES = new Set([
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'UNABLE_TO_GET_ISSUER_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'CERT_UNTRUSTED',
+])
+
+// Why a request failed, in words that say what to do about it.
+function failed(
+  what: string,
+  url: URL,
+  error: unknown,
+  timeout: number,
+  deadline: AbortSignal,
+) {
+  if (deadline.aborted)
+    return new OAuthHttpError(
+      `The ${what} at ${url.origin} did not answer within ${timeout} ms`,
+      { cause: error },
+    )
+  const code = String(
+    (error as { cause?: { code?: unknown } }).cause?.code ?? '',
+  )
+  if (TLS_CODES.has(code))
+    return new OAuthHttpError(
+      `The ${what} at ${url.origin} has a certificate this machine does not trust (${code}). Behind a company proxy, start supergateway with NODE_EXTRA_CA_CERTS set to its certificate file, or NODE_USE_SYSTEM_CA=1`,
+      { cause: error },
+    )
+  return new OAuthHttpError(
+    `Could not reach the ${what} at ${url.origin}: ${(error as Error).message}`,
+    { cause: error },
+  )
+}
+
+/**
+ * Whether a proxy is set that `fetch` will not use: Node's fetch follows
+ * HTTPS_PROXY only when told to (NODE_USE_ENV_PROXY, Node 22.21+ / 24+).
+ */
+export function proxyIgnored(
+  env: NodeJS.ProcessEnv = process.env,
+  execArgv: readonly string[] = process.execArgv,
+) {
+  const proxy = env.HTTPS_PROXY ?? env.https_proxy
+  if (!proxy) return undefined
+  if (env.NODE_USE_ENV_PROXY === '1' || execArgv.includes('--use-env-proxy'))
+    return undefined
+  return env.HTTPS_PROXY === undefined ? 'https_proxy' : 'HTTPS_PROXY'
+}

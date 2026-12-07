@@ -1,0 +1,315 @@
+import { getJson, oauthUrl, type OAuthRequestOptions } from './oauthHttp.js'
+
+/** An authorization server, as its metadata describes it. */
+export interface AuthServer {
+  issuer: string
+  authorizationEndpoint?: URL
+  tokenEndpoint: URL
+  registrationEndpoint?: URL
+  deviceAuthorizationEndpoint?: URL
+  revocationEndpoint?: URL
+  codeChallengeMethods: string[]
+  scopesSupported?: string[]
+  authMethods?: string[]
+  /** It sends `iss` back with the code (RFC 9207). */
+  sendsIssuer: boolean
+  /** It accepts a URL as a client id (Client ID Metadata Documents). */
+  acceptsClientUrl: boolean
+  /**
+   * Found by guessing, for a server from before resource metadata
+   * (MCP 2025-03-26): its own origin's /authorize, /token and /register.
+   */
+  guessed: boolean
+}
+
+export interface Discovered {
+  /** The resource to name in requests (RFC 8707), unless left out. */
+  resource?: string
+  /** The scopes the resource lists, if it says. */
+  scopesSupported?: string[]
+  authServer: AuthServer
+}
+
+export interface DiscoveryOptions {
+  /** `resource_metadata` from the server's 401, if it sent one. */
+  resourceMetadataUrl?: string
+  /** The metadata document to use instead of looking (Claude Code's key). */
+  authServerMetadataUrl?: string
+  /** The only issuer to use. */
+  issuer?: string
+  /** The resource to name instead of the one found; false: name none. */
+  resource?: string | false
+  request?: OAuthRequestOptions
+}
+
+/** What was found cannot be used: wrong, missing or unsafe. */
+export class OAuthDiscoveryError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'OAuthDiscoveryError'
+  }
+}
+
+/**
+ * How to sign in to the MCP server at `server`, as the MCP authorization
+ * spec (2025-06-18 on) has clients find out: the resource's metadata
+ * (RFC 9728) names authorization servers, and each describes itself
+ * (RFC 8414, or OpenID Connect discovery).
+ */
+export async function discover(
+  server: URL,
+  options: DiscoveryOptions = {},
+): Promise<Discovered> {
+  const prm = await resourceMetadata(server, options)
+  const resource =
+    options.resource === false
+      ? undefined
+      : (options.resource ?? prm?.resource ?? withoutFragment(server))
+  if (options.authServerMetadataUrl) {
+    const url = oauthUrl(options.authServerMetadataUrl, 'authServerMetadataUrl')
+    const found = await getJson(
+      url,
+      'authorization server metadata',
+      options.request,
+    )
+    if (found.status !== 200 || !found.body)
+      throw new OAuthDiscoveryError(
+        `No authorization server metadata at ${url.href} (it answered ${found.status})`,
+      )
+    const authServer = describe(found.body, String(found.body.issuer), url)
+    if (
+      options.issuer !== undefined &&
+      !sameIssuer(authServer.issuer, options.issuer)
+    )
+      throw mismatch('issuer', options.issuer, authServer.issuer, url)
+    return { resource, scopesSupported: prm?.scopes, authServer }
+  }
+  if (!prm) {
+    // A server from before resource metadata: its own origin is its
+    // authorization server.
+    const issuer = server.origin
+    const found = await authServerMetadata(issuer, server, options.request)
+    const authServer = found ?? guessed(server)
+    return { resource, authServer }
+  }
+  const pinned = options.issuer
+  const listed =
+    pinned === undefined
+      ? prm.servers
+      : prm.servers.filter((one) => sameIssuer(one, pinned))
+  if (pinned !== undefined && listed.length === 0)
+    throw new OAuthDiscoveryError(
+      `The resource ${prm.resource} does not name the issuer ${options.issuer} that is configured; it names ${prm.servers.join(', ')}`,
+    )
+  const problems: string[] = []
+  const authServer = await firstFound(listed, async (issuer) => {
+    try {
+      const found = await authServerMetadata(issuer, prm.url, options.request)
+      if (!found) problems.push(`${issuer}: no metadata found`)
+      return found
+    } catch (error) {
+      problems.push(`${issuer}: ${(error as Error).message}`)
+      return undefined
+    }
+  })
+  if (authServer) return { resource, scopesSupported: prm.scopes, authServer }
+  throw new OAuthDiscoveryError(
+    `No usable authorization server for ${prm.resource}. ${problems.join('; ')}`,
+  )
+}
+
+interface ResourceMetadata {
+  url: URL
+  resource: string
+  servers: string[]
+  scopes?: string[]
+}
+
+// The resource's metadata: where its 401 said, or else at the path-inserted
+// well-known URL, then at the root. Undefined if there is none.
+async function resourceMetadata(
+  server: URL,
+  options: DiscoveryOptions,
+): Promise<ResourceMetadata | undefined> {
+  const path = server.pathname.replace(/\/$/, '')
+  const candidates: URL[] = options.resourceMetadataUrl
+    ? [oauthUrl(options.resourceMetadataUrl, 'resource_metadata URL', server)]
+    : [
+        ...(path
+          ? [new URL(`/.well-known/oauth-protected-resource${path}`, server)]
+          : []),
+        new URL('/.well-known/oauth-protected-resource', server),
+      ]
+  const found = await firstFound(candidates, async (url) => {
+    const answer = await getJson(url, 'resource metadata', options.request)
+    // Not here, or not JSON (a login wall's HTML page): look further.
+    return answer.status === 200 && answer.body
+      ? { url, body: answer.body }
+      : undefined
+  })
+  if (found) {
+    const { url, body } = found
+    if (typeof body.resource !== 'string')
+      throw new OAuthDiscoveryError(
+        `The resource metadata at ${url.href} names no resource`,
+      )
+    // RFC 9728 §3.3: metadata for another resource is not this one's. A
+    // resource configured by hand stands for the one expected. Metadata for
+    // the server's origin, or a path above it, covers it: many servers
+    // (those on Cloudflare's provider among them) name only their origin.
+    const expected =
+      typeof options.resource === 'string'
+        ? options.resource
+        : withoutFragment(server)
+    if (!covers(body.resource, expected))
+      throw mismatch('resource', expected, body.resource, url)
+    const servers = strings(body.authorization_servers)
+    if (!servers?.length)
+      throw new OAuthDiscoveryError(
+        `The resource metadata at ${url.href} names no authorization server`,
+      )
+    return {
+      url,
+      resource: body.resource,
+      servers,
+      scopes: strings(body.scopes_supported),
+    }
+  }
+  if (options.resourceMetadataUrl)
+    throw new OAuthDiscoveryError(
+      `The server pointed to resource metadata at ${options.resourceMetadataUrl}, and none is there`,
+    )
+  return undefined
+}
+
+// The issuer's metadata from the first place RFC 8414 and OpenID Connect put
+// it, or undefined if none has it. Metadata that names another issuer is
+// refused, never used: it belongs to someone else (RFC 8414 §3.3).
+async function authServerMetadata(
+  issuer: string,
+  from: URL,
+  request?: OAuthRequestOptions,
+): Promise<AuthServer | undefined> {
+  const base = oauthUrl(issuer, 'issuer', from)
+  if (base.search)
+    throw new OAuthDiscoveryError(
+      `The issuer ${issuer} has a query; issuers have none`,
+    )
+  const path = base.pathname.replace(/\/$/, '')
+  const candidates = [
+    new URL(`/.well-known/oauth-authorization-server${path}`, base),
+    new URL(`/.well-known/openid-configuration${path}`, base),
+    ...(path
+      ? [new URL(`${path}/.well-known/openid-configuration`, base)]
+      : []),
+  ]
+  return firstFound(candidates, async (url) => {
+    const found = await getJson(url, 'authorization server metadata', request)
+    return found.status === 200 && found.body
+      ? describe(found.body, issuer, url)
+      : undefined
+  })
+}
+
+// What `look` finds for the first of `items` it finds anything for, trying
+// them in order; undefined if it finds nothing for any.
+async function firstFound<T, R>(
+  items: T[],
+  look: (item: T) => Promise<R | undefined>,
+): Promise<R | undefined> {
+  const [item, ...rest] = items
+  const found = await look(item)
+  if (found !== undefined || rest.length === 0) return found
+  return firstFound(rest, look)
+}
+
+// The server the metadata describes. Its issuer must be the one looked up
+// (RFC 8414 §3.3), but for a trailing slash, which real metadata gets wrong
+// often enough (one side of Auth0's has one): the metadata's own is kept,
+// since that is what the server sends back as `iss`. Its endpoints may be
+// on this machine only if the metadata is.
+function describe(
+  body: Record<string, unknown>,
+  issuer: string,
+  from: URL,
+): AuthServer {
+  if (typeof body.issuer !== 'string' || !sameIssuer(body.issuer, issuer))
+    throw mismatch('issuer', issuer, String(body.issuer), from)
+  const endpoint = (field: string) =>
+    body[field] === undefined ? undefined : oauthUrl(body[field], field, from)
+  const tokenEndpoint = endpoint('token_endpoint')
+  if (!tokenEndpoint)
+    throw new OAuthDiscoveryError(
+      `The metadata at ${from.href} names no token_endpoint`,
+    )
+  return {
+    issuer: body.issuer,
+    authorizationEndpoint: endpoint('authorization_endpoint'),
+    tokenEndpoint,
+    registrationEndpoint: endpoint('registration_endpoint'),
+    deviceAuthorizationEndpoint: endpoint('device_authorization_endpoint'),
+    revocationEndpoint: endpoint('revocation_endpoint'),
+    codeChallengeMethods: strings(body.code_challenge_methods_supported) ?? [],
+    scopesSupported: strings(body.scopes_supported),
+    authMethods: strings(body.token_endpoint_auth_methods_supported),
+    sendsIssuer: body.authorization_response_iss_parameter_supported === true,
+    acceptsClientUrl: body.client_id_metadata_document_supported === true,
+    guessed: false,
+  }
+}
+
+// MCP 2025-03-26: the server's own origin, at the default paths.
+function guessed(server: URL): AuthServer {
+  const at = (path: string) => oauthUrl(new URL(path, server.origin), path)
+  return {
+    issuer: server.origin,
+    authorizationEndpoint: at('/authorize'),
+    tokenEndpoint: at('/token'),
+    registrationEndpoint: at('/register'),
+    // PKCE was required then too; such servers support S256.
+    codeChallengeMethods: ['S256'],
+    sendsIssuer: false,
+    acceptsClientUrl: false,
+    guessed: true,
+  }
+}
+
+// Whether the resource `named` covers `expected`: the same origin (scheme
+// and host compared case-blind, default ports dropped) and query, and a path
+// that is the same or a whole-segment prefix of it, a trailing slash aside,
+// as the MCP SDK allows.
+function covers(named: string, expected: string) {
+  let a: URL, b: URL
+  try {
+    a = new URL(named)
+    b = new URL(expected)
+  } catch {
+    return false
+  }
+  const folder = (path: string) => (path.endsWith('/') ? path : `${path}/`)
+  return (
+    a.origin === b.origin &&
+    a.search === b.search &&
+    folder(b.pathname).startsWith(folder(a.pathname))
+  )
+}
+
+// Issuers are compared as given, but for one trailing slash.
+const sameIssuer = (a: string, b: string) =>
+  a.replace(/\/$/, '') === b.replace(/\/$/, '')
+
+const withoutFragment = (url: URL) => {
+  const copy = new URL(url)
+  copy.hash = ''
+  return copy.href
+}
+
+const strings = (value: unknown) =>
+  Array.isArray(value) && value.every((one) => typeof one === 'string')
+    ? (value as string[])
+    : undefined
+
+const mismatch = (what: string, expected: string, found: string, at: URL) =>
+  new OAuthDiscoveryError(
+    `The metadata at ${at.href} is for the ${what} ${found}, not ${expected}; it is not used`,
+  )

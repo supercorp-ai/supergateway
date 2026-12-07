@@ -57,6 +57,14 @@ const onWindows = as('win32')
 // Where EPERM is no busy file: every test meets it as Linux would, Windows too.
 const elsewhere = as('linux')
 
+// A clock that moves on 1 ms each time it is read. A waiter reads it twice a
+// look, so a lease lasts as many looks on a slow disk (Windows) as on a fast
+// one, and never counts as the waiter having been away.
+const ticking = () => {
+  let now = 0
+  return () => ++now
+}
+
 test('a lock taken by another just before this waiter moved it aside is put back, not removed', async (t) => {
   const lock = join(directory(t), 'grant.lock')
   foreign(lock, { id: 'died', beat: 7 })
@@ -72,7 +80,12 @@ test('a lock taken by another just before this waiter moved it aside is put back
     }) as typeof fs.rename,
   })
   await assert.rejects(
-    withFileLock(lock, async () => {}, { lease: 150, wait: 250, poll: 5 }),
+    withFileLock(lock, async () => {}, {
+      lease: 150,
+      wait: 250,
+      poll: 5,
+      clock: ticking(),
+    }),
     /Waited 250 ms/,
   )
   // B's lock is where it was, whole.
@@ -312,7 +325,12 @@ test('a waiter that comes late to a lock another already took over moves nothing
     }) as typeof fs.rename,
   })
   await assert.rejects(
-    withFileLock(lock, async () => {}, { lease: 150, wait: 250, poll: 5 }),
+    withFileLock(lock, async () => {}, {
+      lease: 150,
+      wait: 250,
+      poll: 5,
+      clock: ticking(),
+    }),
     /Waited 250 ms/,
   )
   assert.equal(moves.length, 1)

@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto'
 import { LockLostError } from './fileLock.js'
-import type { AuthServer } from './oauthDiscovery.js'
+import { sameIssuer, type AuthServer } from './oauthDiscovery.js'
 import {
   OAuthConflictError,
+  OAuthStorageError,
+  recordId,
   type OAuthRecord,
   type OAuthStorage,
   type Stored,
@@ -17,19 +19,35 @@ import {
 /**
  * A grant as kept in the store: what one user may do at one resource,
  * through one authorization server. Field names are part of the store's
- * format: new ones may be added; none may change meaning.
+ * format: new ones may be added; none may change meaning. Every write
+ * keeps the fields it does not know, so a later version's survive this
+ * one's refreshes.
  */
 export interface GrantValue {
   /** The client the grant was issued to: only it can refresh it. */
   clientId: string
+  /**
+   * Only `Bearer` here; any other was written by a later version (a
+   * sender-constrained token, say), and is neither used nor touched.
+   */
   tokenType: 'Bearer'
   accessToken: string
   refreshToken?: string
   /** ms since the epoch; undefined: the server did not say. */
   refreshTokenExpiresAt?: number
   scope?: string
+  /**
+   * `omit`: the server refused a refresh that named a scope, and took one
+   * that named none, so none is named again.
+   */
+  refreshScope?: 'omit'
   /** ms since the epoch the access token was granted. */
   issuedAt: number
+  /**
+   * ms since the epoch of the login that began the grant; refreshes keep
+   * it. Undefined for a grant from before it was kept.
+   */
+  loggedInAt?: number
   /** ms since the epoch; undefined: the server did not say. */
   expiresAt?: number
   /**
@@ -41,19 +59,40 @@ export interface GrantValue {
   inflight?: { startedAt: number }
   /** Refreshing failed for now: not tried again before `until`. */
   backoff?: { until: number; failures: number; reason: string }
-  /** Only a new login can help, and why. */
-  loginRequired?: { code: LoginRequiredCode; reason: string; at: number }
+  /**
+   * Only a new login can help, and why. Kept only for what holds for every
+   * gateway sharing the grant (what the server said, or the grant itself),
+   * never for what one gateway's settings decide.
+   */
+  loginRequired?: {
+    code: LoginRequiredCode
+    reason: string
+    at: number
+    /** The server's own `error` code, as sent, if it sent one. */
+    serverError?: string
+  }
 }
 
-/** Why only a new login can help, for tools: stable, unlike the reason. */
+/**
+ * Why only a new login can help, for tools: stable, unlike the reason.
+ * More may be added: handle codes you do not know as needing a login.
+ * - `notLoggedIn`: no grant yet;
+ * - `noRefreshToken`: the access token expired, and none was given;
+ * - `refreshTokenExpired`: the refresh token's own lifetime ended;
+ * - `refreshTokenRefused`: the server no longer accepts it;
+ * - `clientUnknown`: the server no longer knows the client;
+ * - `clientChanged`: the grant is another client's than the one
+ *   configured (never kept: it holds for this gateway only);
+ * - `refreshRefused`: the server refused to refresh, for another reason.
+ */
 export type LoginRequiredCode =
-  | 'not_logged_in'
-  | 'no_refresh_token'
-  | 'refresh_token_expired'
-  | 'refresh_token_refused'
-  | 'client_unknown'
-  | 'client_changed'
-  | 'refresh_refused'
+  | 'notLoggedIn'
+  | 'noRefreshToken'
+  | 'refreshTokenExpired'
+  | 'refreshTokenRefused'
+  | 'clientUnknown'
+  | 'clientChanged'
+  | 'refreshRefused'
 
 /** Only a new login can get a token now. */
 export class LoginRequiredError extends Error {
@@ -74,8 +113,17 @@ export interface GrantContext {
   client: OAuthClientInfo
   /** RFC 8707 resource, sent with every refresh. */
   resource?: string
-  /** Sent with refreshes, for servers that want it (Entra). */
+  /**
+   * Sent with refreshes of a grant whose scope the server did not say, for
+   * servers that want one (Entra); otherwise the granted scope is sent.
+   */
   scope?: string
+  /**
+   * The server no longer knows the grant's client: called before the grant
+   * is marked, to forget a registration this gateway made, so the next
+   * login registers again.
+   */
+  clientRefused?: () => Promise<void>
   /** How long a token request may take, in ms. */
   timeout?: number
 }
@@ -102,7 +150,7 @@ export async function accessToken(
   context: GrantContext,
   refused?: string,
 ): Promise<string> {
-  if (context.record.key.issuer !== context.server.issuer)
+  if (!sameIssuer(context.record.key.issuer, context.server.issuer))
     throw new Error(
       `The grant for ${context.record.key.issuer} cannot be refreshed at ${context.server.issuer}`,
     )
@@ -110,7 +158,7 @@ export async function accessToken(
   const usable = current(kept, refused)
   if (usable) return usable
   paused(kept!.value as GrantValue)
-  const key = JSON.stringify(context.record)
+  const key = recordId(context.record)
   const running = refreshing.get(key)
   if (running) {
     // Its outcome is this caller's too; on success, look again.
@@ -132,13 +180,16 @@ export async function saveLogin(
   context: Pick<GrantContext, 'storage' | 'record' | 'client'>,
   tokens: TokenSet,
 ) {
-  const value = fromTokens(context.client.clientId, tokens)
   for (let attempt = 0; ; attempt++) {
     const kept = await context.storage.read(context.record)
     try {
       return await context.storage.write(
         context.record,
-        value,
+        {
+          ...unknownOf(kept?.value),
+          ...fromTokens(context.client.clientId, tokens),
+          loggedInAt: Date.now(),
+        },
         kept?.generation ?? 0,
       )
     } catch (error) {
@@ -163,8 +214,12 @@ const early = (value: GrantValue) =>
 // The kept access token, if it is not near its end and is not the one just
 // refused.
 function current(kept: Stored | undefined, refused?: string) {
-  if (!kept) throw new LoginRequiredError('not_logged_in', 'not logged in yet')
+  if (!kept) throw new LoginRequiredError('notLoggedIn', 'not logged in yet')
   const value = kept.value as GrantValue
+  if (value.tokenType !== 'Bearer')
+    throw new OAuthStorageError(
+      `The grant was written by a newer supergateway (its tokens are ${String(value.tokenType)}); it is left as it is`,
+    )
   if (value.loginRequired)
     throw new LoginRequiredError(
       value.loginRequired.code,
@@ -218,14 +273,14 @@ async function refreshHolding(context: GrantContext, refused?: string) {
       return markLoginRequired(
         context,
         kept,
-        'no_refresh_token',
+        'noRefreshToken',
         'the access token expired, and there is no refresh token',
       )
+    // Not kept: another gateway sharing the grant may be configured with
+    // its client, and still use it.
     if (value.clientId !== context.client.clientId)
-      return markLoginRequired(
-        context,
-        kept,
-        'client_changed',
+      throw new LoginRequiredError(
+        'clientChanged',
         `the grant was issued to the client ${value.clientId}, and ${context.client.clientId} is configured now`,
       )
     if (
@@ -235,7 +290,7 @@ async function refreshHolding(context: GrantContext, refused?: string) {
       return markLoginRequired(
         context,
         kept,
-        'refresh_token_expired',
+        'refreshTokenExpired',
         'the refresh token has expired',
       )
     const interrupted = value.inflight !== undefined
@@ -246,6 +301,11 @@ async function refreshHolding(context: GrantContext, refused?: string) {
       inflight: { startedAt: Date.now() },
     })
     value = kept.value as GrantValue
+    // The scope granted, so the server is never asked for more (which many
+    // refuse), unless it refused one before.
+    let scope =
+      value.refreshScope === 'omit' ? undefined : value.scope || context.scope
+    let dropped = false
     for (let attempt = 0; ; attempt++) {
       await held.check()
       let tokens: TokenSet
@@ -257,7 +317,7 @@ async function refreshHolding(context: GrantContext, refused?: string) {
             grant_type: 'refresh_token',
             refresh_token: refreshToken,
             resource: context.resource,
-            scope: context.scope,
+            scope,
           },
           { timeout: context.timeout ?? TIMEOUT, signal: held.signal },
         )
@@ -265,28 +325,40 @@ async function refreshHolding(context: GrantContext, refused?: string) {
         // requestTokens throws nothing else.
         const error = thrown as OAuthTokenError
         if (error.failure === 'unknown' && attempt === 0) continue
-        if (error.failure === 'invalid_grant')
+        // Servers check the scope before the token, so a refusal of it
+        // spent nothing: ask again without one.
+        if (scope !== undefined && scopeRefused(error)) {
+          scope = undefined
+          dropped = true
+          continue
+        }
+        if (error.failure === 'invalidGrant')
           return markLoginRequired(
             context,
             kept,
-            'refresh_token_refused',
+            'refreshTokenRefused',
             interrupted
               ? 'the authorization server no longer accepts the refresh token (a refresh that was interrupted may have used it)'
               : 'the authorization server no longer accepts the refresh token',
+            error.serverError,
           )
-        if (error.failure === 'invalid_client')
+        if (error.failure === 'invalidClient') {
+          await context.clientRefused?.()
           return markLoginRequired(
             context,
             kept,
-            'client_unknown',
+            'clientUnknown',
             'the authorization server no longer knows this client',
+            error.serverError,
           )
+        }
         if (error.failure === 'rejected')
           return markLoginRequired(
             context,
             kept,
-            'refresh_refused',
+            'refreshRefused',
             `the authorization server refused to refresh: ${error.message}`,
+            error.serverError,
           )
         // Not answered, or not now: pause before trying again. A refresh
         // whose outcome is unknown keeps its marker; one answered did not
@@ -307,6 +379,7 @@ async function refreshHolding(context: GrantContext, refused?: string) {
         throw error
       }
       const next: GrantValue = {
+        ...unknownOf(value),
         ...fromTokens(value.clientId, tokens),
         // A server that does not rotate keeps the old refresh token good.
         refreshToken: tokens.refreshToken ?? refreshToken,
@@ -314,6 +387,8 @@ async function refreshHolding(context: GrantContext, refused?: string) {
           ? tokens.refreshTokenExpiresAt
           : value.refreshTokenExpiresAt,
         scope: tokens.scope ?? value.scope,
+        ...(dropped ? { refreshScope: 'omit' as const } : {}),
+        loggedInAt: value.loggedInAt,
       }
       await saveRefreshed(context, kept, next, refreshToken)
       return next.accessToken
@@ -350,13 +425,32 @@ async function markLoginRequired(
   kept: Stored,
   code: LoginRequiredCode,
   reason: string,
+  serverError?: string,
 ): Promise<never> {
   const { inflight: _, backoff: __, ...value } = kept.value as GrantValue
   await writeFenced(context, kept, {
     ...value,
-    loginRequired: { code, reason, at: Date.now() },
+    loginRequired: { code, reason, at: Date.now(), serverError },
   })
   throw new LoginRequiredError(code, reason)
+}
+
+// A refusal of the scope asked for, as servers word it.
+const scopeRefused = (error: OAuthTokenError) =>
+  error.failure === 'rejected' &&
+  (error.serverError === 'invalid_scope' ||
+    error.serverError === 'invalid_request')
+
+// What a grant holds beyond what a login or refresh decides anew: fields a
+// later version added, and what this one learned of the server.
+function unknownOf(value: unknown) {
+  const {
+    inflight: _,
+    backoff: __,
+    loginRequired: ___,
+    ...rest
+  } = (value ?? {}) as GrantValue
+  return rest
 }
 
 // Writes over exactly the generation read. A conflict means another holder

@@ -22,6 +22,7 @@ test('the resource names its server, which describes itself at its well-known UR
   const as = await server(t)
   const found = await discover(new URL(as.resource))
   assert.equal(found.resource, as.resource)
+  assert.equal(found.resourceId, as.resource)
   assert.deepEqual(found.scopesSupported, ['read', 'write'])
   assert.equal(found.authServer.issuer, as.issuer)
   assert.equal(found.authServer.tokenEndpoint.href, `${as.issuer}/token`)
@@ -97,6 +98,10 @@ test('a server with no resource metadata is its own authorization server, as bef
   assert.equal(found.authServer.guessed, false)
   assert.equal(found.resource, described.resource)
   assert.equal(found.scopesSupported, undefined)
+  // Without metadata, the server's own URL, less what varies per request.
+  const queried = await discover(new URL(`${described.resource}?v=2#top`))
+  assert.equal(queried.resource, `${described.resource}?v=2`)
+  assert.equal(queried.resourceId, described.resource)
 
   const bare = await server(t, { prm: 'none', metadata: 'none' })
   const guessed = await discover(new URL(bare.resource))
@@ -112,6 +117,53 @@ test('a server with no resource metadata is its own authorization server, as bef
     `${bare.origin}/register`,
   )
   assert.deepEqual(guessed.authServer.codeChallengeMethods, ['S256'])
+})
+
+test('a guessed address that sends the gateway to another site is passed over; one it was pointed to is an error', async (t) => {
+  // Slack's OpenID Connect address redirects to its sign-in page.
+  const slack = await server(t, {
+    metadata: 'oidc',
+    awayFrom: [
+      '/.well-known/oauth-authorization-server',
+      '/.well-known/oauth-protected-resource/mcp',
+    ],
+    prm: 'root',
+  })
+  const found = await discover(new URL(slack.resource))
+  assert.equal(found.authServer.issuer, slack.issuer)
+  assert.deepEqual(paths(slack), [
+    '/.well-known/oauth-protected-resource/mcp',
+    '/.well-known/oauth-protected-resource',
+    '/.well-known/oauth-authorization-server',
+    '/.well-known/openid-configuration',
+  ])
+  // Pointed to by the server's 401, or by the configuration: not guessed.
+  const hinted = await server(t, {
+    awayFrom: ['/.well-known/oauth-protected-resource/mcp'],
+  })
+  await assert.rejects(
+    discover(new URL(hinted.resource), {
+      resourceMetadataUrl: `${hinted.origin}/.well-known/oauth-protected-resource/mcp`,
+    }),
+    { name: 'OAuthRedirectError' },
+  )
+  const configured = await server(t, {
+    awayFrom: ['/.well-known/oauth-authorization-server'],
+  })
+  await assert.rejects(
+    discover(new URL(configured.resource), {
+      authServerMetadataUrl: `${configured.issuer}/.well-known/oauth-authorization-server`,
+    }),
+    { name: 'OAuthRedirectError' },
+  )
+  // Other failures at a guessed address are still failures.
+  const broken = await server(t)
+  await assert.rejects(
+    discover(new URL(broken.resource), {
+      request: { maxBytes: 10 },
+    }),
+    /answered with more than 10 bytes/,
+  )
 })
 
 test('metadata for another resource is refused before any authorization server is asked', async (t) => {
@@ -145,16 +197,21 @@ test('metadata for another resource is refused before any authorization server i
     resource: 'https://api.example/mcp',
   })
   assert.equal(found.resource, 'https://api.example/mcp')
+  assert.equal(found.resourceId, 'https://api.example/mcp')
   // Or none at all, for servers that refuse it.
   const none = await discover(new URL(named.resource), {
     resource: false,
   }).catch((error) => error)
   assert.match(none.message, /is for the resource https:\/\/api.example\/mcp/)
+  // Sent or not, it is the same resource, and its grant the same one.
   const plain = await server(t)
-  assert.equal(
-    (await discover(new URL(plain.resource), { resource: false })).resource,
-    undefined,
-  )
+  const unsent = await discover(new URL(plain.resource), { resource: false })
+  assert.equal(unsent.resource, undefined)
+  assert.equal(unsent.resourceId, plain.resource)
+  const renamed = await discover(new URL(plain.resource), {
+    resource: 'https://elsewhere.example/',
+  }).catch((error) => error)
+  assert.match(renamed.message, /is for the resource/)
 })
 
 test('metadata that names another issuer belongs to someone else, and is refused', async (t) => {

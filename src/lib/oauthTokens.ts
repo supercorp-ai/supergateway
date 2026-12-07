@@ -1,5 +1,6 @@
 import type { AuthServer } from './oauthDiscovery.js'
 import {
+  oauthUrl,
   postForm,
   type OAuthRequestOptions,
   type OAuthResponse,
@@ -42,16 +43,16 @@ export interface TokenSet {
  *   (an answer lost, one that cannot be read, or a bare 5xx, which a proxy
  *   in front can send after the server acted): the refresh token may be
  *   spent.
- * - `pending`, `slow_down`, `expired`, `denied`: a device login's progress.
+ * - `pending`, `slowDown`, `expired`, `denied`: a device login's progress.
  */
 export type TokenFailure =
-  | 'invalid_grant'
-  | 'invalid_client'
+  | 'invalidGrant'
+  | 'invalidClient'
   | 'rejected'
   | 'transient'
   | 'unknown'
   | 'pending'
-  | 'slow_down'
+  | 'slowDown'
   | 'expired'
   | 'denied'
 
@@ -59,8 +60,8 @@ export class OAuthTokenError extends Error {
   constructor(
     readonly failure: TokenFailure,
     message: string,
-    /** The server's `error` code, if it sent one. */
-    readonly code?: string,
+    /** The server's own `error` code, as sent, if it sent one. */
+    readonly serverError?: string,
     options?: ErrorOptions,
   ) {
     super(message, options)
@@ -70,6 +71,9 @@ export class OAuthTokenError extends Error {
 
 // The longest lifetime taken at its word: beyond it, a number is a mistake.
 const LONGEST = 10 * 365 * 24 * 3600
+// The longest a device code is waited on, in seconds (RFC 8628 suggests
+// minutes).
+const LONGEST_DEVICE = 24 * 3600
 
 /** The client authentication to use with this server. */
 export function authMethod(
@@ -150,12 +154,35 @@ export async function startDeviceLogin(
       'rejected',
       `The device login answer from ${server.issuer} is missing device_code, user_code or verification_uri`,
     )
-  const expiresIn = seconds(body.expires_in) ?? 600
+  // Both are shown to the user, in a terminal or by a program that opens
+  // the page: a code that could rewrite the terminal, or a page that is no
+  // web address, is not shown.
+  if (/[\x00-\x1f\x7f]/.test(userCode))
+    throw new OAuthTokenError(
+      'rejected',
+      `The device login answer from ${server.issuer} has a user_code with control characters`,
+    )
+  let page: URL
+  try {
+    page = oauthUrl(verificationUri, 'verification_uri', answer.url)
+  } catch (error) {
+    throw new OAuthTokenError('rejected', (error as Error).message)
+  }
+  const complete = text('verification_uri_complete')
+  let completePage: string | undefined
+  try {
+    completePage =
+      complete &&
+      oauthUrl(complete, 'verification_uri_complete', answer.url).href
+  } catch {
+    // Only a shortcut: the page and the code are enough.
+  }
+  const expiresIn = Math.min(seconds(body.expires_in) ?? 600, LONGEST_DEVICE)
   return {
     deviceCode,
     userCode,
-    verificationUri,
-    verificationUriComplete: text('verification_uri_complete'),
+    verificationUri: page.href,
+    verificationUriComplete: completePage,
     expiresAt: Date.now() + expiresIn * 1000,
     interval: seconds(body.interval) ?? 5,
   }
@@ -295,18 +322,18 @@ function failureOf(code: string | undefined, status: number): TokenFailure {
     // GitHub's own names.
     case 'bad_refresh_token':
     case 'bad_verification_code':
-      return 'invalid_grant'
+      return 'invalidGrant'
     case 'invalid_client':
     case 'unauthorized_client':
     case 'incorrect_client_credentials':
-      return 'invalid_client'
+      return 'invalidClient'
     case 'temporarily_unavailable':
     case 'server_error':
       return 'transient'
     case 'authorization_pending':
       return 'pending'
     case 'slow_down':
-      return 'slow_down'
+      return 'slowDown'
     case 'expired_token':
       return 'expired'
     case 'access_denied':
@@ -317,7 +344,7 @@ function failureOf(code: string | undefined, status: number): TokenFailure {
   // acted on the request; one with an error is the server's own word.
   if (status >= 500) return code === undefined ? 'unknown' : 'transient'
   // A 401 without a code is the client failing to authenticate.
-  if (code === undefined && status === 401) return 'invalid_client'
+  if (code === undefined && status === 401) return 'invalidClient'
   return 'rejected'
 }
 

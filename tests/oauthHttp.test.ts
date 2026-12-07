@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { getEventListeners } from 'node:events'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
@@ -143,8 +144,11 @@ test('requests ask for JSON, and carry only what OAuth gives them', async (t) =>
   assert.equal(seen[1].body, '{"redirect_uris":["x"]}')
   assert.equal(seen[1].headers['content-type'], 'application/json')
   assert.equal(seen[3].headers.authorization, undefined)
+  const { version } = JSON.parse(readFileSync('package.json', 'utf8'))
   for (const { headers } of seen) {
     assert.equal(headers.accept, 'application/json')
+    // Named, so firewalls that turn away Node's own let it through.
+    assert.equal(headers['user-agent'], `supergateway/${version}`)
     assert.equal(headers.cookie, undefined)
   }
 })
@@ -184,7 +188,7 @@ test('redirects are followed within one site only, and not for ever', async (t) 
   assert.deepEqual(moved.body, { here: true })
   assert.equal(moved.url.pathname, '/here')
   await assert.rejects(getJson(new URL('/away', origin), 'metadata'), {
-    name: 'OAuthHttpError',
+    name: 'OAuthRedirectError',
     message: `The metadata at ${origin} redirected to another site (${elsewhere}); OAuth follows redirects only within one site`,
   })
   await assert.rejects(getJson(new URL('/loop', origin), 'metadata'), {

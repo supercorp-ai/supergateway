@@ -428,6 +428,7 @@ test('a newest generation half written, or left so, is waited on, then passed ov
         `${base}.2.json`,
         JSON.stringify({
           format: 1,
+          encryption: 'none',
           kind: 'grant',
           key: grant.key,
           generation: 2,

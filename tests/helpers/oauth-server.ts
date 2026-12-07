@@ -53,6 +53,10 @@ export interface OAuthServerOptions {
   deny?: boolean
   /** Scopes the server lists. */
   scopes?: string[]
+  /** How long a device code lasts, in seconds (600 unless set). */
+  deviceExpiresIn?: number
+  /** Paths that redirect to another site (never followed there). */
+  awayFrom?: string[]
 }
 
 export interface Recorded {
@@ -226,6 +230,10 @@ export async function startOAuthServer(
       body,
     })
     const at = url.pathname
+    if (options.awayFrom?.includes(at)) {
+      res.writeHead(302, { location: 'https://elsewhere.example/login' })
+      return res.end()
+    }
 
     // The resource's metadata.
     const prmPath = '/.well-known/oauth-protected-resource'
@@ -329,7 +337,7 @@ export async function startOAuthServer(
         user_code: 'ABCD-EFGH',
         verification_uri: `${state.origin}${path}/activate`,
         verification_uri_complete: `${state.origin}${path}/activate?user_code=ABCD-EFGH`,
-        expires_in: 600,
+        expires_in: options.deviceExpiresIn ?? 600,
         interval: 1,
       })
     }

@@ -42,6 +42,14 @@ export interface Registration {
   authMethod?: AuthMethod
   /** ms since the epoch; undefined: never. */
   secretExpiresAt?: number
+  /** ms since the epoch it was registered. */
+  registeredAt?: number
+  /**
+   * The server's whole answer, as sent: what managing the registration
+   * later takes (RFC 7592's `registration_access_token` and
+   * `registration_client_uri`) is in it.
+   */
+  metadata?: Record<string, unknown>
 }
 
 const clientRecord = (server: AuthServer, needs: ClientNeeds): OAuthRecord => ({
@@ -155,6 +163,11 @@ async function register(
       `The authorization server ${server.issuer} refused to register supergateway (${said}). Register it by hand, and set clientId`,
     )
   }
+  const authMethod = authMethodOf(body.token_endpoint_auth_method)
+  if (body.token_endpoint_auth_method !== undefined && !authMethod)
+    throw new OAuthClientError(
+      `The authorization server ${server.issuer} registered supergateway to authenticate with ${String(body.token_endpoint_auth_method)}, which it cannot do. Register it by hand, and set clientId`,
+    )
   const expires = Number(body.client_secret_expires_at)
   return {
     clientId: body.client_id,
@@ -162,16 +175,25 @@ async function register(
       typeof body.client_secret === 'string' && body.client_secret
         ? body.client_secret
         : undefined,
-    authMethod: authMethodOf(body.token_endpoint_auth_method),
+    authMethod,
     secretExpiresAt:
       Number.isFinite(expires) && expires > 0 ? expires * 1000 : undefined,
+    registeredAt: Date.now(),
+    metadata: body,
   }
 }
 
-// A kept registration, unless its secret has expired (or nearly).
+// A kept registration, unless its secret has expired (or nearly), or it
+// authenticates in a way this version cannot (one a later version
+// registered): either way, it is registered again.
 function fresh(value: unknown): OAuthClientInfo | undefined {
   const registration = value as Registration
   if (typeof registration?.clientId !== 'string') return undefined
+  if (
+    registration.authMethod !== undefined &&
+    !authMethodOf(registration.authMethod)
+  )
+    return undefined
   if (
     registration.secretExpiresAt !== undefined &&
     registration.secretExpiresAt - Date.now() < 60000

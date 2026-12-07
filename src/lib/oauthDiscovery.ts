@@ -1,4 +1,9 @@
-import { getJson, oauthUrl, type OAuthRequestOptions } from './oauthHttp.js'
+import {
+  getJson,
+  OAuthRedirectError,
+  oauthUrl,
+  type OAuthRequestOptions,
+} from './oauthHttp.js'
 
 /** An authorization server, as its metadata describes it. */
 export interface AuthServer {
@@ -23,6 +28,13 @@ export interface AuthServer {
 }
 
 export interface Discovered {
+  /**
+   * Which resource this is, whatever is sent: the one its metadata names,
+   * else the server's URL without query or fragment. What a grant is kept
+   * under, so leaving the resource out of requests, or naming another, does
+   * not move it.
+   */
+  resourceId: string
   /** The resource to name in requests (RFC 8707), unless left out. */
   resource?: string
   /** The scopes the resource lists, if it says. */
@@ -65,6 +77,7 @@ export async function discover(
     options.resource === false
       ? undefined
       : (options.resource ?? prm?.resource ?? withoutFragment(server))
+  const resourceId = prm?.resource ?? withoutQuery(server)
   if (options.authServerMetadataUrl) {
     const url = oauthUrl(options.authServerMetadataUrl, 'authServerMetadataUrl')
     const found = await getJson(
@@ -82,7 +95,7 @@ export async function discover(
       !sameIssuer(authServer.issuer, options.issuer)
     )
       throw mismatch('issuer', options.issuer, authServer.issuer, url)
-    return { resource, scopesSupported: prm?.scopes, authServer }
+    return { resourceId, resource, scopesSupported: prm?.scopes, authServer }
   }
   if (!prm) {
     // A server from before resource metadata: its own origin is its
@@ -90,7 +103,7 @@ export async function discover(
     const issuer = server.origin
     const found = await authServerMetadata(issuer, server, options.request)
     const authServer = found ?? guessed(server)
-    return { resource, authServer }
+    return { resourceId, resource, authServer }
   }
   const pinned = options.issuer
   const listed =
@@ -112,7 +125,8 @@ export async function discover(
       return undefined
     }
   })
-  if (authServer) return { resource, scopesSupported: prm.scopes, authServer }
+  if (authServer)
+    return { resourceId, resource, scopesSupported: prm.scopes, authServer }
   throw new OAuthDiscoveryError(
     `No usable authorization server for ${prm.resource}. ${problems.join('; ')}`,
   )
@@ -141,9 +155,12 @@ async function resourceMetadata(
         new URL('/.well-known/oauth-protected-resource', server),
       ]
   const found = await firstFound(candidates, async (url) => {
-    const answer = await getJson(url, 'resource metadata', options.request)
+    const asked = getJson(url, 'resource metadata', options.request)
+    const answer = await (options.resourceMetadataUrl
+      ? asked
+      : asked.catch(elsewhere))
     // Not here, or not JSON (a login wall's HTML page): look further.
-    return answer.status === 200 && answer.body
+    return answer?.status === 200 && answer.body
       ? { url, body: answer.body }
       : undefined
   })
@@ -204,11 +221,23 @@ async function authServerMetadata(
       : []),
   ]
   return firstFound(candidates, async (url) => {
-    const found = await getJson(url, 'authorization server metadata', request)
-    return found.status === 200 && found.body
+    const found = await getJson(
+      url,
+      'authorization server metadata',
+      request,
+    ).catch(elsewhere)
+    return found?.status === 200 && found.body
       ? describe(found.body, issuer, url)
       : undefined
   })
+}
+
+// A URL guessed at that sends the client to another site is not where the
+// metadata is (Slack's OpenID Connect one does): the next is looked at. One
+// the server pointed to, or the configuration named, is an error.
+const elsewhere = (error: unknown) => {
+  if (error instanceof OAuthRedirectError) return undefined
+  throw error
 }
 
 // What `look` finds for the first of `items` it finds anything for, trying
@@ -294,13 +323,20 @@ function covers(named: string, expected: string) {
   )
 }
 
-// Issuers are compared as given, but for one trailing slash.
-const sameIssuer = (a: string, b: string) =>
+/** Whether two issuers are one: compared as given, but for one trailing slash. */
+export const sameIssuer = (a: string, b: string) =>
   a.replace(/\/$/, '') === b.replace(/\/$/, '')
 
 const withoutFragment = (url: URL) => {
   const copy = new URL(url)
   copy.hash = ''
+  return copy.href
+}
+
+const withoutQuery = (url: URL) => {
+  const copy = new URL(url)
+  copy.hash = ''
+  copy.search = ''
   return copy.href
 }
 

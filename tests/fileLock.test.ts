@@ -1,0 +1,387 @@
+import { test, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import {
+  LockLostError,
+  releaseHeld,
+  withFileLock,
+} from '../src/lib/fileLock.js'
+
+// withFileLock: one holder at a time for a path, in this process and across
+// processes; a lock is taken over only after its owner file stayed the same
+// for a whole lease by the waiter's own clock; and a holder that lost its
+// lock is told.
+
+const directory = (t: TestContext) => {
+  const dir = mkdtempSync(join(tmpdir(), 'file-lock-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+// A lock made by "another process": its owner file, as that one writes it.
+const foreign = (lock: string, owner: unknown = { id: 'other', beat: 0 }) => {
+  mkdirSync(lock)
+  writeFileSync(join(lock, 'owner'), JSON.stringify(owner))
+}
+const ownerOf = (lock: string) =>
+  JSON.parse(readFileSync(join(lock, 'owner'), 'utf8'))
+
+// The same directory by another spelling: not queued behind a caller of the
+// first spelling in this process, so it contends as another process would.
+const elsewhere = (lock: string) => lock.replace(/([^\\/]+)$/, './$1')
+
+type Worker = ReturnType<typeof worker>
+const worker = (t: TestContext, ...args: string[]) => {
+  const child = spawn(
+    process.execPath,
+    ['--import', 'tsx', 'tests/helpers/file-lock-worker.ts', ...args],
+    { stdio: ['ignore', 'pipe', 'inherit'] },
+  )
+  let said = ''
+  child.stdout.on('data', (chunk) => (said += chunk))
+  const exited = new Promise<number | null>((resolve) =>
+    child.once('exit', resolve),
+  )
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL')
+      await exited
+    }
+  })
+  const says = async (word: string, within = 20000) => {
+    const deadline = Date.now() + within
+    while (!said.split('\n').includes(word)) {
+      assert.ok(Date.now() < deadline, `never said ${word}: ${said}`)
+      await delay(10)
+    }
+  }
+  return { child, exited, says, said: () => said }
+}
+
+test('callers in one process take turns, in order, and a failure does not stop the next', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  const events: string[] = []
+  const turn = (name: string, fail = false) =>
+    withFileLock(lock, async () => {
+      events.push(`${name} in`)
+      await delay(20)
+      events.push(`${name} out`)
+      if (fail) throw new Error(`${name} failed`)
+      return name
+    })
+  const results = await Promise.allSettled([
+    turn('a'),
+    turn('b', true),
+    turn('c'),
+  ])
+  assert.deepEqual(events, ['a in', 'a out', 'b in', 'b out', 'c in', 'c out'])
+  assert.deepEqual(
+    results.map((one) =>
+      one.status === 'fulfilled' ? one.value : String(one.reason),
+    ),
+    ['a', 'Error: b failed', 'c'],
+  )
+  // Released: the lock directory is gone, and the path is free again.
+  assert.equal(existsSync(lock), false)
+  assert.equal(await turn('d'), 'd')
+})
+
+test('taking a lock again inside itself is refused at once, not waited on forever', async (t) => {
+  const dir = directory(t)
+  const lock = join(dir, 'grant.lock')
+  const other = join(dir, 'client.lock')
+  const started = Date.now()
+  const inner = await withFileLock(lock, () =>
+    withFileLock(lock, async () => 'inner').catch((error: Error) => error),
+  )
+  assert.match(String(inner), /already held by this caller/)
+  assert.ok(Date.now() - started < 1000)
+  // Another lock inside one is fine, and so is the same one after it.
+  assert.equal(
+    await withFileLock(lock, () => withFileLock(other, async () => 'both')),
+    'both',
+  )
+  assert.equal(await withFileLock(lock, async () => 'again'), 'again')
+})
+
+test('the wait counts from the call, so callers queued behind a busy lock do not wait in turn', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  foreign(lock)
+  const started = Date.now()
+  const results = await Promise.allSettled(
+    [1, 2, 3, 4].map(() =>
+      withFileLock(lock, async () => {}, { wait: 300, poll: 10 }),
+    ),
+  )
+  assert.ok(results.every((one) => one.status === 'rejected'))
+  // All four gave up about when the first did, not 4 × 300 ms later.
+  assert.ok(Date.now() - started < 900, `${Date.now() - started} ms`)
+  assert.deepEqual(ownerOf(lock), { id: 'other', beat: 0 })
+})
+
+test('processes sharing a lock never hold it at once', async (t) => {
+  const dir = directory(t)
+  const counter = join(dir, 'counter')
+  writeFileSync(counter, '0')
+  writeFileSync(`${counter}.log`, '')
+  const workers = Array.from({ length: 4 }, () =>
+    worker(t, 'count', join(dir, 'counter.lock'), counter, '15'),
+  )
+  assert.deepEqual(
+    await Promise.all(workers.map((one) => one.exited)),
+    [0, 0, 0, 0],
+  )
+  // No increment lost, and every holder left before the next came in.
+  assert.equal(readFileSync(counter, 'utf8'), '60')
+  const log = readFileSync(`${counter}.log`, 'utf8').trim().split('\n')
+  for (let i = 0; i < log.length; i += 2) {
+    assert.match(log[i], /^in /)
+    assert.equal(log[i + 1], log[i].replace('in', 'out'))
+  }
+})
+
+test('a lock whose owner never changes is taken over after a lease, and not before', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  foreign(lock, { id: 'died', beat: 7 })
+  const started = Date.now()
+  assert.equal(
+    await withFileLock(lock, async () => 'taken', { lease: 300, poll: 10 }),
+    'taken',
+  )
+  const waited = Date.now() - started
+  assert.ok(waited >= 300, `taken after only ${waited} ms`)
+  assert.equal(existsSync(lock), false)
+})
+
+test('a lock with no owner to read is taken over after a lease too', async (t) => {
+  const dir = directory(t)
+  // Not JSON, an id that is not a string, no beat.
+  for (const [index, owner] of [
+    'not json',
+    '{"id":1,"beat":0}',
+    '{"id":"x"}',
+  ].entries()) {
+    const lock = join(dir, `grant-${index}.lock`)
+    mkdirSync(lock)
+    writeFileSync(join(lock, 'owner'), owner)
+    const started = Date.now()
+    await withFileLock(lock, async () => {}, { lease: 200, poll: 10 })
+    assert.ok(Date.now() - started >= 200, owner)
+  }
+})
+
+test('a lock whose count is garbled is taken over after a lease too', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  mkdirSync(lock)
+  writeFileSync(join(lock, 'owner'), '{"id":"x"}')
+  writeFileSync(join(lock, 'beat.x'), 'not a number')
+  const started = Date.now()
+  await withFileLock(lock, async () => {}, { lease: 200, poll: 10 })
+  assert.ok(Date.now() - started >= 200)
+  assert.equal(existsSync(lock), false)
+})
+
+test('a waiter that was itself away starts watching again, so it never takes a lock it did not watch', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  foreign(lock)
+  // Its clock jumps a lease at every look, as after one sleep after another.
+  let now = 0
+  const clock = () => (now += 1000)
+  await assert.rejects(
+    withFileLock(lock, async () => {}, {
+      lease: 1000,
+      wait: 20000,
+      poll: 1,
+      clock,
+    }),
+    /Waited 20000 ms/,
+  )
+  assert.deepEqual(ownerOf(lock), { id: 'other', beat: 0 })
+})
+
+test('a live holder in another process keeps its lock past many leases', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  const holder = worker(t, 'hold', lock, '3000', '600')
+  await holder.says('in')
+  const entered = await withFileLock(lock, async () => holder.said(), {
+    lease: 600,
+    poll: 10,
+  })
+  // Only after the holder was done, and it never lost the lock.
+  assert.deepEqual(entered.trim().split('\n'), ['in', 'out'])
+  assert.equal(await holder.exited, 0)
+})
+
+test(
+  'a holder stopped past its lease loses the lock, and is told when it wakes',
+  { skip: process.platform === 'win32' && 'no SIGSTOP on Windows' },
+  async (t) => {
+    const lock = join(directory(t), 'grant.lock')
+    const lease = 300
+    const zombie = worker(t, 'zombie', lock, String(lease))
+    await zombie.says('in')
+    zombie.child.kill('SIGSTOP')
+    t.after(() => zombie.child.kill('SIGCONT'))
+    await withFileLock(
+      elsewhere(lock),
+      async () => {
+        zombie.child.kill('SIGCONT')
+        // Asked while this one holds it: not its lock any more.
+        await zombie.says('LockLostError true')
+      },
+      { lease, poll: 10 },
+    )
+    assert.equal(await zombie.exited, 0)
+  },
+)
+
+test('a process that exits holding a lock releases it on the way out', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  const leaving = worker(t, 'exit', lock)
+  await leaving.says('in')
+  assert.equal(await leaving.exited, 0)
+  assert.equal(existsSync(lock), false)
+})
+
+test('what a process does on its way out: release the locks it still owns, and only those', async (t) => {
+  const dir = directory(t)
+  // Holding none, there is nothing to do.
+  releaseHeld()
+  const mine = join(dir, 'mine.lock')
+  const lost = join(dir, 'lost.lock')
+  const gone = join(dir, 'gone.lock')
+  const garbled = join(dir, 'garbled.lock')
+  await withFileLock(mine, () =>
+    withFileLock(lost, () =>
+      withFileLock(gone, () =>
+        withFileLock(garbled, async () => {
+          rmSync(lost, { recursive: true })
+          foreign(lost, { id: 'other', beat: 0 })
+          rmSync(gone, { recursive: true })
+          writeFileSync(join(garbled, 'owner'), 'not json')
+          releaseHeld()
+          assert.equal(existsSync(mine), false)
+          assert.deepEqual(ownerOf(lost), { id: 'other', beat: 0 })
+          assert.equal(readFileSync(join(garbled, 'owner'), 'utf8'), 'not json')
+        }),
+      ),
+    ),
+  )
+  assert.deepEqual(ownerOf(lost), { id: 'other', beat: 0 })
+})
+
+test('on the way out, a lock taken over or already gone is left as it is', async (t) => {
+  const dir = directory(t)
+  const lost = join(dir, 'lost.lock')
+  const leaving = worker(t, 'exit-lost', lost)
+  assert.equal(await leaving.exited, 0)
+  assert.deepEqual(ownerOf(lost), { id: 'other', beat: 0 })
+  const gone = join(dir, 'gone.lock')
+  const vanished = worker(t, 'exit-gone', gone)
+  assert.equal(await vanished.exited, 0)
+  assert.equal(existsSync(gone), false)
+})
+
+test('a lock held elsewhere is waited for until the limit, then refused', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  foreign(lock)
+  let ran = false
+  await assert.rejects(
+    withFileLock(lock, async () => (ran = true), {
+      wait: 100,
+      poll: 10,
+      lease: 60000,
+    }),
+    { message: `Waited 100 ms for the lock ${lock}` },
+  )
+  assert.equal(ran, false)
+  assert.deepEqual(ownerOf(lock), { id: 'other', beat: 0 })
+})
+
+test('a lock that can never be made is refused at once, not waited for', async (t) => {
+  const lock = join(directory(t), 'missing', 'grant.lock')
+  const started = Date.now()
+  await assert.rejects(
+    withFileLock(lock, async () => {}),
+    { code: 'ENOENT' },
+  )
+  assert.ok(Date.now() - started < 1000)
+})
+
+test('a holder whose lock was taken over is told, and leaves the new holder’s lock alone', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  const lease = 90
+  const seen = await withFileLock(
+    lock,
+    async (held) => {
+      await held.check()
+      // As if this holder slept past its lease and another took over.
+      rmSync(lock, { recursive: true })
+      foreign(lock, { id: 'the new holder', beat: 0 })
+      const checked = await held.check().catch((error: unknown) => error)
+      // The next renewal notices too, and says so on the signal.
+      await delay(lease)
+      return { checked, aborted: held.signal.aborted }
+    },
+    { lease },
+  )
+  assert.ok(seen.checked instanceof LockLostError)
+  assert.equal(seen.aborted, true)
+  assert.deepEqual(ownerOf(lock), { id: 'the new holder', beat: 0 })
+})
+
+test('a holder renews by counting up in the file named for it, and never rewrites its owner file', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  const beatOf = (id: string) =>
+    Number(readFileSync(join(lock, `beat.${id}`), 'utf8'))
+  const seen = await withFileLock(
+    lock,
+    async () => {
+      const owner = readFileSync(join(lock, 'owner'), 'utf8')
+      const { id } = JSON.parse(owner)
+      const first = beatOf(id)
+      await delay(250)
+      return {
+        first,
+        later: beatOf(id),
+        same: readFileSync(join(lock, 'owner'), 'utf8') === owner,
+      }
+    },
+    { lease: 60 },
+  )
+  assert.equal(seen.first, 0)
+  assert.ok(seen.later >= 3, `beat ${seen.later}`)
+  assert.ok(seen.same)
+})
+
+test('renewing a lock that is gone is not an error', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  const failures: unknown[] = []
+  const record = (error: unknown) => failures.push(error)
+  process.on('unhandledRejection', record)
+  t.after(() => process.off('unhandledRejection', record))
+  const result = await withFileLock(
+    lock,
+    async (held) => {
+      rmSync(lock, { recursive: true })
+      // Several renewals fall due while it is gone.
+      await delay(100)
+      return held.signal.aborted
+    },
+    { lease: 30 },
+  )
+  assert.equal(result, true)
+  assert.deepEqual(failures, [])
+  assert.equal(existsSync(lock), false)
+})

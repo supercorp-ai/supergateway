@@ -1,0 +1,195 @@
+import type { AuthServer } from './oauthDiscovery.js'
+import { postJson, type OAuthRequestOptions } from './oauthHttp.js'
+import {
+  OAuthConflictError,
+  type OAuthRecord,
+  type OAuthStorage,
+} from './oauthStorage.js'
+import type { AuthMethod, OAuthClientInfo } from './oauthTokens.js'
+
+/** How the gateway is to identify itself, as configured. */
+export interface ClientSettings {
+  /** A client registered in advance with the authorization server. */
+  clientId?: string
+  clientSecret?: string
+  authMethod?: AuthMethod
+  /** The URL of a Client ID Metadata Document that names this gateway. */
+  clientMetadataUrl?: string
+  /** Force one way of registering. */
+  registration?: 'auto' | 'cimd' | 'dcr'
+}
+
+export interface ClientNeeds {
+  /** The redirect URI the login will use; undefined for flows without one. */
+  redirectUri?: string
+  /** The grant types it will ask for. */
+  grantTypes: string[]
+  scope?: string
+}
+
+/** No way to identify this gateway to the authorization server. */
+export class OAuthClientError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'OAuthClientError'
+  }
+}
+
+/** A client this gateway registered itself, as the server answered. */
+export interface Registration {
+  clientId: string
+  clientSecret?: string
+  authMethod?: AuthMethod
+  /** ms since the epoch; undefined: never. */
+  secretExpiresAt?: number
+}
+
+const clientRecord = (server: AuthServer, needs: ClientNeeds): OAuthRecord => ({
+  kind: 'client',
+  key: { issuer: server.issuer, redirectUri: needs.redirectUri ?? '' },
+})
+
+/**
+ * The client to use with `server`, in the order the MCP spec gives:
+ * one registered in advance; else a metadata document, where the server
+ * accepts one; else one registered now (RFC 7591), kept for next time.
+ */
+export async function clientFor(
+  server: AuthServer,
+  settings: ClientSettings,
+  needs: ClientNeeds,
+  storage: OAuthStorage,
+  options: OAuthRequestOptions = {},
+): Promise<OAuthClientInfo> {
+  if (settings.clientId)
+    return {
+      clientId: settings.clientId,
+      clientSecret: settings.clientSecret,
+      authMethod: settings.authMethod,
+    }
+  const how = settings.registration ?? 'auto'
+  if (
+    how === 'cimd' ||
+    (how === 'auto' && settings.clientMetadataUrl && server.acceptsClientUrl)
+  ) {
+    if (!settings.clientMetadataUrl)
+      throw new OAuthClientError('registration "cimd" needs clientMetadataUrl')
+    if (!server.acceptsClientUrl)
+      throw new OAuthClientError(
+        `The authorization server ${server.issuer} does not accept client metadata documents; leave registration out, or set clientId`,
+      )
+    return { clientId: settings.clientMetadataUrl, authMethod: 'none' }
+  }
+  if (!server.registrationEndpoint)
+    throw new OAuthClientError(
+      `The authorization server ${server.issuer} does not let clients register themselves. Register supergateway with it, and set clientId (and clientSecret, if it gives one)`,
+    )
+  const record = clientRecord(server, needs)
+  const kept = await storage.read(record)
+  const usable = kept && fresh(kept.value)
+  if (usable) return usable
+  const registration = await register(server, needs, options)
+  try {
+    await storage.write(record, registration, kept?.generation ?? 0)
+    return asClient(registration)
+  } catch (error) {
+    if (!(error instanceof OAuthConflictError)) throw error
+    // Another process registered at the same moment: use theirs, so every
+    // process signs in as one client.
+    const theirs = await storage.read(record)
+    const other = theirs && fresh(theirs.value)
+    if (!other) throw error
+    return other
+  }
+}
+
+/**
+ * Forgets a registration the server no longer knows (it answered
+ * `invalid_client`), so the next login registers again.
+ */
+export async function forgetClient(
+  server: AuthServer,
+  needs: ClientNeeds,
+  storage: OAuthStorage,
+  clientId: string,
+) {
+  const record = clientRecord(server, needs)
+  const kept = await storage.read(record)
+  if (!kept || (kept.value as Registration).clientId !== clientId) return
+  await storage.remove(record, kept.generation).catch((error) => {
+    // Another process replaced it already.
+    if (!(error instanceof OAuthConflictError)) throw error
+  })
+}
+
+async function register(
+  server: AuthServer,
+  needs: ClientNeeds,
+  options: OAuthRequestOptions,
+): Promise<Registration> {
+  const answer = await postJson(
+    server.registrationEndpoint!,
+    'registration endpoint',
+    {
+      client_name: 'supergateway',
+      application_type: 'native',
+      redirect_uris: needs.redirectUri ? [needs.redirectUri] : [],
+      grant_types: needs.grantTypes,
+      response_types: needs.redirectUri ? ['code'] : [],
+      token_endpoint_auth_method: 'none',
+      ...(needs.scope ? { scope: needs.scope } : {}),
+    },
+    options,
+  )
+  const body = answer.body
+  if (
+    answer.status >= 300 ||
+    typeof body?.client_id !== 'string' ||
+    !body.client_id
+  ) {
+    const said =
+      typeof body?.error === 'string'
+        ? `${body.error}`
+        : `status ${answer.status}`
+    throw new OAuthClientError(
+      `The authorization server ${server.issuer} refused to register supergateway (${said}). Register it by hand, and set clientId`,
+    )
+  }
+  const expires = Number(body.client_secret_expires_at)
+  return {
+    clientId: body.client_id,
+    clientSecret:
+      typeof body.client_secret === 'string' && body.client_secret
+        ? body.client_secret
+        : undefined,
+    authMethod: authMethodOf(body.token_endpoint_auth_method),
+    secretExpiresAt:
+      Number.isFinite(expires) && expires > 0 ? expires * 1000 : undefined,
+  }
+}
+
+// A kept registration, unless its secret has expired (or nearly).
+function fresh(value: unknown): OAuthClientInfo | undefined {
+  const registration = value as Registration
+  if (typeof registration?.clientId !== 'string') return undefined
+  if (
+    registration.secretExpiresAt !== undefined &&
+    registration.secretExpiresAt - Date.now() < 60000
+  )
+    return undefined
+  return asClient(registration)
+}
+
+const asClient = (registration: Registration): OAuthClientInfo => ({
+  clientId: registration.clientId,
+  clientSecret: registration.clientSecret,
+  authMethod: registration.authMethod,
+})
+
+function authMethodOf(value: unknown): AuthMethod | undefined {
+  return value === 'none' ||
+    value === 'client_secret_basic' ||
+    value === 'client_secret_post'
+    ? value
+    : undefined
+}

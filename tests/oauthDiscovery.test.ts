@@ -1,0 +1,488 @@
+import { test, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { discover } from '../src/lib/oauthDiscovery.js'
+import {
+  startOAuthServer,
+  type OAuthServerOptions,
+} from './helpers/oauth-server.js'
+
+// Finding how to sign in to an MCP server: its resource metadata names
+// authorization servers, and each describes itself. What is found must be
+// for this resource and this issuer, or it is not used.
+
+const server = async (t: TestContext, options: OAuthServerOptions = {}) => {
+  const started = await startOAuthServer(options)
+  t.after(() => started.close())
+  return started
+}
+const paths = (as: { requests: Array<{ path: string }> }) =>
+  as.requests.map((one) => one.path)
+
+test('the resource names its server, which describes itself at its well-known URL', async (t) => {
+  const as = await server(t)
+  const found = await discover(new URL(as.resource))
+  assert.equal(found.resource, as.resource)
+  assert.deepEqual(found.scopesSupported, ['read', 'write'])
+  assert.equal(found.authServer.issuer, as.issuer)
+  assert.equal(found.authServer.tokenEndpoint.href, `${as.issuer}/token`)
+  assert.equal(
+    found.authServer.authorizationEndpoint?.href,
+    `${as.issuer}/authorize`,
+  )
+  assert.equal(
+    found.authServer.registrationEndpoint?.href,
+    `${as.issuer}/register`,
+  )
+  assert.equal(
+    found.authServer.deviceAuthorizationEndpoint?.href,
+    `${as.issuer}/device`,
+  )
+  assert.equal(found.authServer.revocationEndpoint?.href, `${as.issuer}/revoke`)
+  assert.deepEqual(found.authServer.codeChallengeMethods, ['S256'])
+  assert.deepEqual(found.authServer.authMethods, [
+    'client_secret_basic',
+    'client_secret_post',
+    'none',
+  ])
+  assert.equal(found.authServer.sendsIssuer, false)
+  assert.equal(found.authServer.acceptsClientUrl, false)
+  assert.equal(found.authServer.guessed, false)
+  assert.deepEqual(paths(as), [
+    '/.well-known/oauth-protected-resource/mcp',
+    '/.well-known/oauth-authorization-server',
+  ])
+})
+
+test('an issuer with a path is looked up where RFC 8414 and OpenID Connect each put it', async (t) => {
+  for (const [metadata, last] of [
+    ['oauth', '/.well-known/oauth-authorization-server/tenant-a'],
+    ['oidc', '/.well-known/openid-configuration/tenant-a'],
+    ['oidc-appended', '/tenant-a/.well-known/openid-configuration'],
+  ] as const) {
+    const as = await server(t, { issuerPath: '/tenant-a', metadata })
+    const found = await discover(new URL(as.resource))
+    assert.equal(found.authServer.issuer, as.issuer, metadata)
+    assert.equal(paths(as).at(-1), last, metadata)
+    // Never the root, which may be another tenant's.
+    assert.ok(
+      !paths(as).includes('/.well-known/oauth-authorization-server'),
+      metadata,
+    )
+  }
+})
+
+test('resource metadata missing at the path, or a login page in its place, is looked for at the root', async (t) => {
+  const as = await server(t, { prm: 'root' })
+  assert.equal(
+    (await discover(new URL(as.resource))).authServer.issuer,
+    as.issuer,
+  )
+  assert.deepEqual(paths(as).slice(0, 2), [
+    '/.well-known/oauth-protected-resource/mcp',
+    '/.well-known/oauth-protected-resource',
+  ])
+  // A server at the root has only the root to look at.
+  const root = await server(t, {
+    prm: 'root',
+    prmChange: (prm) => ({ ...prm, resource: `${root.origin}/` }),
+  })
+  await discover(new URL(root.origin))
+  assert.equal(paths(root)[0], '/.well-known/oauth-protected-resource')
+})
+
+test('a server with no resource metadata is its own authorization server, as before MCP 2025-06-18', async (t) => {
+  const described = await server(t, { prm: 'html' })
+  const found = await discover(new URL(described.resource))
+  assert.equal(found.authServer.issuer, described.origin)
+  assert.equal(found.authServer.guessed, false)
+  assert.equal(found.resource, described.resource)
+  assert.equal(found.scopesSupported, undefined)
+
+  const bare = await server(t, { prm: 'none', metadata: 'none' })
+  const guessed = await discover(new URL(bare.resource))
+  assert.equal(guessed.authServer.guessed, true)
+  assert.equal(guessed.authServer.issuer, bare.origin)
+  assert.equal(
+    guessed.authServer.authorizationEndpoint?.href,
+    `${bare.origin}/authorize`,
+  )
+  assert.equal(guessed.authServer.tokenEndpoint.href, `${bare.origin}/token`)
+  assert.equal(
+    guessed.authServer.registrationEndpoint?.href,
+    `${bare.origin}/register`,
+  )
+  assert.deepEqual(guessed.authServer.codeChallengeMethods, ['S256'])
+})
+
+test('metadata for another resource is refused before any authorization server is asked', async (t) => {
+  for (const other of ['https://evil.example/mcp', 'RESOURCE/other']) {
+    const as = await server(t, {
+      prmChange: (prm) => ({
+        ...prm,
+        resource: other === 'RESOURCE/other' ? `${prm.resource}/other` : other,
+      }),
+    })
+    const named = other === 'RESOURCE/other' ? `${as.resource}/other` : other
+    await assert.rejects(discover(new URL(as.resource)), {
+      name: 'OAuthDiscoveryError',
+      message: `The metadata at ${as.origin}/.well-known/oauth-protected-resource/mcp is for the resource ${named}, not ${as.resource}; it is not used`,
+    })
+    assert.equal(paths(as).length, 1)
+  }
+  // The same URL spelled differently is the same resource.
+  const as = await server(t, {
+    prmChange: (prm) => ({
+      ...prm,
+      resource: String(prm.resource).replace('http://', 'HTTP://'),
+    }),
+  })
+  assert.ok((await discover(new URL(as.resource))).authServer)
+  // A resource named by hand stands for the one expected, and is the one sent.
+  const named = await server(t, {
+    prmChange: (prm) => ({ ...prm, resource: 'https://api.example/mcp' }),
+  })
+  const found = await discover(new URL(named.resource), {
+    resource: 'https://api.example/mcp',
+  })
+  assert.equal(found.resource, 'https://api.example/mcp')
+  // Or none at all, for servers that refuse it.
+  const none = await discover(new URL(named.resource), {
+    resource: false,
+  }).catch((error) => error)
+  assert.match(none.message, /is for the resource https:\/\/api.example\/mcp/)
+  const plain = await server(t)
+  assert.equal(
+    (await discover(new URL(plain.resource), { resource: false })).resource,
+    undefined,
+  )
+})
+
+test('metadata that names another issuer belongs to someone else, and is refused', async (t) => {
+  const as = await server(t, {
+    metadataChange: (metadata) => ({
+      ...metadata,
+      issuer: `${metadata.issuer}/other`,
+    }),
+  })
+  await assert.rejects(discover(new URL(as.resource)), (error: Error) => {
+    assert.equal(error.name, 'OAuthDiscoveryError')
+    assert.match(
+      error.message,
+      new RegExp(
+        `is for the issuer ${as.issuer}/other, not ${as.issuer}; it is not used`.replace(
+          /[.*+?^${}()|[\]\\/]/g,
+          '\\$&',
+        ),
+      ),
+    )
+    return true
+  })
+})
+
+test('of several authorization servers, the first that can be used is', async (t) => {
+  const as = await server(t, {
+    prmChange: (prm) => ({
+      ...prm,
+      authorization_servers: [
+        'http://127.0.0.1:1',
+        'https://as.example/?tenant=x',
+        ...(prm.authorization_servers as string[]),
+      ],
+    }),
+  })
+  assert.equal(
+    (await discover(new URL(as.resource))).authServer.issuer,
+    as.issuer,
+  )
+  // When none can, each says why.
+  const none = await server(t, {
+    prmChange: (prm) => ({
+      ...prm,
+      authorization_servers: ['http://127.0.0.1:1'],
+    }),
+    metadata: 'none',
+  })
+  await assert.rejects(discover(new URL(none.resource)), {
+    name: 'OAuthDiscoveryError',
+    message:
+      /^No usable authorization server for .*http:\/\/127\.0\.0\.1:1: Could not reach/,
+  })
+  const silent = await server(t, { metadata: 'none' })
+  await assert.rejects(discover(new URL(silent.resource)), {
+    message: `No usable authorization server for ${silent.resource}. ${silent.issuer}: no metadata found`,
+  })
+})
+
+test('an issuer pinned by configuration is the only one used, and must be one the resource names', async (t) => {
+  const as = await server(t)
+  assert.equal(
+    (await discover(new URL(as.resource), { issuer: as.issuer })).authServer
+      .issuer,
+    as.issuer,
+  )
+  await assert.rejects(
+    discover(new URL(as.resource), { issuer: 'https://other.example' }),
+    {
+      message: `The resource ${as.resource} does not name the issuer https://other.example that is configured; it names ${as.issuer}`,
+    },
+  )
+})
+
+test('metadata named by configuration is used as it is, and still checked', async (t) => {
+  const as = await server(t)
+  const url = `${as.origin}/.well-known/oauth-authorization-server`
+  const found = await discover(new URL(as.resource), {
+    authServerMetadataUrl: url,
+  })
+  assert.equal(found.authServer.issuer, as.issuer)
+  assert.equal(found.resource, as.resource)
+  assert.deepEqual(found.scopesSupported, ['read', 'write'])
+  await assert.rejects(
+    discover(new URL(as.resource), {
+      authServerMetadataUrl: url,
+      issuer: 'https://pinned.example',
+    }),
+    {
+      message:
+        /is for the issuer http:\/\/127\.0\.0\.1:\d+, not https:\/\/pinned.example;/,
+    },
+  )
+  await assert.rejects(
+    discover(new URL(as.resource), {
+      authServerMetadataUrl: `${as.origin}/nothing`,
+    }),
+    {
+      message: `No authorization server metadata at ${as.origin}/nothing (it answered 404)`,
+    },
+  )
+  await assert.rejects(
+    discover(new URL(as.resource), {
+      authServerMetadataUrl: 'http://as.example/x',
+    }),
+    { name: 'OAuthHttpError', message: /authServerMetadataUrl must use https/ },
+  )
+})
+
+test('the resource metadata a 401 points to is the one used', async (t) => {
+  const as = await server(t, { prm: 'root' })
+  const at = `${as.origin}/.well-known/oauth-protected-resource`
+  await discover(new URL(as.resource), { resourceMetadataUrl: at })
+  assert.deepEqual(paths(as)[0], '/.well-known/oauth-protected-resource')
+  await assert.rejects(
+    discover(new URL(as.resource), {
+      resourceMetadataUrl: `${as.origin}/.well-known/oauth-protected-resource/elsewhere`,
+    }),
+    {
+      message: `The server pointed to resource metadata at ${as.origin}/.well-known/oauth-protected-resource/elsewhere, and none is there`,
+    },
+  )
+})
+
+test('metadata that is incomplete or unsafe is refused, and says what is wrong', async (t) => {
+  const cases: Array<[OAuthServerOptions, RegExp]> = [
+    [{ prmChange: ({ resource, ...rest }) => rest }, /names no resource$/],
+    [
+      { prmChange: (prm) => ({ ...prm, authorization_servers: [] }) },
+      /names no authorization server$/,
+    ],
+    [
+      { prmChange: (prm) => ({ ...prm, authorization_servers: [1] }) },
+      /names no authorization server$/,
+    ],
+    [
+      { metadataChange: ({ token_endpoint, ...rest }) => rest },
+      /names no token_endpoint/,
+    ],
+    [
+      {
+        metadataChange: (metadata) => ({
+          ...metadata,
+          token_endpoint: 'http://as.example/token',
+        }),
+      },
+      /The token_endpoint must use https/,
+    ],
+  ]
+  for (const [options, message] of cases) {
+    const as = await server(t, options)
+    await assert.rejects(
+      discover(new URL(as.resource)),
+      { message },
+      String(message),
+    )
+  }
+  // An issuer with a query is not an issuer.
+  const queried = await server(t, {
+    prmChange: (prm) => ({
+      ...prm,
+      authorization_servers: ['https://as.example/?a=1'],
+    }),
+  })
+  await assert.rejects(discover(new URL(queried.resource)), {
+    message:
+      /https:\/\/as.example\/\?a=1: The issuer https:\/\/as.example\/\?a=1 has a query/,
+  })
+})
+
+test('what the metadata says it supports is read as lists, and only as lists', async (t) => {
+  const as = await server(t, {
+    iss: true,
+    metadataChange: (metadata) => ({
+      ...metadata,
+      code_challenge_methods_supported: 'S256',
+      scopes_supported: ['a', 2],
+      client_id_metadata_document_supported: true,
+    }),
+  })
+  const { authServer } = await discover(new URL(as.resource))
+  assert.deepEqual(authServer.codeChallengeMethods, [])
+  assert.equal(authServer.scopesSupported, undefined)
+  assert.equal(authServer.sendsIssuer, true)
+  assert.equal(authServer.acceptsClientUrl, true)
+  // Only true is yes.
+  const unsure = await server(t, {
+    metadataChange: (metadata) => ({
+      ...metadata,
+      authorization_response_iss_parameter_supported: 'true',
+      client_id_metadata_document_supported: 'true',
+    }),
+  })
+  const said = (await discover(new URL(unsure.resource))).authServer
+  assert.equal(said.sendsIssuer, false)
+  assert.equal(said.acceptsClientUrl, false)
+})
+
+test('metadata named by configuration must be metadata, and needs no resource metadata', async (t) => {
+  const as = await server(t, { prm: 'html' })
+  await assert.rejects(
+    discover(new URL(as.resource), {
+      authServerMetadataUrl: `${as.origin}/.well-known/oauth-protected-resource`,
+    }),
+    { message: /No authorization server metadata at .* \(it answered 200\)/ },
+  )
+  const found = await discover(new URL(as.resource), {
+    authServerMetadataUrl: `${as.origin}/.well-known/oauth-authorization-server`,
+    issuer: as.issuer,
+  })
+  assert.equal(found.authServer.issuer, as.issuer)
+  assert.equal(found.scopesSupported, undefined)
+})
+
+test('metadata that is not an object is no metadata', async (t) => {
+  const as = await server(t, { metadataChange: () => 'not an object' })
+  await assert.rejects(discover(new URL(as.resource)), {
+    message: `No usable authorization server for ${as.resource}. ${as.issuer}: no metadata found`,
+  })
+})
+
+test('a resource that is not a URL is not this one', async (t) => {
+  const as = await server(t, {
+    prmChange: (prm) => ({ ...prm, resource: 'not a url' }),
+  })
+  await assert.rejects(discover(new URL(as.resource)), {
+    message: /is for the resource not a url, not/,
+  })
+})
+
+test('metadata for the server’s origin, or a path above it, covers it, and names the resource used', async (t) => {
+  for (const [named, ok] of [
+    ['', true],
+    ['/', true],
+    ['/mcp', true],
+    ['/mcp/', true],
+    ['/mc', false],
+    ['/mcp/deeper', false],
+    ['/mcp?tenant=1', false],
+  ] as const) {
+    const as = await server(t, {
+      prmChange: (prm) => ({
+        ...prm,
+        resource: `${new URL(String(prm.resource)).origin}${named}`,
+      }),
+    })
+    const found = discover(new URL(as.resource))
+    if (ok)
+      assert.equal(
+        (await found).resource,
+        `${new URL(as.resource).origin}${named}`,
+        named,
+      )
+    else await assert.rejects(found, /is for the resource/, named)
+  }
+})
+
+test('an issuer that differs only by a trailing slash is the same, and the metadata’s own spelling is kept', async (t) => {
+  const as = await server(t, {
+    metadataChange: (metadata) => ({
+      ...metadata,
+      issuer: `${metadata.issuer}/`,
+    }),
+  })
+  const found = await discover(new URL(as.resource))
+  assert.equal(found.authServer.issuer, `${as.issuer}/`)
+  // Pinned with or without one.
+  for (const issuer of [as.issuer, `${as.issuer}/`])
+    assert.equal(
+      (await discover(new URL(as.resource), { issuer })).authServer.issuer,
+      `${as.issuer}/`,
+    )
+  const named = await discover(new URL(as.resource), {
+    authServerMetadataUrl: `${as.issuer}/.well-known/oauth-authorization-server`,
+    issuer: as.issuer,
+  })
+  assert.equal(named.authServer.issuer, `${as.issuer}/`)
+  // Metadata with no issuer, or one that is not a string, is no one's.
+  for (const issuer of [undefined, 7]) {
+    const odd = await server(t, {
+      metadataChange: (metadata) => ({ ...metadata, issuer }),
+    })
+    await assert.rejects(
+      discover(new URL(odd.resource)),
+      /No usable authorization server/,
+    )
+  }
+})
+
+test('metadata named by configuration with no issuer in it is refused', async (t) => {
+  const as = await server(t, {
+    metadataChange: (metadata) => ({ ...metadata, issuer: undefined }),
+  })
+  await assert.rejects(
+    discover(new URL(as.resource), {
+      authServerMetadataUrl: `${as.issuer}/.well-known/oauth-authorization-server`,
+    }),
+    { name: 'OAuthDiscoveryError', message: /is for the issuer undefined/ },
+  )
+})
+
+test('a remote server cannot steer discovery at this machine', async (t) => {
+  // A server elsewhere, answered here without the network.
+  const answers: Record<string, unknown> = {
+    'https://mcp.example/.well-known/oauth-protected-resource/mcp': {
+      resource: 'https://mcp.example/mcp',
+      authorization_servers: ['http://localhost:9/', 'https://as.example'],
+    },
+    'https://as.example/.well-known/oauth-authorization-server': {
+      issuer: 'https://as.example',
+      token_endpoint: 'http://127.0.0.1:9/token',
+    },
+  }
+  t.mock.method(globalThis, 'fetch', async (url: URL) => {
+    const body = answers[String(url)]
+    return body ? Response.json(body) : new Response('', { status: 404 })
+  })
+  await assert.rejects(
+    discover(new URL('https://mcp.example/mcp')),
+    (error: Error) => {
+      assert.match(
+        error.message,
+        /http:\/\/localhost:9\/: The issuer points at this machine, and https:\/\/mcp\.example is not on it/,
+      )
+      assert.match(
+        error.message,
+        /https:\/\/as\.example: The token_endpoint points at this machine, and https:\/\/as\.example is not on it/,
+      )
+      return true
+    },
+  )
+})

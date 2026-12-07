@@ -1,0 +1,565 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { constants } from 'node:fs'
+import {
+  chmod,
+  link,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+} from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { untilFree } from './busyFile.js'
+import {
+  withFileLock,
+  type FileLockOptions,
+  type HeldLock,
+} from './fileLock.js'
+
+/**
+ * One thing kept for OAuth:
+ * - `grant`: the tokens for one resource, for one user of the gateway;
+ * - `client`: a registration with one authorization server;
+ * - `pending`: a sign-in started and not yet finished;
+ * - `key`: a key the gateway itself keeps.
+ * `key` holds the strings that identify it; two records match only if every
+ * field does.
+ */
+export interface OAuthRecord {
+  kind: 'grant' | 'client' | 'pending' | 'key'
+  key: Readonly<Record<string, string>>
+}
+
+/** A record's value, and which write made it (1 for the first). */
+export interface Stored {
+  value: unknown
+  generation: number
+}
+
+/**
+ * Where OAuth state is kept. The file store below is the default; anything
+ * implementing this (a database, a secrets manager) can stand in.
+ *
+ * Writes are fenced: each names the generation it replaces, and fails with
+ * OAuthConflictError if another writer replaced it first, even one that
+ * holds the lock by mistake (a process that slept through its lease).
+ * Generations are whole numbers that only ever go up, across removals too
+ * (they may skip), so a writer that read a record before it was removed
+ * cannot replace the one signed in after. A store may forget a removal once
+ * no writer can still be acting on what it read before it (a day, here).
+ * A conflict says only that the write may not be the record now: callers
+ * read again and decide, and never assume their write was lost.
+ */
+export interface OAuthStorage {
+  read(record: OAuthRecord): Promise<Stored | undefined>
+  /**
+   * Writes the generation after `expected` (0: there is no record), and
+   * returns it.
+   */
+  write(record: OAuthRecord, value: unknown, expected: number): Promise<number>
+  /**
+   * Removes the record, if it is still at generation `expected`; nothing to
+   * do if there is none (`expected` 0).
+   */
+  remove(record: OAuthRecord, expected: number): Promise<void>
+  /** Every record of a kind whose key has all the fields of `match`. */
+  list(
+    kind: OAuthRecord['kind'],
+    match?: Readonly<Record<string, string>>,
+  ): Promise<Array<Stored & { key: Record<string, string> }>>
+  /**
+   * Runs `fn` while no other holder, in any process, has this record.
+   * `signal` aborts, and `check()` throws LockLostError, once the holder
+   * has lost it; a store whose locks cannot be lost may never abort.
+   */
+  lock<T>(record: OAuthRecord, fn: (lock: HeldLock) => Promise<T>): Promise<T>
+}
+
+/** Another writer replaced the record first: read it again and decide. */
+export class OAuthConflictError extends Error {
+  constructor(record: OAuthRecord, expected: number) {
+    super(
+      `The ${record.kind} record changed since generation ${expected} was read`,
+    )
+    this.name = 'OAuthConflictError'
+  }
+}
+
+/** A record that is there but cannot be used as it is: never "no record". */
+export class OAuthStorageError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'OAuthStorageError'
+  }
+}
+
+/**
+ * Where tokens are kept when nothing else is said: the user's own config
+ * directory, as other command-line tools keep theirs.
+ */
+export function defaultOAuthDir(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home: string = homedir(),
+) {
+  const base =
+    platform === 'win32'
+      ? (env.APPDATA ?? join(home, 'AppData', 'Roaming'))
+      : (env.XDG_CONFIG_HOME ?? join(home, '.config'))
+  return join(base, 'supergateway', 'oauth')
+}
+
+export interface FileOAuthStorageOptions {
+  lock?: FileLockOptions
+  /** How long to wait out a file held open on Windows, in ms. */
+  busyFor?: number
+}
+
+const FORMAT = 1
+// How long a removal is remembered, in ms: far past any writer still acting
+// on what it read before.
+const FORGET = 24 * 3600 * 1000
+// File systems without hard links say so in one of these (Linux FAT: EPERM).
+const noLinkCodes = ['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']
+// Never follow a link planted where a record should be. Windows has no
+// O_NOFOLLOW; undefined ORs to nothing there.
+const noLinks = constants.O_RDONLY | constants.O_NOFOLLOW
+
+/**
+ * OAuth state in files, readable by their user only. Each write of a record
+ * is a file of its own, `<record>.<generation>.json`, and the highest
+ * generation is the record:
+ * - a write goes to a new file, is synced to disk, and is then linked to its
+ *   generation's name. Linking fails if the name is taken, so of two writers
+ *   of one generation exactly one wins, and a reader sees a whole record or
+ *   none. A writer killed at any point leaves nothing in anyone's way.
+ * - where the file system has no links (FAT, some network shares), the
+ *   generation's file is created exclusively and written in place: still
+ *   one winner, but a reader can meet a file half written, and one whose
+ *   writer was killed stays so. Such a file is waited on briefly, then
+ *   passed over for the generation before it; its number still counts.
+ * - a write that cannot be linked is kept as `<record>.<generation>.unsaved`
+ *   and read in its place: with refresh tokens that rotate, losing the new
+ *   one would lose the grant.
+ * - a removal is one more generation, saying the record is gone, forgotten
+ *   a day later.
+ * - older generations are removed once a newer one is in place.
+ *
+ * The directory must be this user's and writable by no one else, except a
+ * group directory marked setgid (a Kubernetes volume with fsGroup, a
+ * directory shared on purpose) whose group this process is in.
+ */
+export class FileOAuthStorage implements OAuthStorage {
+  readonly dir: string
+  // Whether this file system was found to have no hard links.
+  private unlinked = false
+
+  constructor(
+    dir: string,
+    private readonly options: FileOAuthStorageOptions = {},
+  ) {
+    this.dir = resolve(dir)
+  }
+
+  async read(record: OAuthRecord) {
+    const latest = await this.latest(this.base(record), record)
+    return latest && !latest.removed
+      ? { value: latest.value, generation: latest.generation }
+      : undefined
+  }
+
+  async write(record: OAuthRecord, value: unknown, expected: number) {
+    return this.save(record, expected, { value })
+  }
+
+  async remove(record: OAuthRecord, expected: number) {
+    if (await this.save(record, expected, { removed: true }))
+      await this.forgetRemoved()
+  }
+
+  async list(
+    kind: OAuthRecord['kind'],
+    match: Readonly<Record<string, string>> = {},
+  ) {
+    const found: Array<Stored & { key: Record<string, string> }> = []
+    const bases = new Set(
+      (await this.all())
+        .map((name) => committed.exec(name)?.[1])
+        .filter((base) => base?.startsWith(`${kind}-`)),
+    )
+    for (const base of bases) {
+      // A record that cannot be read is skipped here; reading it by its key
+      // says what is wrong with it.
+      const latest = await this.latest(join(this.dir, base!)).catch(
+        () => undefined,
+      )
+      if (latest?.kind !== kind || latest.removed) continue
+      const key = Object(latest.key) as Record<string, string>
+      if (Object.entries(match).every(([field, want]) => key[field] === want))
+        found.push({ key, value: latest.value, generation: latest.generation })
+    }
+    return found
+  }
+
+  async lock<T>(record: OAuthRecord, fn: (lock: HeldLock) => Promise<T>) {
+    const base = this.base(record)
+    await this.made()
+    return withFileLock(`${base}.lock`, fn, this.options.lock)
+  }
+
+  private get busyFor() {
+    return this.options.busyFor ?? 10000
+  }
+
+  private async save(
+    record: OAuthRecord,
+    expected: number,
+    content: { value?: unknown; removed?: true },
+  ) {
+    const base = this.base(record)
+    await this.made()
+    const latest = await this.latest(base, record)
+    if (live(latest) !== expected)
+      throw new OAuthConflictError(record, expected)
+    // Removing what is not there: nothing to say.
+    if (content.removed && !live(latest)) return 0
+    const generation = (latest?.generation ?? 0) + 1
+    const text = JSON.stringify({
+      format: FORMAT,
+      kind: record.kind,
+      key: record.key,
+      generation,
+      encryption: 'none',
+      ...content,
+    })
+    const name = `${base}.${generation}.json`
+    if (this.unlinked) await this.create(record, expected, name, text)
+    else await this.link(record, expected, base, generation, text)
+    // A writer that slept from its read until now can link a generation long
+    // since cleared: the newest generation says whether it is the record.
+    const newest = Math.max(
+      ...(await this.generations(base)).map((one) => one.generation),
+    )
+    if (newest !== generation) throw new OAuthConflictError(record, expected)
+    await this.synced()
+    // What this write supersedes. Nothing after the write is in place may
+    // fail it: another writer may be clearing the same files.
+    const superseded = (await this.all()).filter((name) => {
+      const file = ownFile.exec(name)
+      return (
+        file?.[1] === base.slice(this.dir.length + 1) &&
+        Number(file[2]) < generation
+      )
+    })
+    await Promise.all(
+      superseded.map((name) =>
+        rm(join(this.dir, name), { force: true }).catch(ignore),
+      ),
+    )
+    return generation
+  }
+
+  // Writes a synced temporary file and links it to the generation's name.
+  private async link(
+    record: OAuthRecord,
+    expected: number,
+    base: string,
+    generation: number,
+    text: string,
+  ) {
+    const temporary = `${base}.${generation}.${randomUUID()}.tmp`
+    await writeSynced(temporary, text)
+    try {
+      await untilFree(
+        () => link(temporary, `${base}.${generation}.json`),
+        this.busyFor,
+      )
+    } catch (error) {
+      // Taken by another writer of this generation, or, while this one slept,
+      // cleared as superseded: either way this write lost.
+      const code = String((error as NodeJS.ErrnoException).code)
+      if (code === 'EEXIST' || code === 'ENOENT') {
+        await rm(temporary, { force: true }).catch(ignore)
+        throw new OAuthConflictError(record, expected)
+      }
+      if (
+        noLinkCodes.includes(code) ||
+        (code === 'EPERM' && process.platform !== 'win32')
+      ) {
+        this.unlinked = true
+        await rm(temporary, { force: true }).catch(ignore)
+        return this.create(record, expected, `${base}.${generation}.json`, text)
+      }
+      throw await this.keep(record, base, generation, temporary, error)
+    }
+    await rm(temporary, { force: true }).catch(ignore)
+  }
+
+  // Creates the generation's file, only if no one else has, and writes it in
+  // place: for file systems without links.
+  private async create(
+    record: OAuthRecord,
+    expected: number,
+    name: string,
+    text: string,
+  ) {
+    try {
+      await writeSynced(name, text)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST')
+        throw new OAuthConflictError(record, expected)
+      throw new OAuthStorageError(`Could not save the ${record.kind} record`, {
+        cause: error,
+      })
+    }
+  }
+
+  // Keeps a write that could not be linked where reads find it, and says
+  // where it is: a rotated refresh token is not dropped while it can be kept.
+  private async keep(
+    record: OAuthRecord,
+    base: string,
+    generation: number,
+    temporary: string,
+    cause: unknown,
+  ) {
+    const kept = `${base}.${generation}.unsaved`
+    const saved = await untilFree(
+      () => rename(temporary, kept),
+      this.busyFor,
+    ).then(yes, no)
+    if (!saved) await rm(temporary, { force: true }).catch(ignore)
+    return new OAuthStorageError(
+      saved
+        ? `Could not save the ${record.kind} record; the new one is kept in ${kept}`
+        : `Could not save the ${record.kind} record, nor keep the new one aside: it is lost`,
+      { cause },
+    )
+  }
+
+  // Makes the directory, or checks the one there, every time: one removed
+  // or remounted since is made again. It must be this user's (or the process
+  // root's) and writable by no one else, or a record could be swapped for
+  // another's. One others can read is tightened.
+  private async made() {
+    await mkdir(this.dir, { recursive: true, mode: 0o700 })
+    const uid = process.getuid?.()
+    if (uid === undefined) return
+    const info = await stat(this.dir)
+    if (uid !== 0 && info.uid !== uid)
+      throw new OAuthStorageError(
+        `${this.dir} belongs to another user; tokens are not kept there`,
+      )
+    // A setgid directory of one of this process's groups is shared with
+    // that group on purpose; any other a group can write to is a mistake.
+    const shared =
+      (info.mode & 0o2000) !== 0 &&
+      [process.getgid!(), ...process.getgroups!()].includes(info.gid)
+    if (info.mode & 0o002 || (info.mode & 0o020 && !shared))
+      throw new OAuthStorageError(
+        `Others can write to ${this.dir}; tokens are not kept there (to share it with a group, make it setgid: chmod g+s)`,
+      )
+    const keep = shared ? 0o2770 : 0o700
+    if (info.mode & 0o777 & ~keep) await chmod(this.dir, info.mode & keep)
+  }
+
+  // Forgets removals made a day ago or more, so removed records, a sign-in
+  // each, do not pile up. A file that cannot be read is left alone.
+  private async forgetRemoved() {
+    const now = Date.now()
+    const names = (await this.all()).filter((name) => committed.test(name))
+    // One cleared meanwhile, or a link planted here, is left alone.
+    await Promise.all(
+      names.map((name) =>
+        forgetIfRemoved(join(this.dir, name), now).catch(ignore),
+      ),
+    )
+  }
+
+  // Syncs the directory, so the link itself survives a power cut. Windows
+  // cannot open a directory for this, and does not need to.
+  private async synced() {
+    if (process.platform === 'win32') return
+    const directory = await open(this.dir, 'r')
+    try {
+      await directory.sync()
+    } finally {
+      await directory.close()
+    }
+  }
+
+  // The newest generation of a record, written or kept; at one generation,
+  // the one written. Read, and checked against `record` if given.
+  private async latest(
+    base: string,
+    record?: OAuthRecord,
+  ): Promise<Envelope | undefined> {
+    for (;;) {
+      let cleared = false
+      // The newest generation there is, read or not.
+      let top: number | undefined
+      const all = await this.generations(base)
+      for (const [index, { name, generation }] of all.entries()) {
+        const stored = await this.readFile(
+          join(this.dir, name),
+          record,
+          index < all.length - 1,
+        )
+        if (stored !== undefined) top ??= generation
+        // Half written, or left so: the one before it is the record, at
+        // this one's generation, so the next write goes past it.
+        if (stored === null) continue
+        if (stored) return { ...stored, generation: top! }
+        // Cleared since it was listed, so a newer one is in place: look
+        // again. One still listed that cannot be found is passed over.
+        if (!(await this.all()).includes(name)) {
+          cleared = true
+          break
+        }
+      }
+      if (!cleared) return undefined
+    }
+  }
+
+  private async generations(base: string) {
+    const own = base.slice(this.dir.length + 1)
+    return (await this.all())
+      .map((name) => ({ name, file: ownFile.exec(name) }))
+      .filter(({ file }) => file?.[1] === own && file[3] !== 'tmp')
+      .map(({ name, file }) => ({
+        name,
+        generation: Number(file![2]),
+        written: file![3] === 'json',
+      }))
+      .sort(
+        (a, b) =>
+          b.generation - a.generation || Number(b.written) - Number(a.written),
+      )
+  }
+
+  // A record's file, checked; undefined if it is gone; null if it cannot be
+  // parsed after a moment's wait and `passable` says an older one is there.
+  private async readFile(
+    path: string,
+    record: OAuthRecord | undefined,
+    passable: boolean,
+  ): Promise<Envelope | null | undefined> {
+    let stored: Envelope | undefined
+    for (let attempt = 0; ; attempt++) {
+      let text: string
+      try {
+        text = await untilFree(
+          () => readFile(path, { encoding: 'utf8', flag: noLinks }),
+          this.busyFor,
+        )
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+        throw new OAuthStorageError(`Could not read ${path}`, { cause: error })
+      }
+      stored = parse(text)
+      // Perhaps still being written in place.
+      if (stored || attempt === HALF_WRITTEN_TRIES) break
+      await delay(25)
+    }
+    if (!stored && passable) return null
+    if (!stored)
+      throw new OAuthStorageError(`${path} is not a record this can read`)
+    if (stored.format > FORMAT)
+      throw new OAuthStorageError(
+        `${path} was written by a newer supergateway; it is left as it is`,
+      )
+    if (
+      record &&
+      (stored.kind !== record.kind ||
+        identity(stored.key) !== identity(record.key))
+    )
+      throw new OAuthStorageError(`${path} holds another record`)
+    return stored
+  }
+
+  private async all(): Promise<string[]> {
+    return readdir(this.dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return []
+      throw error
+    })
+  }
+
+  // The file names say nothing about the record (an issuer, a user's id):
+  // only a digest of it, so listing the directory gives nothing away.
+  private base(record: OAuthRecord) {
+    if (Object.values(record.key).some((value) => typeof value !== 'string'))
+      throw new TypeError('Every field of an OAuth record key is a string')
+    const digest = createHash('sha256')
+      .update(identity(record.key))
+      .digest('hex')
+    return join(this.dir, `${record.kind}-${digest.slice(0, 32)}`)
+  }
+}
+
+// A record's own files: written, kept from a failed save, or being written.
+const ownFile =
+  /^([a-z]+-[0-9a-f]{32})\.(\d+)\.(?:[0-9a-f-]{36}\.)?(json|unsaved|tmp)$/
+// A record's files reads can find, by the record's name.
+const committed = /^([a-z]+-[0-9a-f]{32})\.\d+\.(?:json|unsaved)$/
+
+// The same fields, in any order, are the same record.
+const identity = (key: unknown) =>
+  JSON.stringify(
+    Object.entries(Object(key)).sort(([a], [b]) => (a < b ? -1 : 1)),
+  )
+
+// The generation a writer must name: that of the record, or 0 for none.
+const live = (latest: Envelope | undefined) =>
+  latest && !latest.removed ? latest.generation : 0
+
+const ignore = () => {}
+const yes = () => true
+const no = () => false
+// How many more times a file that does not parse is read, 25 ms apart.
+const HALF_WRITTEN_TRIES = 8
+
+// Removes a record's file if it says the record was removed, a day ago or
+// more.
+async function forgetIfRemoved(path: string, now: number) {
+  if (now - (await stat(path)).mtimeMs < FORGET) return
+  const text = await readFile(path, { encoding: 'utf8', flag: noLinks })
+  if (parse(text)?.removed) await rm(path, { force: true })
+}
+
+// Writes a new file, readable by its user only, and syncs it to disk.
+async function writeSynced(path: string, text: string) {
+  const file = await open(path, 'wx', 0o600)
+  try {
+    await file.writeFile(text)
+    await file.sync()
+  } finally {
+    await file.close()
+  }
+}
+
+interface Envelope {
+  format: number
+  kind: unknown
+  key: unknown
+  generation: number
+  removed?: true
+  value: unknown
+}
+
+// A record as this or a later format wrote it, or undefined.
+const parse = (text: string): Envelope | undefined => {
+  try {
+    const stored = JSON.parse(text) as Partial<Envelope>
+    return Number.isInteger(stored.format) &&
+      Number.isInteger(stored.generation)
+      ? (stored as Envelope)
+      : undefined
+  } catch {
+    return undefined
+  }
+}

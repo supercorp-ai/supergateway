@@ -1,0 +1,371 @@
+import { test, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  clientFor,
+  forgetClient,
+  type ClientNeeds,
+} from '../src/lib/oauthClient.js'
+import { discover, type AuthServer } from '../src/lib/oauthDiscovery.js'
+import {
+  FileOAuthStorage,
+  OAuthConflictError,
+  type OAuthStorage,
+} from '../src/lib/oauthStorage.js'
+import {
+  startOAuthServer,
+  type OAuthServerOptions,
+} from './helpers/oauth-server.js'
+
+// Which client the gateway signs in as: one registered in advance, a
+// metadata document, or one it registers itself and keeps, so every
+// process and every restart signs in as the same client.
+
+const needs: ClientNeeds = {
+  redirectUri: 'http://localhost:4321/callback',
+  grantTypes: ['authorization_code', 'refresh_token'],
+}
+
+const setUp = async (t: TestContext, options: OAuthServerOptions = {}) => {
+  const as = await startOAuthServer(options)
+  t.after(() => as.close())
+  const dir = mkdtempSync(join(tmpdir(), 'oauth-client-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const { authServer } = await discover(new URL(as.resource))
+  as.requests.length = 0
+  return { as, authServer, storage: new FileOAuthStorage(join(dir, 'oauth')) }
+}
+const registrations = (as: { requests: Array<{ path: string }> }) =>
+  as.requests.filter((one) => one.path === '/register')
+
+test('a client registered in advance is used as configured, and nothing is registered', async (t) => {
+  const { as, authServer, storage } = await setUp(t)
+  const client = await clientFor(
+    authServer,
+    { clientId: 'pre', clientSecret: 's', authMethod: 'client_secret_post' },
+    needs,
+    storage,
+  )
+  assert.deepEqual(client, {
+    clientId: 'pre',
+    clientSecret: 's',
+    authMethod: 'client_secret_post',
+  })
+  assert.equal(as.requests.length, 0)
+})
+
+test('a metadata document is the client id where the server accepts one', async (t) => {
+  const { as, authServer, storage } = await setUp(t)
+  const cimd = { ...authServer, acceptsClientUrl: true }
+  const url = 'https://gw.example/oauth/client.json'
+  assert.deepEqual(
+    await clientFor(cimd, { clientMetadataUrl: url }, needs, storage),
+    {
+      clientId: url,
+      authMethod: 'none',
+    },
+  )
+  assert.deepEqual(
+    await clientFor(
+      cimd,
+      { clientMetadataUrl: url, registration: 'cimd' },
+      needs,
+      storage,
+    ),
+    { clientId: url, authMethod: 'none' },
+  )
+  assert.equal(as.requests.length, 0)
+  // Not accepted: registered instead, unless told to use the document.
+  const registered = await clientFor(
+    authServer,
+    { clientMetadataUrl: url },
+    needs,
+    storage,
+  )
+  assert.match(registered.clientId, /^dyn-/)
+  await assert.rejects(
+    clientFor(
+      authServer,
+      { clientMetadataUrl: url, registration: 'cimd' },
+      needs,
+      storage,
+    ),
+    {
+      name: 'OAuthClientError',
+      message: `The authorization server ${as.issuer} does not accept client metadata documents; leave registration out, or set clientId`,
+    },
+  )
+  await assert.rejects(
+    clientFor(cimd, { registration: 'cimd' }, needs, storage),
+    {
+      message: 'registration "cimd" needs clientMetadataUrl',
+    },
+  )
+  // Told to register: registered, though the document would do.
+  const forced = await clientFor(
+    cimd,
+    { clientMetadataUrl: url, registration: 'dcr' },
+    { ...needs, redirectUri: 'http://localhost:1/callback' },
+    storage,
+  )
+  assert.match(forced.clientId, /^dyn-/)
+})
+
+test('a client registered here asks for what a native public client needs, and is kept', async (t) => {
+  const { as, authServer, storage } = await setUp(t)
+  const first = await clientFor(
+    authServer,
+    {},
+    { ...needs, scope: 'read' },
+    storage,
+  )
+  assert.match(first.clientId, /^dyn-/)
+  assert.equal(first.clientSecret, undefined)
+  assert.equal(first.authMethod, 'none')
+  const [request] = registrations(as)
+  assert.deepEqual(JSON.parse(request.body), {
+    client_name: 'supergateway',
+    application_type: 'native',
+    redirect_uris: [needs.redirectUri],
+    grant_types: needs.grantTypes,
+    response_types: ['code'],
+    token_endpoint_auth_method: 'none',
+    scope: 'read',
+  })
+  // Kept: the next process, or the next start, uses the same client.
+  const again = await clientFor(
+    authServer,
+    {},
+    needs,
+    new FileOAuthStorage(storage.dir),
+  )
+  assert.deepEqual(again, first)
+  assert.equal(registrations(as).length, 1)
+  // Another redirect URI is another registration.
+  const other = await clientFor(
+    authServer,
+    {},
+    { ...needs, redirectUri: 'http://localhost:9/callback' },
+    storage,
+  )
+  assert.notEqual(other.clientId, first.clientId)
+  // A flow with no redirect registers without one.
+  await clientFor(
+    authServer,
+    {},
+    { grantTypes: ['client_credentials'] },
+    storage,
+  )
+  const last = JSON.parse(registrations(as).at(-1)!.body)
+  assert.deepEqual(last.redirect_uris, [])
+  assert.deepEqual(last.response_types, [])
+  assert.equal('scope' in last, false)
+})
+
+test('processes registering at the same moment end up as one client', async (t) => {
+  const { authServer, storage } = await setUp(t)
+  const clients = await Promise.all(
+    [1, 2, 3].map(() =>
+      clientFor(authServer, {}, needs, new FileOAuthStorage(storage.dir)),
+    ),
+  )
+  assert.equal(new Set(clients.map((one) => one.clientId)).size, 1)
+})
+
+test('a registration whose secret has expired, or is about to, is made again', async (t) => {
+  let expires = Math.floor(Date.now() / 1000) + 30
+  const { as, authServer, storage } = await setUp(t, {
+    registrationChange: (answer) => ({
+      body: {
+        ...answer,
+        client_secret: 'sec',
+        token_endpoint_auth_method: 'client_secret_post',
+        client_secret_expires_at: expires,
+      },
+    }),
+  })
+  const first = await clientFor(authServer, {}, needs, storage)
+  assert.equal(first.clientSecret, 'sec')
+  assert.equal(first.authMethod, 'client_secret_post')
+  expires = 0
+  const second = await clientFor(authServer, {}, needs, storage)
+  assert.notEqual(second.clientId, first.clientId)
+  // 0 means it never expires.
+  assert.deepEqual(await clientFor(authServer, {}, needs, storage), second)
+  assert.equal(registrations(as).length, 2)
+})
+
+test('what a server answers to a registration is checked before it is kept', async (t) => {
+  const answers: Array<[unknown, number, RegExp]> = [
+    [
+      { error: 'invalid_redirect_uri' },
+      400,
+      /refused to register supergateway \(invalid_redirect_uri\)/,
+    ],
+    [{}, 201, /refused to register supergateway \(status 201\)/],
+    [{ client_id: '' }, 201, /\(status 201\)/],
+    ['not json', 500, /\(status 500\)/],
+    ['<html>registered</html>', 201, /\(status 201\)/],
+    [{ client_id: 'half' }, 400, /\(status 400\)/],
+  ]
+  for (const [body, status, message] of answers) {
+    const { authServer, storage } = await setUp(t, {
+      registrationChange: () => ({ status, body }),
+    })
+    await assert.rejects(clientFor(authServer, {}, needs, storage), {
+      name: 'OAuthClientError',
+      message,
+    })
+  }
+  // Odd fields are left out, not trusted.
+  const { authServer, storage } = await setUp(t, {
+    registrationChange: (answer) => ({
+      body: {
+        ...answer,
+        client_secret: '',
+        token_endpoint_auth_method: 'private_key_jwt',
+        client_secret_expires_at: 'never',
+      },
+    }),
+  })
+  const client = await clientFor(authServer, {}, needs, storage)
+  assert.equal(client.clientSecret, undefined)
+  assert.equal(client.authMethod, undefined)
+})
+
+test('a server that registers nobody says what to do instead', async (t) => {
+  const { as, authServer, storage } = await setUp(t, { registration: false })
+  await assert.rejects(clientFor(authServer, {}, needs, storage), {
+    name: 'OAuthClientError',
+    message: `The authorization server ${as.issuer} does not let clients register themselves. Register supergateway with it, and set clientId (and clientSecret, if it gives one)`,
+  })
+})
+
+test('a registration the server forgot is forgotten here too, and only that one', async (t) => {
+  const { as, authServer, storage } = await setUp(t)
+  const first = await clientFor(authServer, {}, needs, storage)
+  await forgetClient(authServer, needs, storage, 'someone-else')
+  assert.deepEqual(await clientFor(authServer, {}, needs, storage), first)
+  await forgetClient(authServer, needs, storage, first.clientId)
+  const second = await clientFor(authServer, {}, needs, storage)
+  assert.notEqual(second.clientId, first.clientId)
+  assert.equal(registrations(as).length, 2)
+  // Nothing kept: nothing to forget.
+  await forgetClient(
+    authServer,
+    { ...needs, redirectUri: 'http://x/cb' },
+    storage,
+    'x',
+  )
+})
+
+test('a store that fails is heard; one another writer won is read again', async (t) => {
+  const { authServer } = await setUp(t)
+  const stored = { value: { clientId: 'theirs' }, generation: 1 }
+  let reads = 0
+  const fake = (write: () => Promise<number>, again: unknown): OAuthStorage =>
+    ({
+      read: async () => (reads++ === 0 ? undefined : again),
+      write,
+      remove: async () => {
+        throw new OAuthConflictError({ kind: 'client', key: {} }, 1)
+      },
+    }) as unknown as OAuthStorage
+  const conflict = async () => {
+    throw new OAuthConflictError({ kind: 'client', key: {} }, 0)
+  }
+  reads = 0
+  assert.equal(
+    (await clientFor(authServer, {}, needs, fake(conflict, stored))).clientId,
+    'theirs',
+  )
+  reads = 0
+  await assert.rejects(
+    clientFor(authServer, {}, needs, fake(conflict, undefined)),
+    OAuthConflictError,
+  )
+  reads = 0
+  await assert.rejects(
+    clientFor(
+      authServer,
+      {},
+      needs,
+      fake(async () => {
+        throw new Error('disk full')
+      }, undefined),
+    ),
+    /disk full/,
+  )
+  // Forgetting one another process replaced already is not an error...
+  reads = 1
+  await forgetClient(
+    authServer,
+    needs,
+    fake(conflict, { value: { clientId: 'c' }, generation: 1 }),
+    'c',
+  )
+  // ...but a store that fails is.
+  const broken = {
+    read: async () => ({ value: { clientId: 'c' }, generation: 1 }),
+    remove: async () => {
+      throw new Error('read-only')
+    },
+  } as unknown as OAuthStorage
+  await assert.rejects(
+    forgetClient(authServer, needs, broken, 'c'),
+    /read-only/,
+  )
+})
+
+test('a kept record that is not a registration is replaced by a new one', async (t) => {
+  const { as, authServer, storage } = await setUp(t)
+  const record = {
+    kind: 'client' as const,
+    key: {
+      issuer: (authServer as AuthServer).issuer,
+      redirectUri: needs.redirectUri!,
+    },
+  }
+  await storage.write(record, { something: 'else' }, 0)
+  const client = await clientFor(authServer, {}, needs, storage)
+  assert.match(client.clientId, /^dyn-/)
+  assert.equal((await storage.read(record))?.generation, 2)
+  assert.equal(registrations(as).length, 1)
+})
+
+test('a registration good for a long while is kept; nothing kept that is not one is used', async (t) => {
+  const expires = Math.floor(Date.now() / 1000) + 3600
+  const { as, authServer, storage } = await setUp(t, {
+    registrationChange: (answer) => ({
+      body: {
+        ...answer,
+        client_secret: 'sec',
+        token_endpoint_auth_method: 'client_secret_basic',
+        client_secret_expires_at: expires,
+      },
+    }),
+  })
+  const first = await clientFor(authServer, {}, needs, storage, {
+    timeout: 5000,
+  })
+  assert.equal(first.authMethod, 'client_secret_basic')
+  assert.deepEqual(await clientFor(authServer, {}, needs, storage), first)
+  assert.equal(registrations(as).length, 1)
+  const record = {
+    kind: 'client' as const,
+    key: {
+      issuer: authServer.issuer,
+      redirectUri: 'http://localhost:7/callback',
+    },
+  }
+  await storage.write(record, null, 0)
+  const other = await clientFor(
+    authServer,
+    {},
+    { ...needs, redirectUri: 'http://localhost:7/callback' },
+    storage,
+  )
+  assert.match(other.clientId, /^dyn-/)
+})

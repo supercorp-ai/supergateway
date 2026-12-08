@@ -460,3 +460,27 @@ test('a release that cannot read what it moved aside puts it back', async (t) =>
   // Not known to be its own: left where it was, for a lease.
   assert.equal(existsSync(lock), true)
 })
+
+test('a process that exits while its release is moving the lock aside still lets it go', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  let moving!: () => void
+  const moved = new Promise<void>((resolve) => (moving = resolve))
+  // The release's move is under way and never finishes before the exit.
+  t.mock.module('node:fs/promises', {
+    namedExports: {
+      ...fs,
+      rename: async (from: string, to: string) => {
+        if (from !== lock) return fs.rename(from, to)
+        moving()
+        return new Promise<void>(() => {})
+      },
+    },
+  })
+  const { withFileLock, releaseHeld }: typeof import('../src/lib/fileLock.js') =
+    await import('../src/lib/fileLock.js?exit-while-releasing')
+  void withFileLock(lock, async () => {})
+  await moved
+  // What the process does on its way out.
+  releaseHeld()
+  assert.equal(existsSync(lock), false)
+})

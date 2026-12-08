@@ -311,8 +311,12 @@ export const LEFTOVER = 24 * 3600 * 1000
 // Removes the lock if it is still this holder's, by moving it aside first so
 // a lock taken over in between is not the one removed. On Windows a waiter
 // reading the owner file can hold the move up for a moment: it is retried.
+// The owner is read in one go, so no file in the lock is left open across a
+// wait: a process that exits meanwhile can still move it aside on its way
+// out, which Windows refuses while any file in it is open.
 async function release(path: string, id: string, budget: number) {
-  if ((await ownerOf(path, budget))?.id !== id) return
+  const owner = await untilFree(async () => ownerNow(path), budget)
+  if (owner?.id !== id) return
   const aside = `${path}.${id}.done`
   await untilFree(() => rename(path, aside), budget)
   if ((await ownerOf(aside, budget).catch(() => undefined))?.id === id)
@@ -361,6 +365,11 @@ async function ownerOf(dir: string, budget: number) {
   const beat = await readIfThere(join(dir, `beat.${owner.id}`), budget)
   return { id: owner.id, beat: beat === '' ? undefined : Number(beat) }
 }
+
+// Who holds the lock, read at once. No owner file throws, as any failure to
+// read it does: either way the lock is not this holder's to remove.
+const ownerNow = (dir: string) =>
+  parseOwner(readFileSync(join(dir, 'owner'), 'utf8'))
 
 // A file's text, or '' if there is no such file.
 const readIfThere = (path: string, budget: number) =>

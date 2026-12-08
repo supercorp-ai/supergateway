@@ -37,6 +37,7 @@ import {
   type OAuthServerOptions,
 } from './helpers/oauth-server.js'
 import { Browser } from './helpers/browser.js'
+import { userId } from '../src/lib/principal.js'
 
 // The connect page on its own: a link for one user and server, proven at
 // the issuer of the gateway's `jwt` (a real one, on loopback), then handed
@@ -88,8 +89,11 @@ const setUp = async (
     oidc,
     now,
     principalClaims,
+    issuers,
   }: {
     idp?: OAuthServerOptions
+    /** The issuers `jwt` takes, as configured: the idp's, if not said. */
+    issuers?: (idp: OAuthServer) => string[]
     principalClaims?: { accessToken: string; idToken: string }
     limits?: Partial<ConnectLimits>
     oidc?: {
@@ -184,6 +188,7 @@ const setUp = async (
       server,
       baseUrl: BASE,
       jwt: {
+        issuers: issuers?.(idp) ?? [idp.issuer],
         ...(oidc && { oidc }),
         algorithms: ['ES256'],
         clockSkew: 60_000,
@@ -361,7 +366,7 @@ test('under a base path, on loopback http: the cookie is scoped there, and not S
   const connect = setup.page.site({
     server: 'files',
     baseUrl: `${base}/`,
-    jwt: { algorithms: ['ES256'], clockSkew: 0 },
+    jwt: { issuers: [setup.idp.issuer], algorithms: ['ES256'], clockSkew: 0 },
     tokenDir: setup.dir,
     start: setup.start,
   })
@@ -473,9 +478,12 @@ test('an issuer known to name each user differently to each app is said, with wh
   ]) {
     const setup = await setUp(t, {
       principalClaims,
+      issuers: () => [ENTRA],
+      // Neither the pairwise `sub` nor `oid` is the access token's subject.
       idp: {
         idTokenChange: (claims) => {
-          claims.oid = claims.sub
+          claims.oid = `${claims.sub}-oid`
+          claims.sub = `${claims.sub}-pairwise`
         },
       },
     })
@@ -864,6 +872,7 @@ test('a client registered in advance is used, its secret read from a file', asyn
     start: file.start,
     baseUrl: BASE,
     jwt: {
+      issuers: [file.idp.issuer],
       oidc: { clientId: 'gw-oidc', clientSecretFile: join(file.dir, 'secret') },
       algorithms: ['ES256'],
       clockSkew: 0,
@@ -1121,7 +1130,11 @@ const replica = async (t: TestContext, setup: Setup) => {
   other.connect = page.site({
     server: 'files',
     baseUrl: BASE,
-    jwt: { algorithms: ['ES256'], clockSkew: 60_000 },
+    jwt: {
+      issuers: [setup.idp.issuer],
+      algorithms: ['ES256'],
+      clockSkew: 60_000,
+    },
     tokenDir: setup.dir,
     start: async (): Promise<Started> => {
       other.starts++
@@ -1343,7 +1356,7 @@ test('a page serving no server yet, or not the one a link is for, knows no link'
   other.site({
     server: 'not-files',
     baseUrl: BASE,
-    jwt: { algorithms: ['ES256'], clockSkew: 0 },
+    jwt: { issuers: [setup.idp.issuer], algorithms: ['ES256'], clockSkew: 0 },
     tokenDir: setup.dir,
     start: setup.start,
   })
@@ -2059,7 +2072,7 @@ test('the gateway’s own client document: public, asked of no hook, the one its
     page.site({
       server,
       baseUrl,
-      jwt: { algorithms: ['ES256'], clockSkew: 60_000 },
+      jwt: { issuers: [], algorithms: ['ES256'], clockSkew: 60_000 },
       tokenDir: dir,
       start: async () => assert.fail('no sign-in'),
       // A hook that refuses whatever has no token would refuse the
@@ -2201,4 +2214,34 @@ test('a user forgotten for one server: their record changed as it is now, howeve
   assert.equal(await forgetUser(store, 'user:a'), 0)
   assert.ok(!readdirSync(dir).includes(file))
   assert.equal(await store.read(record), undefined)
+})
+
+test('who signed in is matched by the issuer as configured, however the tokens spell it', async (t) => {
+  const setup = await setUp(t, {
+    issuers: (idp) => ['https://unrelated.example', `${idp.issuer}/`],
+  })
+  // The id the access-token check made, from the configured spelling; the
+  // tokens' own `iss` has none.
+  const login = setup.login()
+  login.principal.id = userId(`${setup.idp.issuer}/`, 'alice')
+  const link = await setup.connect.link(login)
+  const visit = await setup.browser.connect(link.url)
+  assert.equal(visit.response.status, 200, visit.body)
+  assert.match(visit.body, /You are signed in to files/)
+})
+
+test('a link whose issuer the server no longer takes proves nobody', async (t) => {
+  const setup = await setUp(t, {
+    issuers: () => ['https://unrelated.example'],
+  })
+  const visit = await setup.browser.connect(
+    (await setup.connect.link(setup.login())).url,
+  )
+  assert.equal(visit.response.status, 502)
+  assert.match(visit.body, /Could not confirm who you are with/)
+  assert.match(
+    setup.lines.join('\n'),
+    /could not confirm who signed in: http:\/\/127\.0\.0\.1:\d+ is no longer an issuer the server's "jwt" takes/,
+  )
+  assert.equal(setup.starts, 0)
 })

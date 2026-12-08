@@ -134,7 +134,11 @@ const setUp = async (t: TestContext, another?: Setup): Promise<Setup> => {
         (site = page.site({
           server,
           baseUrl: BASE,
-          jwt: { algorithms: ['ES256'], clockSkew: 60_000 },
+          jwt: {
+            issuers: [idp.issuer],
+            algorithms: ['ES256'],
+            clockSkew: 60_000,
+          },
           tokenDir: join(dir, 'oauth'),
           start: (user, challenge) =>
             latest.get(`${server}\0${user.id}`)!.connectLogin(challenge),

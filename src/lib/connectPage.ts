@@ -6,7 +6,11 @@ import type { OidcSettings, PrincipalClaims } from '../config/jwtSettings.js'
 import type { InboundJwt } from './inboundAuth.js'
 import type { Logger } from '../types.js'
 import { clientFor, forgetClient, type ClientNeeds } from './oauthClient.js'
-import { authServerMetadata, type AuthServer } from './oauthDiscovery.js'
+import {
+  authServerMetadata,
+  sameIssuer,
+  type AuthServer,
+} from './oauthDiscovery.js'
 import {
   FileOAuthStorage,
   OAuthConflictError,
@@ -20,7 +24,7 @@ import { OAuthLoginError } from './oauthLogin.js'
 import {
   identityOf,
   identityUrl,
-  type IdentityError,
+  IdentityError,
   type IdentityRequest,
 } from './oidcLogin.js'
 import type { Refusal } from './hooks.js'
@@ -100,7 +104,7 @@ export class ConnectPage {
     baseUrl: string
     jwt: Pick<
       InboundJwt,
-      'oidc' | 'algorithms' | 'clockSkew' | 'principalClaims'
+      'issuers' | 'oidc' | 'algorithms' | 'clockSkew' | 'principalClaims'
     >
     tokenDir?: string
     start: ConnectSite['start']
@@ -114,6 +118,7 @@ export class ConnectPage {
     const site: ConnectSite = {
       server,
       base: baseUrl.replace(/\/+$/, ''),
+      issuers: jwt.issuers,
       oidc: jwt.oidc,
       algorithms: jwt.algorithms,
       clockSkew: jwt.clockSkew,
@@ -457,6 +462,16 @@ export class ConnectPage {
     let principal: string
     let request: IdentityRequest | undefined
     try {
+      // The issuer the link's access token matched, as configured: the
+      // principal is made from it, as that token's was.
+      const issuer = site.issuers.find((one) =>
+        sameIssuer(one, value.principal.issuer),
+      )
+      if (issuer === undefined)
+        throw new IdentityError(
+          'failed',
+          `${value.principal.issuer} is no longer an issuer the server's "jwt" takes`,
+        )
       request = await this.identityRequest(
         site,
         value.principal.issuer,
@@ -465,6 +480,7 @@ export class ConnectPage {
       )
       ;({ principal } = await identityOf(request, params, {
         ...site,
+        issuer,
         principalClaim: site.principalClaims?.idToken,
       }))
     } catch (error) {
@@ -1010,6 +1026,8 @@ interface ConnectSite {
   server: string
   /** The URL people reach the gateway at (`baseUrl`), without a last /. */
   base: string
+  /** The issuers the server's `jwt` takes, as configured. */
+  issuers: string[]
   /** The gateway's own client at the issuer, if registered in advance. */
   oidc?: OidcSettings
   /** As the server's `jwt` checks access tokens: ID tokens are too. */

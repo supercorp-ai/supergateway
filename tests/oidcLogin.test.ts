@@ -18,7 +18,7 @@ import {
 // server on loopback, and every way its answer can fail to prove it.
 
 const REDIRECT = 'https://gw.example/.supergateway/oidc/callback'
-const CHECK = { algorithms: ['ES256'], clockSkew: 60_000 }
+const CHECK = { algorithms: ['ES256'], clockSkew: 60_000, issuer: '' }
 
 // The id a `jwt` server gives the principal of this issuer and subject,
 // worked out here as the README says, not by the gateway's code.
@@ -88,14 +88,29 @@ test('the sign-in asks for openid, with state, nonce and PKCE (S256)', async (t)
 
 test('who signed in is the principal a `jwt` server gives their tokens', async (t) => {
   const { as, request, answer } = await setUp(t)
-  assert.deepEqual(await identityOf(request, await answer(), CHECK), {
-    principal: principalOf(as.issuer, 'alice'),
-  })
+  assert.deepEqual(
+    await identityOf(request, await answer(), { ...CHECK, issuer: as.issuer }),
+    {
+      principal: principalOf(as.issuer, 'alice'),
+    },
+  )
   // Someone else, signed in at the same issuer.
   as.signedIn = 'bob'
-  assert.deepEqual(await identityOf(request, await answer(), CHECK), {
-    principal: principalOf(as.issuer, 'bob'),
-  })
+  assert.deepEqual(
+    await identityOf(request, await answer(), { ...CHECK, issuer: as.issuer }),
+    {
+      principal: principalOf(as.issuer, 'bob'),
+    },
+  )
+  // Made from the issuer as configured, however the ID token spells it: as
+  // the access-token check makes it.
+  assert.deepEqual(
+    await identityOf(request, await answer(), {
+      ...CHECK,
+      issuer: `${as.issuer}/`,
+    }),
+    { principal: principalOf(`${as.issuer}/`, 'bob') },
+  )
   // The code was exchanged with the verifier and redirect sent.
   const exchange = as.requests.filter((r) => r.path === '/token').at(-1)!
   const form = new URLSearchParams(exchange.body)
@@ -119,21 +134,29 @@ test('with "principalClaim", the claim it names is who signed in: Entra’s oid,
   assert.deepEqual(
     await identityOf(entra, await answer(entra), {
       ...CHECK,
+      issuer: as.issuer,
       principalClaim: 'oid',
     }),
     { principal: principalOf(as.issuer, 'alice-oid') },
   )
   // Without it, the subject is `sub`, as before.
-  assert.deepEqual(await identityOf(request, await answer(), CHECK), {
-    principal: principalOf(as.issuer, 'alice-pairwise-for-this-app'),
-  })
+  assert.deepEqual(
+    await identityOf(request, await answer(), { ...CHECK, issuer: as.issuer }),
+    {
+      principal: principalOf(as.issuer, 'alice-pairwise-for-this-app'),
+    },
+  )
   // A token that names no such claim, or not as a string, proves nobody.
   for (const missing of [undefined, '', 7]) {
     as.options.idTokenChange = (claims) => {
       claims.oid = missing
     }
     await refused(
-      identityOf(request, await answer(), { ...CHECK, principalClaim: 'oid' }),
+      identityOf(request, await answer(), {
+        ...CHECK,
+        issuer: as.issuer,
+        principalClaim: 'oid',
+      }),
       'failed',
       /names no oid, the claim "principalClaim" names users by$/,
     )
@@ -149,7 +172,10 @@ test('a confidential client authenticates the exchange', async (t) => {
     client: { clientId: 'web', clientSecret: 's3cret' },
   }
   assert.deepEqual(
-    await identityOf(confidential, await answer(confidential), CHECK),
+    await identityOf(confidential, await answer(confidential), {
+      ...CHECK,
+      issuer: as.issuer,
+    }),
     { principal: principalOf(as.issuer, 'alice') },
   )
 })
@@ -356,7 +382,10 @@ test('among several audiences, the token must have been issued to this client (a
     claims.azp = 'web'
   }
   assert.deepEqual(
-    await identityOf(several.request, await several.answer(), CHECK),
+    await identityOf(several.request, await several.answer(), {
+      ...CHECK,
+      issuer: several.as.issuer,
+    }),
     { principal: principalOf(several.as.issuer, 'alice') },
   )
 })
@@ -382,8 +411,10 @@ test('an issuer written with a trailing slash is the same issuer', async (t) => 
       claims.iss = `${claims.iss}/`
     },
   })
-  // Its principal is its tokens' `iss`, as a `jwt` server's is.
-  assert.deepEqual(await identityOf(request, await answer(), CHECK), {
-    principal: principalOf(`${as.issuer}/`, 'alice'),
-  })
+  // It checks out; its principal is made from the issuer as configured,
+  // not as the token spells it, as a `jwt` server's is.
+  assert.deepEqual(
+    await identityOf(request, await answer(), { ...CHECK, issuer: as.issuer }),
+    { principal: principalOf(as.issuer, 'alice') },
+  )
 })

@@ -81,6 +81,13 @@ export async function identityOf(
   request: IdentityRequest,
   params: URLSearchParams,
   check: {
+    /**
+     * The configured issuer the user's access tokens are checked against:
+     * the principal is made from it, as the access-token check makes it,
+     * so that how either token spells the issuer does not change who
+     * someone is.
+     */
+    issuer: string
     algorithms: string[]
     clockSkew: number
     /** The claim naming the user, if not `sub`. */
@@ -165,7 +172,7 @@ export async function identityOf(
       'failed',
       `The ID token ${server.issuer} sent names no ${claim}, the claim "principalClaim" names users by`,
     )
-  return { principal: userId(payload.iss!, subject) }
+  return { principal: userId(check.issuer, subject) }
 }
 
 // The issuer's published keys, fetched for this sign-in: one is rare

@@ -27,6 +27,8 @@ import {
   FileOAuthStorage,
   OAuthConflictError,
   OAuthStorageError,
+  recordId,
+  type OAuthRecord,
   type OAuthStorage,
 } from '../src/lib/oauthStorage.js'
 import {
@@ -51,6 +53,24 @@ const setUp = async (t: TestContext, options: OAuthServerOptions = {}) => {
   const { authServer } = await discover(new URL(as.resource))
   as.requests.length = 0
   return { as, authServer, storage: new FileOAuthStorage(join(dir, 'oauth')) }
+}
+// Rewrites the record as a later version would write it: a format this one
+// can't read.
+const newer = (storage: FileOAuthStorage, record: OAuthRecord) => {
+  const base = `${record.kind}-${recordId(record).slice(0, 32)}`
+  for (const name of readdirSync(storage.dir).filter((one) =>
+    one.startsWith(base),
+  )) {
+    const path = join(storage.dir, name)
+    writeFileSync(
+      path,
+      JSON.stringify({
+        ...JSON.parse(readFileSync(path, 'utf8')),
+        format: 2,
+        requires: ['somethingNew'],
+      }),
+    )
+  }
 }
 const registrations = (as: { requests: Array<{ path: string }> }) =>
   as.requests.filter((one) => one.path === '/register')
@@ -491,6 +511,15 @@ test('a store of another kind keeps what it can’t use in memory too, one regis
     first.clientId,
   )
   assert.equal(registrations(as).length, 2)
+  // A device login has no redirect to say.
+  const warned: string[] = []
+  await clientFor(
+    authServer,
+    { warn: (message) => warned.push(message) },
+    { grantTypes: ['urn:ietf:params:oauth:grant-type:device_code'] },
+    store,
+  )
+  assert.match(warned[0], /the one kept for logins without a redirect was/)
 })
 
 test('a registration in memory whose secret has run out, or is about to, is made again', async (t) => {
@@ -949,6 +978,13 @@ test('a registration is kept under its issuer without a trailing slash, and one 
   // Where one is kept as before, its lock is taken to move it.
   await clientFor(authServer, {}, needs, spied)
   assert.deepEqual(locked, [authServer.issuer])
+  // One kept as before that this version can't read is left as it is: a
+  // login uses the one under the key, and forgetting that one leaves it.
+  newer(storage, earlier)
+  assert.deepEqual(await clientFor(authServer, {}, needs, storage), made)
+  await forgetClient(authServer, needs, storage, made.clientId)
+  assert.equal(await storage.read(now), undefined)
+  await assert.rejects(storage.read(earlier), /newer supergateway/)
   // One kept in memory is found by the key without the slash too.
   const store = {
     read: async () => {

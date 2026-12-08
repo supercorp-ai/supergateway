@@ -22,6 +22,7 @@ import {
   defaultOAuthDir,
   FileOAuthStorage,
   OAuthConflictError,
+  recordId,
   type OAuthRecord,
 } from '../src/lib/oauthStorage.js'
 import {
@@ -143,6 +144,25 @@ const setUp = async (t: TestContext, o: Options = {}): Promise<SetUp> => {
     opened,
     logs,
     dir,
+  }
+}
+
+// Rewrites the record as a later version would write it: a format this one
+// can't read.
+const newer = (storage: FileOAuthStorage, record: OAuthRecord) => {
+  const base = `${record.kind}-${recordId(record).slice(0, 32)}`
+  for (const name of readdirSync(storage.dir).filter((one) =>
+    one.startsWith(base),
+  )) {
+    const path = join(storage.dir, name)
+    writeFileSync(
+      path,
+      JSON.stringify({
+        ...JSON.parse(readFileSync(path, 'utf8')),
+        format: 2,
+        requires: ['somethingNew'],
+      }),
+    )
   }
 }
 
@@ -781,6 +801,15 @@ test('a grant kept under the issuer spelled with its trailing slash, as before, 
       }),
   })
   assert.equal(got.issuer, setup.as.issuer)
+  // One kept as before that this version can't read stays as it is, and
+  // the one under the key is used.
+  await setup.storage.write(earlier, kept.value, 0)
+  newer(setup.storage, earlier)
+  setup.auth['found'] = undefined
+  const opened = setup.opened.length
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  assert.equal(setup.opened.length, opened)
+  await assert.rejects(setup.storage.read(earlier), /newer supergateway/)
 })
 
 test('a challenge is read as RFC 6750 writes it', () => {

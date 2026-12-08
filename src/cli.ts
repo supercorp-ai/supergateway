@@ -16,9 +16,30 @@ export const defaultSessionTimeout = 30 * 60 * 1000
  * makes first.
  */
 export function parseCli(args: string[], { library = false } = {}) {
-  const argv = cli(args).exitProcess(!library).parseSync()
+  const parser = cli(args).exitProcess(!library)
+  if (!library) parser.fail(refuse)
+  const argv = parser.parseSync()
   argv.outputTransport ??= defaultOutputTransport(argv)
   return argv
+}
+
+type Parser = ReturnType<typeof cli>
+
+/**
+ * What yargs prints when it refuses a command line, then exit 1. yargs makes
+ * stderr blocking before it exits only at a terminal; through a pipe on macOS
+ * the exit cut off the end of the help, and with it the reason.
+ */
+function refuse(message: string, _error: unknown, parser: Parser) {
+  const handle = (
+    process.stderr as { _handle?: { setBlocking?: (on: boolean) => void } }
+  )._handle
+  handle?.setBlocking?.(true)
+  parser.showHelp('error')
+  console.error()
+  // An error a coerce throws arrives as its message too.
+  console.error(message)
+  process.exit(1)
 }
 
 /**

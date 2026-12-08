@@ -267,12 +267,12 @@ for (const variant of VARIANTS)
       assert.equal(
         shell(
           image,
-          'echo "$SUPERGATEWAY_TOKEN_DIR"; stat -c %U:%a /var/lib/supergateway',
+          'echo "$SUPERGATEWAY_OAUTH_DIR"; stat -c %U:%a /var/lib/supergateway',
         ),
         '/var/lib/supergateway/oauth\nnode:700\n',
       )
       assert.equal(
-        shell(image, 'mkdir "$SUPERGATEWAY_TOKEN_DIR" && echo ok'),
+        shell(image, 'mkdir "$SUPERGATEWAY_OAUTH_DIR" && echo ok'),
         'ok\n',
       )
       assert.equal(
@@ -285,7 +285,7 @@ for (const variant of VARIANTS)
           'sh',
           image,
           '-c',
-          'mkdir "$SUPERGATEWAY_TOKEN_DIR" && echo ok',
+          'mkdir "$SUPERGATEWAY_OAUTH_DIR" && echo ok',
         ]),
         'ok\n',
       )

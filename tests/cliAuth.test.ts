@@ -44,7 +44,7 @@ const printed = (args: string[], env: Record<string, string> = {}) => {
 
 test('without an --oauth or --jwt flag there is neither, and nothing is said', () => {
   assert.deepEqual(read(remote), { warnings: [] })
-  assert.deepEqual(read([...remote, '--tokenDir', '/t']), { warnings: [] })
+  assert.deepEqual(read([...remote, '--oauthDir', '/t']), { warnings: [] })
   const resolved = resolve(remote)
   assert.ok('run' in resolved && 'argv' in resolved.run)
   assert.equal(resolved.run.argv.signIn, undefined)
@@ -71,7 +71,7 @@ test('each --oauth<Field> is that field of "oauth", and turns it on', () => {
     'https://mcp.example',
     '--oauthCallbackPort',
     '9000',
-    '--tokenDir',
+    '--oauthDir',
     '/srv/tokens',
   ]
   const written = {
@@ -86,12 +86,12 @@ test('each --oauth<Field> is that field of "oauth", and turns it on', () => {
   assert.ok(!('error' in auth))
   assert.deepEqual(auth.oauthAsWritten, written)
   assert.deepEqual(auth.oauth!.settings, written)
-  // Named by its URL, as `supergateway login <url>` names it.
+  // Named by its URL, as `supergateway oauth login <url>` names it.
   assert.equal(auth.oauth!.server, 'https://mcp.example/mcp')
-  assert.equal(auth.oauth!.tokenDir, '/srv/tokens')
+  assert.equal(auth.oauth!.oauthDir, '/srv/tokens')
   assert.deepEqual(auth.oauth!.problems, [])
   const file = printed(args)
-  assert.equal(file.tokenDir, '/srv/tokens')
+  assert.equal(file.oauthDir, '/srv/tokens')
   assert.deepEqual(file.mcpServers.default.oauth, written)
   // What runs is what was read.
   const resolved = resolve(args)
@@ -448,22 +448,22 @@ test('beside --config, an --oauth or --jwt flag is ignored, as it was before the
     assert.equal(resolved.run.argv?.signIn, undefined)
     assert.equal(resolved.run.argv?.jwt, undefined)
   }
-  // A server flag is still refused, and --tokenDir is the gateway's.
+  // A server flag is still refused, and --oauthDir is the gateway's.
   assert.ok('error' in fromFile(['--config', 'f.json', '--stateful']))
-  const kept = fromFile(['--config', 'f.json', '--tokenDir', '/kept'])
+  const kept = fromFile(['--config', 'f.json', '--oauthDir', '/kept'])
   assert.ok('run' in kept)
   assert.deepEqual(kept.warnings, [])
 })
 
-test('an empty --tokenDir is refused, as an empty "tokenDir" in a file is', () => {
+test('an empty --oauthDir is refused, as an empty "oauthDir" in a file is', () => {
   for (const args of [
-    [...remote, '--oauth', '--tokenDir='],
-    [...remote, '--tokenDir', ''],
-    ['--config', 'f.json', '--tokenDir='],
+    [...remote, '--oauth', '--oauthDir='],
+    [...remote, '--oauthDir', ''],
+    ['--config', 'f.json', '--oauthDir='],
   ])
     assert.deepEqual(resolve(args), {
       warnings: [],
-      error: 'Error: --tokenDir: Expected a non-empty string',
+      error: 'Error: --oauthDir: Expected a non-empty string',
     })
 })
 

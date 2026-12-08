@@ -20,7 +20,7 @@ OAuth sign-ins are kept on the tokens volume, in
 one the browser ends at; --oauthLoginMethod device signs in with a code
 instead, where the server offers it):
 
-  kubectl exec -it --namespace {{ .Release.Namespace }} deployment/{{ include "supergateway.fullname" . }} -- supergateway login <server> --config /etc/supergateway/config.json --oauthLoginMethod paste
+  kubectl exec -it --namespace {{ .Release.Namespace }} deployment/{{ include "supergateway.fullname" . }} -- supergateway oauth login <server> --config /etc/supergateway/config.json --oauthLoginMethod paste
 {{- if and (gt (int .Values.replicaCount) 1) (include "supergateway.tokenClaim" .) (not (has "ReadWriteMany" .Values.tokenStorage.accessModes)) }}
 
 replicaCount is {{ .Values.replicaCount }}, but the chart's token claim is not ReadWriteMany:

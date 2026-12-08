@@ -107,8 +107,8 @@ export interface SupergatewayFlags {
   oauthScopes?: string
   oauthResource?: string
   oauthCallbackPort?: number
-  /** `--tokenDir`: where OAuth logins are kept. */
-  tokenDir?: string
+  /** `--oauthDir`: where OAuth logins are kept. */
+  oauthDir?: string
   /** `--jwtIssuer` and `--jwtAudience` of `jwt` (see `SupergatewayJwtConfig`). */
   jwtIssuer?: string
   jwtAudience?: string
@@ -225,7 +225,7 @@ export interface SupergatewayConfig extends SupergatewayEndpointConfig {
   /** Defaults for every remote server's sign-in, and turns it on for them. */
   oauth?: boolean | SupergatewayOAuthConfig
   /** Where sign-ins are kept, if not the user's own config directory. */
-  tokenDir?: string
+  oauthDir?: string
   mcpServers: Record<string, SupergatewayServerConfig>
   [clientOnlyKey: string]: unknown
 }

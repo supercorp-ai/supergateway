@@ -49,7 +49,7 @@ const given_ = (given: Set<string>, flags: object) =>
 
 /**
  * The `oauth` the command line writes, as a file would, and what it ignores.
- * `supergateway login` gives only its `--oauth` flags as `given`.
+ * `supergateway oauth login` gives only its `--oauth` flags as `given`.
  */
 export function oauthWritten(
   argv: Record<string, unknown>,
@@ -128,7 +128,7 @@ const flagAt = (path: (string | number)[]) =>
 class CliAuthError extends Error {}
 
 // The server a command line signs in to is named by its URL, as
-// `supergateway login <url>` names it. One that can't be read is refused
+// `supergateway oauth login <url>` names it. One that can't be read is refused
 // as the gateway starts; meanwhile it is named as given.
 const serverName = (url: string) => {
   try {
@@ -195,7 +195,7 @@ export function authFromCli(
       oauth: {
         ...block,
         server: serverName(remote),
-        tokenDir: argv.tokenDir,
+        oauthDir: argv.oauthDir,
       },
       oauthAsWritten: written,
     }

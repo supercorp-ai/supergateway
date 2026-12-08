@@ -42,7 +42,7 @@ import {
   type LoginPrompt,
 } from './oauthLogin.js'
 import {
-  tokenDirOf,
+  oauthDirOf,
   FileOAuthStorage,
   OAuthStorageError,
   racing,
@@ -104,7 +104,7 @@ interface Running {
   told(prompt: LoginPrompt): void
 }
 
-/** How `supergateway login` signs in, beside what is configured. */
+/** How `supergateway oauth login` signs in, beside what is configured. */
 export interface CommandLogin {
   method: LoginMethod
   /** paste: what the user pastes. */
@@ -121,10 +121,10 @@ export interface CommandLogin {
   sse?: boolean
 }
 
-/** How `supergateway logout` asks the server which login is its. */
+/** How `supergateway oauth logout` asks the server which login is its. */
 export type Probe = Pick<CommandLogin, 'send' | 'signal' | 'sse'>
 
-/** What `supergateway login` got. */
+/** What `supergateway oauth login` got. */
 export interface LoggedIn {
   issuer: string
   resource: string
@@ -134,7 +134,7 @@ export interface LoggedIn {
   expiresAt?: number
 }
 
-/** What `supergateway logout` did. */
+/** What `supergateway oauth logout` did. */
 export interface LoggedOut {
   /** Records removed: a grant, a login under way. */
   removed: number
@@ -199,13 +199,13 @@ export class UpstreamAuth {
   // each, and what the last one said.
   private failures = 0
   private failedWith?: string
-  // How the server asked for a login, when `supergateway login` asked it.
+  // How the server asked for a login, when `supergateway oauth login` asked it.
   private asked?: Challenge
 
   constructor(private readonly options: UpstreamAuthOptions) {
     const { oauth, headers } = options
     this.storage =
-      options.storage ?? new FileOAuthStorage(tokenDirOf(oauth.tokenDir))
+      options.storage ?? new FileOAuthStorage(oauthDirOf(oauth.oauthDir))
     this.problems = [...oauth.problems]
     this.perUser = oauth.settings.tokenSharing === 'user'
     const major = Number((options.node ?? process.versions.node).split('.')[0])
@@ -221,7 +221,7 @@ export class UpstreamAuth {
       )
     if (oauth.settings.loginMethod === 'paste')
       this.pasteProblem.push(
-        '"loginMethod": "paste" needs a terminal to paste into, which a running gateway does not read: use "print", "browser" or "device", or sign in first with `supergateway login`',
+        '"loginMethod": "paste" needs a terminal to paste into, which a running gateway does not read: use "print", "browser" or "device", or sign in first with `supergateway oauth login`',
       )
   }
 
@@ -729,7 +729,7 @@ export class UpstreamAuth {
   }
 
   /**
-   * Signs in now, whatever is kept, as `supergateway login` does. The
+   * Signs in now, whatever is kept, as `supergateway oauth login` does. The
    * server is asked how it wants to be signed in to, as a gateway's first
    * request finds out, so the grant is the one a running gateway then uses.
    * A client that is its own account gets a new token.
@@ -765,7 +765,7 @@ export class UpstreamAuth {
   }
 
   /**
-   * Signs out, as `supergateway logout` does: the grant's tokens are
+   * Signs out, as `supergateway oauth logout` does: the grant's tokens are
    * revoked where the server offers it, then the grant and any login under
    * way are removed, whatever they hold. If the server cannot say which
    * grant is its (it cannot be reached, cannot answer now, no longer asks,
@@ -790,7 +790,7 @@ export class UpstreamAuth {
         warnings: [
           removed
             ? `${why}: the logins kept for ${where} are removed without being revoked`
-            : `${why}: no login is kept for ${where}; any kept for this server under another resource stays: log out again once it can be asked, or take it out of the config file and run supergateway logout --prune --config file --tokenDir dir`,
+            : `${why}: no login is kept for ${where}; any kept for this server under another resource stays: log out again once it can be asked, or take it out of the config file and run supergateway oauth logout --prune --config file --oauthDir dir`,
         ],
       }
     }
@@ -815,10 +815,10 @@ export class UpstreamAuth {
     return { removed, warnings }
   }
 
-  // Why `supergateway login` and `logout` leave a server that signs in
+  // Why `supergateway oauth login` and `logout` leave a server that signs in
   // each user alone.
   private ownEach() {
-    return `${this.options.oauth.server} signs in each user with their own account ("tokenSharing": "user"), through the gateway's connect page: supergateway login and logout are for the gateway's own`
+    return `${this.options.oauth.server} signs in each user with their own account ("tokenSharing": "user"), through the gateway's connect page: supergateway oauth login and logout are for the gateway's own`
   }
 
   // Whether a grant may be kept for this server, found without asking

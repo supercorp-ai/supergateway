@@ -119,7 +119,7 @@ export interface GatewaySettings {
   /** The gateway's own health endpoints, as `--healthEndpoint`. */
   healthEndpoint?: string[]
   /** Where sign-ins to remote servers are kept, if not the user's own. */
-  tokenDir?: string
+  oauthDir?: string
 }
 
 export interface Config {
@@ -130,7 +130,8 @@ export interface Config {
   oauthAsWritten?: unknown
   /**
    * The top level's `oauth`, already in every remote entry's: kept for
-   * `supergateway login <url>`, which signs in to a server no entry names.
+   * `supergateway oauth login <url>`, which signs in to a server no entry
+   * names.
    */
   oauth?: OAuthBlock | false
 }

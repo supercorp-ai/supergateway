@@ -53,7 +53,7 @@ const configFor = (
   writeFileSync(
     file,
     JSON.stringify({
-      tokenDir: setup.tokens,
+      oauthDir: setup.tokens,
       mcpServers: {
         remote: {
           url: `${setup.mcp.origin}/${type === 'sse' ? 'sse' : 'mcp'}`,

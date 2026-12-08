@@ -59,7 +59,7 @@ export const LIBRARY_FLAGS = [
   'oauthScopes',
   'oauthResource',
   'oauthCallbackPort',
-  'tokenDir',
+  'oauthDir',
   'jwtIssuer',
   'jwtAudience',
 ] as const satisfies readonly (keyof SupergatewayFlags)[]

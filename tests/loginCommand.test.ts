@@ -24,7 +24,8 @@ import {
   EXIT,
   exitCodeOf,
   reaching,
-  runLoginCommand,
+  OAUTH_USAGE,
+  runOAuthCommand,
   USAGE,
   type CommandIo,
 } from '../src/loginCommand.js'
@@ -38,7 +39,7 @@ import {
   type GuardedMcpServer,
 } from './helpers/guarded-mcp-server.js'
 
-// `supergateway login` and `supergateway logout`, run in this process with
+// `supergateway oauth login` and `oauth logout`, run in this process with
 // what they read and write given to them: a real authorization server and
 // a real MCP server that wants its token.
 
@@ -83,7 +84,7 @@ const setUp = async (
     config,
     JSON.stringify(
       o.config ?? {
-        tokenDir: tokens,
+        oauthDir: tokens,
         mcpServers: {
           remote: {
             url: `${mcp.origin}/mcp`,
@@ -160,7 +161,7 @@ const run = (
     fetch: o.fetch,
   }
   return {
-    code: runLoginCommand(args, io),
+    code: runOAuthCommand(args, io),
     said: () => said,
     type: (line) => stdin.write(`${line}\n`),
     opened,
@@ -200,7 +201,7 @@ test('login asks the server how it wants to be signed in to, then for the scopes
   writeFileSync(
     setup.config,
     JSON.stringify({
-      tokenDir: setup.tokens,
+      oauthDir: setup.tokens,
       mcpServers: {
         remote: {
           url: `${setup.mcp.origin}/mcp`,
@@ -279,7 +280,7 @@ test('--oauthLoginMethod paste reads the address back, so with no terminal it ex
   writeFileSync(
     setup.config,
     JSON.stringify({
-      tokenDir: setup.tokens,
+      oauthDir: setup.tokens,
       mcpServers: {
         remote: {
           url: `${setup.mcp.origin}/mcp`,
@@ -304,7 +305,7 @@ test('--oauthLoginMethod browser or print is used over the method the file sets'
     writeFileSync(
       setup.config,
       JSON.stringify({
-        tokenDir: setup.tokens,
+        oauthDir: setup.tokens,
         mcpServers: {
           remote: {
             url: `${setup.mcp.origin}/mcp`,
@@ -357,7 +358,7 @@ test('a login that needs an address pasted back, with no terminal, exits 3 havin
     writeFileSync(
       setup.config,
       JSON.stringify({
-        tokenDir: setup.tokens,
+        oauthDir: setup.tokens,
         mcpServers: {
           remote: {
             url: `${setup.mcp.origin}/mcp`,
@@ -380,7 +381,7 @@ test('a login that needs an address pasted back, with no terminal, exits 3 havin
   writeFileSync(
     setup.config,
     JSON.stringify({
-      tokenDir: setup.tokens,
+      oauthDir: setup.tokens,
       mcpServers: {
         remote: {
           url: `${setup.mcp.origin}/mcp`,
@@ -402,7 +403,7 @@ test("a URL without a file is signed in to with the gateway's --oauth flags, so 
   const one = run([
     'login',
     url,
-    '--tokenDir',
+    '--oauthDir',
     setup.tokens,
     '--oauthClientId',
     'gw',
@@ -416,7 +417,7 @@ test("a URL without a file is signed in to with the gateway's --oauth flags, so 
   assert.match(one.said(), new RegExp(`for ${url}: open `))
   // A client with its secret from the environment, as the gateway takes it.
   const svc = run(
-    ['login', url, '--tokenDir', setup.tokens, '--oauthClientId', 'svc'],
+    ['login', url, '--oauthDir', setup.tokens, '--oauthClientId', 'svc'],
     { env: { SUPERGATEWAY_OAUTH_CLIENT_SECRET: 's3cret' } },
   )
   assert.equal(await svc.code, EXIT.done, svc.said())
@@ -426,7 +427,7 @@ test("a URL without a file is signed in to with the gateway's --oauth flags, so 
   const off = run([
     'login',
     url,
-    '--tokenDir',
+    '--oauthDir',
     setup.tokens,
     '--oauth=false',
     '--oauthClientId',
@@ -442,7 +443,7 @@ test("a URL without a file is signed in to with the gateway's --oauth flags, so 
   const visible = run([
     'login',
     url,
-    '--tokenDir',
+    '--oauthDir',
     setup.tokens,
     '--oauthClientId',
     'svc',
@@ -459,7 +460,7 @@ test("a URL without a file is signed in to with the gateway's --oauth flags, so 
   const wrong = run([
     'login',
     url,
-    '--tokenDir',
+    '--oauthDir',
     setup.tokens,
     '--oauthCallbackPort',
     'x',
@@ -499,7 +500,7 @@ test('a server that cannot be reached exits 75; one with nothing to sign in to, 
     })
   })
   const gone = run(['login', `http://127.0.0.1:${closed}/mcp`], {
-    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+    env: { SUPERGATEWAY_OAUTH_DIR: setup.tokens },
   })
   assert.equal(await gone.code, EXIT.tryLater, gone.said())
   assert.match(
@@ -511,7 +512,7 @@ test('a server that cannot be reached exits 75; one with nothing to sign in to, 
   const bare = await startOAuthServer({ prm: 'none', metadata: 'none' })
   t.after(() => bare.close())
   const open = run(['login', `${bare.origin}/open`], {
-    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+    env: { SUPERGATEWAY_OAUTH_DIR: setup.tokens },
   })
   assert.equal(await open.code, EXIT.failed, open.said())
   assert.equal(
@@ -525,7 +526,7 @@ test('login by URL uses the entry with that URL, or else the top level’s setti
   writeFileSync(
     setup.config,
     JSON.stringify({
-      tokenDir: setup.tokens,
+      oauthDir: setup.tokens,
       oauth: { loginMethod: 'device' },
       mcpServers: {
         remote: {
@@ -562,7 +563,7 @@ test('login by URL uses the entry with that URL, or else the top level’s setti
 test('login by URL with no file signs in with defaults, kept where the gateway keeps them', async (t) => {
   const setup = await setUp(t, { as: { registration: true } })
   const one = run(['login', `${setup.mcp.origin}/mcp`], {
-    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+    env: { SUPERGATEWAY_OAUTH_DIR: setup.tokens },
   })
   assert.equal(await one.code, EXIT.done, one.said())
   // A client it registered (no clientId was given).
@@ -593,7 +594,7 @@ test('a combined entry’s server is named entry/server', async (t) => {
   )
   writeFileSync(setup.config, text)
   const one = run(['login', 'both/inner', '--config', setup.config], {
-    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+    env: { SUPERGATEWAY_OAUTH_DIR: setup.tokens },
   })
   assert.equal(await one.code, EXIT.done, one.said())
   assert.match(one.said(), /for both\/inner:/)
@@ -678,15 +679,21 @@ test('a file that cannot be read or used exits 1, saying why', async (t) => {
 
 test('what the command line gets wrong is said with how to use it', async (t) => {
   const cases: Array<[string[], string]> = [
-    [['login'], 'login takes one server: its name in --config, or its URL'],
+    [
+      ['login'],
+      'oauth login takes one server: its name in --config, or its URL',
+    ],
     [
       ['login', 'a', 'b'],
-      'login takes one server: its name in --config, or its URL',
+      'oauth login takes one server: its name in --config, or its URL',
     ],
-    [['logout'], 'logout takes one server: its name in --config, or its URL'],
+    [
+      ['logout'],
+      'oauth logout takes one server: its name in --config, or its URL',
+    ],
     [['login', 'a', '--nope'], 'Unknown option --nope'],
     [['login', 'a', '--oauthFoo', 'x'], 'Unknown option --oauthFoo'],
-    [['login', 'a', '--tokenDir='], '--tokenDir: Expected a non-empty string'],
+    [['login', 'a', '--oauthDir='], '--oauthDir: Expected a non-empty string'],
     [
       ['login', 'a', '--config', 'f', '--oauthClientId', 'x'],
       '--oauthClientId is for a URL signed in to without --config: set "oauth" in the file instead',
@@ -697,7 +704,7 @@ test('what the command line gets wrong is said with how to use it', async (t) =>
     ],
     [
       ['logout', 'a', '--oauthLoginMethod', 'paste'],
-      '--oauthLoginMethod is for login',
+      '--oauthLoginMethod is for oauth login',
     ],
     [
       ['login', 'a', '--oauthLoginMethod', 'hosted'],
@@ -705,15 +712,15 @@ test('what the command line gets wrong is said with how to use it', async (t) =>
     ],
     [['login', 'a', '--noBrowser'], 'Unknown option --noBrowser'],
     [['login', 'a', '--deviceCode'], 'Unknown option --deviceCode'],
-    [['login', 'a', '--prune'], '--prune is for logout'],
+    [['login', 'a', '--prune'], '--prune is for oauth logout'],
     [
       ['logout', 'a', '--prune', '--config', 'f'],
       '--prune removes the logins of every server not in the file: name none',
     ],
     [['logout', '--prune'], '--prune needs --config'],
-    [['login', 'a', '--user', 'i', 's'], '--user is for logout'],
-    [['login', 'a', '--principal', 'p'], '--principal is for logout'],
-    [['login', '--all'], '--all is for logout'],
+    [['login', 'a', '--user', 'i', 's'], '--user is for oauth logout'],
+    [['login', 'a', '--principal', 'p'], '--principal is for oauth logout'],
+    [['login', '--all'], '--all is for oauth logout'],
     [
       ['logout', 'a', '--user', 'i', 's', '--principal', 'p'],
       '--user and --principal name one user: give one',
@@ -736,7 +743,7 @@ test('what the command line gets wrong is said with how to use it', async (t) =>
       (principal) =>
         [
           ['logout', '--all', '--principal', principal],
-          '--principal takes a user\'s id, as hooks are given it ("user:" and 64 hex digits); without --user or --principal, logout removes the gateway\'s own logins',
+          '--principal takes a user\'s id, as hooks are given it ("user:" and 64 hex digits); without --user or --principal, oauth logout removes the gateway\'s own logins',
         ] as const,
     ),
     [
@@ -753,7 +760,7 @@ test('what the command line gets wrong is said with how to use it', async (t) =>
     ],
     [
       ['logout', '--principal', userId('i', 's')],
-      'logout takes one server: its name in --config, or its URL',
+      'oauth logout takes one server: its name in --config, or its URL',
     ],
   ]
   for (const [args, problem] of cases) {
@@ -766,15 +773,40 @@ test('what the command line gets wrong is said with how to use it', async (t) =>
     assert.equal(await one.code, EXIT.done)
     assert.equal(one.said(), USAGE)
   }
+  // The old flag is no longer the command's: unknown, as any other.
+  const old = run(['login', 'a', '--tokenDir', 'd'])
+  assert.equal(await old.code, EXIT.failed)
+  assert.equal(old.said(), `Error: Unknown option --tokenDir\n\n${USAGE}\n`)
 })
 
-test('logins are kept in --tokenDir, else the file’s tokenDir, else SUPERGATEWAY_TOKEN_DIR', async (t) => {
+test('oauth with no command, or one it does not know, says how to use it, as a usage error does', async () => {
+  for (const [args, said] of [
+    [[], 'Error: oauth takes a command: login or logout\n\n'],
+    [['status'], 'Error: Unknown command oauth status\n\n'],
+    [['Login'], 'Error: Unknown command oauth Login\n\n'],
+  ] as const) {
+    const one = run([...args])
+    assert.equal(await one.code, EXIT.failed, args.join(' '))
+    assert.equal(one.said(), `${said}${OAUTH_USAGE}`, args.join(' '))
+  }
+  for (const help of ['--help', '-h']) {
+    const one = run([help])
+    assert.equal(await one.code, EXIT.done)
+    assert.equal(one.said(), OAUTH_USAGE)
+  }
+  assert.match(
+    OAUTH_USAGE,
+    /^Usage:\n {2}supergateway oauth login .*\n {2}supergateway oauth logout /,
+  )
+})
+
+test('logins are kept in --oauthDir, else the file’s oauthDir, else SUPERGATEWAY_OAUTH_DIR, else the default; never SUPERGATEWAY_TOKEN_DIR', async (t) => {
   const setup = await setUp(t, { as: { clients: { svc: 's3cret' } } })
-  const write = (tokenDir?: string) =>
+  const write = (oauthDir?: string) =>
     writeFileSync(
       setup.config,
       JSON.stringify({
-        ...(tokenDir && { tokenDir }),
+        ...(oauthDir && { oauthDir }),
         mcpServers: {
           remote: {
             url: `${setup.mcp.origin}/mcp`,
@@ -791,11 +823,19 @@ test('logins are kept in --tokenDir, else the file’s tokenDir, else SUPERGATEW
     )
   const kept = async (dir: string) =>
     (await new FileOAuthStorage(dir).list('grant')).length
-  const [a, b, c] = ['a', 'b', 'c'].map((one) => join(setup.dir, one))
+  const [a, b, c, old, config] = ['a', 'b', 'c', 'old', 'config'].map((one) =>
+    join(setup.dir, one),
+  )
   write(b)
-  const env = { SUPERGATEWAY_TOKEN_DIR: c }
+  // SUPERGATEWAY_TOKEN_DIR is not read: an unknown variable, as any other.
+  const base = {
+    XDG_CONFIG_HOME: config,
+    APPDATA: config,
+    SUPERGATEWAY_TOKEN_DIR: old,
+  }
+  const env = { ...base, SUPERGATEWAY_OAUTH_DIR: c }
   const first = run(
-    ['login', 'remote', '--config', setup.config, '--tokenDir', a],
+    ['login', 'remote', '--config', setup.config, '--oauthDir', a],
     { env },
   )
   assert.equal(await first.code, EXIT.done, first.said())
@@ -807,6 +847,13 @@ test('logins are kept in --tokenDir, else the file’s tokenDir, else SUPERGATEW
   const third = run(['login', 'remote', '--config', setup.config], { env })
   assert.equal(await third.code, EXIT.done, third.said())
   assert.deepEqual([await kept(a), await kept(b), await kept(c)], [1, 1, 1])
+  // Else the default, in the user's config directory.
+  const fourth = run(['login', 'remote', '--config', setup.config], {
+    env: base,
+  })
+  assert.equal(await fourth.code, EXIT.done, fourth.said())
+  assert.equal(await kept(join(config, 'supergateway', 'oauth')), 1)
+  assert.equal(await kept(old), 0)
 })
 
 test('a client that is its own account logs in without anyone, and is refused with 4', async (t) => {
@@ -835,7 +882,7 @@ test('a client that is its own account logs in without anyone, and is refused wi
         .replace(/"clientSecret":"[^"]*"/, `"clientSecret":"${secret}"`),
     )
   configure('s3cret')
-  const env = { SUPERGATEWAY_TOKEN_DIR: setup.tokens }
+  const env = { SUPERGATEWAY_OAUTH_DIR: setup.tokens }
   // With no terminal: no one is asked anything.
   const one = run(
     [
@@ -883,7 +930,7 @@ test('settings that cannot work are said before anyone is asked, and exit 1', as
     },
   })
   const one = run(['login', 'remote', '--config', setup.config], {
-    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+    env: { SUPERGATEWAY_OAUTH_DIR: setup.tokens },
   })
   assert.equal(await one.code, EXIT.failed)
   assert.match(one.said(), /^Error: [^\n]+\n$/)
@@ -1040,7 +1087,7 @@ test('a server that cannot be asked has the logins kept for its URL removed, unr
   ]
   for (const one of [...mine, ...others])
     await setup.storage.write(one, grant, 0)
-  const env = { SUPERGATEWAY_TOKEN_DIR: setup.tokens }
+  const env = { SUPERGATEWAY_OAUTH_DIR: setup.tokens }
   // Its query is not part of what it is (and its value is not said).
   const out = run(['logout', `${url}?session=1`], { env })
   assert.equal(await out.code, EXIT.done, out.said())
@@ -1058,14 +1105,14 @@ test('a server that cannot be asked has the logins kept for its URL removed, unr
   assert.equal(await again.code, EXIT.done, again.said())
   assert.equal(
     again.said(),
-    `Warning: The MCP server at ${origin} answered 503: try again later: no login is kept for ${url}; any kept for this server under another resource stays: log out again once it can be asked, or take it out of the config file and run supergateway logout --prune --config file --tokenDir dir\nNothing removed for ${url}\n`,
+    `Warning: The MCP server at ${origin} answered 503: try again later: no login is kept for ${url}; any kept for this server under another resource stays: log out again once it can be asked, or take it out of the config file and run supergateway oauth logout --prune --config file --oauthDir dir\nNothing removed for ${url}\n`,
   )
   // A client that is its own account: its own client's, for what it asks.
   const asks = { scopes: 'read' }
   writeFileSync(
     setup.config,
     JSON.stringify({
-      tokenDir: setup.tokens,
+      oauthDir: setup.tokens,
       mcpServers: {
         remote: {
           url,
@@ -1239,7 +1286,7 @@ test('login and logout of a server that signs in each user say it is not theirs 
     writeFileSync(
       setup.config,
       JSON.stringify({
-        tokenDir: setup.tokens,
+        oauthDir: setup.tokens,
         baseUrl: 'https://gw.example',
         jwt: { issuer: setup.as.issuer },
         mcpServers: {
@@ -1266,7 +1313,7 @@ test('login and logout of a server that signs in each user say it is not theirs 
     0,
   )
   const ownEach =
-    'remote signs in each user with their own account ("tokenSharing": "user"), through the gateway\'s connect page: supergateway login and logout are for the gateway\'s own'
+    'remote signs in each user with their own account ("tokenSharing": "user"), through the gateway\'s connect page: supergateway oauth login and logout are for the gateway\'s own'
   const login = run(['login', 'remote', '--config', setup.config])
   assert.equal(await login.code, EXIT.failed)
   assert.equal(login.said(), `Error: ${ownEach}\n`)
@@ -1287,7 +1334,7 @@ test('logout --all --user removes one user’s logins of every server, revoking 
     '--user',
     setup.as.issuer,
     'alice',
-    '--tokenDir',
+    '--oauthDir',
     setup.tokens,
   ])
   assert.equal(await out.code, EXIT.done, out.said())
@@ -1329,7 +1376,7 @@ test('logout --all --user removes one user’s logins of every server, revoking 
     '--user',
     setup.as.issuer,
     'alice',
-    '--tokenDir',
+    '--oauthDir',
     setup.tokens,
   ])
   assert.equal(await again.code, EXIT.done)
@@ -1380,7 +1427,7 @@ test('logout of one server --principal removes that user’s logins and links fo
     '--all',
     '--principal',
     alice,
-    '--tokenDir',
+    '--oauthDir',
     setup.tokens,
   ])
   assert.equal(await other.code, EXIT.done, other.said())
@@ -1449,7 +1496,7 @@ test('a user’s logout warns of a login it could not revoke, and does not count
     '--all',
     '--principal',
     alice,
-    '--tokenDir',
+    '--oauthDir',
     setup.tokens,
   ])
   await delay(300)
@@ -1477,7 +1524,7 @@ test('a user’s logout the store cannot carry out exits 1, saying why', async (
     '--all',
     '--principal',
     alice,
-    '--tokenDir',
+    '--oauthDir',
     join(setup.dir, 'not-a-dir'),
   ])
   assert.equal(await out.code, EXIT.failed)
@@ -1592,7 +1639,7 @@ test('what the file is warned about is said; a token with no expiry is said with
   writeFileSync(
     setup.config,
     JSON.stringify({
-      tokenDir: setup.tokens,
+      oauthDir: setup.tokens,
       mcpServers: {
         remote: {
           url: `${setup.mcp.origin}/sse`,
@@ -1623,7 +1670,7 @@ test('a browser sent back to this machine at a configured address needs no termi
   writeFileSync(
     setup.config,
     JSON.stringify({
-      tokenDir: setup.tokens,
+      oauthDir: setup.tokens,
       mcpServers: {
         remote: {
           url: `${setup.mcp.origin}/mcp`,
@@ -1684,7 +1731,7 @@ test('logout removes a login under way too, and a revoke it cannot even try is a
   writeFileSync(
     setup.config,
     JSON.stringify({
-      tokenDir: setup.tokens,
+      oauthDir: setup.tokens,
       mcpServers: {
         remote: {
           url: `${setup.mcp.origin}/mcp`,
@@ -1754,7 +1801,7 @@ test('a server that does not ask for a token is signed in to at the authorizatio
   const bare = await startOAuthServer({ prm: 'none' })
   t.after(() => bare.close())
   const one = run(['login', `${bare.origin}/open`], {
-    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+    env: { SUPERGATEWAY_OAUTH_DIR: setup.tokens },
   })
   assert.equal(await one.code, EXIT.done, one.said())
   assert.match(one.said(), new RegExp(`Logged in to \\S+ at ${bare.issuer}`))
@@ -1788,7 +1835,7 @@ test('what the libraries log is said as a warning', async (t) => {
       .replace('TOKEN_URL', `${setup.as.issuer}/token`),
   )
   const one = run(['login', 'remote', '--config', setup.config], {
-    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+    env: { SUPERGATEWAY_OAUTH_DIR: setup.tokens },
   })
   assert.equal(await one.code, EXIT.done, one.said())
   assert.match(
@@ -1806,7 +1853,7 @@ test('logout --prune is refused but in a token directory given for the file, rem
   const home = join(setup.dir, 'home')
   const base = { XDG_CONFIG_HOME: home, APPDATA: home }
   const shared = join(home, 'supergateway', 'oauth')
-  // A file without tokenDir, naming nothing that signs in.
+  // A file without oauthDir, naming nothing that signs in.
   const file = join(setup.dir, 'bare.json')
   writeFileSync(
     file,
@@ -1833,7 +1880,7 @@ test('logout --prune is refused but in a token directory given for the file, rem
   // The environment's directory: often every gateway's on the host.
   const hosts = join(setup.dir, 'host-wide')
   await new FileOAuthStorage(hosts).write(gone, grant, 0)
-  const withEnv = { ...base, SUPERGATEWAY_TOKEN_DIR: hosts }
+  const withEnv = { ...base, SUPERGATEWAY_OAUTH_DIR: hosts }
   // The shared directory by a link to it, and, where the file system
   // ignores case, by another case.
   const linked = join(setup.dir, 'linked')
@@ -1845,25 +1892,25 @@ test('logout --prune is refused but in a token directory given for the file, rem
     [[], withEnv, hosts],
     // Given, but one of those by another name.
     [
-      ['--tokenDir', [home, 'supergateway', '.', 'oauth', ''].join(sep)],
+      ['--oauthDir', [home, 'supergateway', '.', 'oauth', ''].join(sep)],
       base,
       [home, 'supergateway', '.', 'oauth', ''].join(sep),
     ],
-    [['--tokenDir', linked], base, linked],
+    [['--oauthDir', linked], base, linked],
     [
-      ['--tokenDir', join(hosts, '..', 'host-wide')],
+      ['--oauthDir', join(hosts, '..', 'host-wide')],
       withEnv,
       join(hosts, '..', 'host-wide'),
     ],
     // One that is not there yet: by its path.
     [
-      ['--tokenDir', join(setup.dir, '.', 'not-yet', '')],
-      { ...base, SUPERGATEWAY_TOKEN_DIR: join(setup.dir, 'not-yet') },
+      ['--oauthDir', join(setup.dir, '.', 'not-yet', '')],
+      { ...base, SUPERGATEWAY_OAUTH_DIR: join(setup.dir, 'not-yet') },
       join(setup.dir, '.', 'not-yet', ''),
     ],
     ...(existsSync(cased)
       ? [
-          [['--tokenDir', cased], base, cased] as [
+          [['--oauthDir', cased], base, cased] as [
             string[],
             NodeJS.ProcessEnv,
             string,
@@ -1876,28 +1923,28 @@ test('logout --prune is refused but in a token directory given for the file, rem
     assert.equal(await out.code, EXIT.failed, out.said())
     assert.equal(
       out.said(),
-      `Error: --prune removes every login kept in its token directory that ${file} does not name, and ${dir} may be shared by every supergateway on this machine. Give this file its own: set "tokenDir" in it, or pass --tokenDir\n`,
+      `Error: --prune removes every login kept in its token directory that ${file} does not name, and ${dir} may be shared by every supergateway on this machine. Give this file its own: set "oauthDir" in it, or pass --oauthDir\n`,
     )
     assert.ok(await new FileOAuthStorage(shared).read(gone))
     assert.ok(await new FileOAuthStorage(hosts).read(gone))
   }
-  // A directory of its own, by --tokenDir or the file, the environment's
+  // A directory of its own, by --oauthDir or the file, the environment's
   // set or not.
   const own = (name: string) => join(setup.dir, name)
   const fileWithDir = join(setup.dir, 'own.json')
   writeFileSync(
     fileWithDir,
     JSON.stringify({
-      tokenDir: own('by-file'),
+      oauthDir: own('by-file'),
       mcpServers: { local: { command: 'node', args: ['server.js'] } },
     }),
   )
   for (const [dir, args, env] of [
-    [own('by-flag'), ['--config', file, '--tokenDir', own('by-flag')], base],
+    [own('by-flag'), ['--config', file, '--oauthDir', own('by-flag')], base],
     [own('by-file'), ['--config', fileWithDir], base],
     [
       own('by-flag-env'),
-      ['--config', file, '--tokenDir', own('by-flag-env')],
+      ['--config', file, '--oauthDir', own('by-flag-env')],
       withEnv,
     ],
   ] as const) {
@@ -1961,7 +2008,7 @@ test('a logout stopped while it asks the server fails, and keeps the login', asy
   const setup = await setUp(t)
   const silent = await answering(t)
   const record = await keptFor(setup, silent.url)
-  const env = { SUPERGATEWAY_TOKEN_DIR: setup.tokens }
+  const env = { SUPERGATEWAY_OAUTH_DIR: setup.tokens }
   const stop = new AbortController()
   const out = run(['logout', silent.url], { env, signal: stop.signal })
   for (let i = 0; i < 200 && !silent.methods.length; i++) await delay(10)
@@ -1990,7 +2037,7 @@ test('a server that does not answer in time is unreachable: logout removes its l
   const started = Date.now()
   // As the CLI runs it: with a signal of its own, not raised.
   const out = run(['logout', silent.url], {
-    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+    env: { SUPERGATEWAY_OAUTH_DIR: setup.tokens },
     requestTimeout: 200,
     signal: new AbortController().signal,
   })
@@ -2005,7 +2052,7 @@ test('a server that does not answer in time is unreachable: logout removes its l
   // A login, the same: try again later.
   const loginStarted = Date.now()
   const login = run(['login', silent.url], {
-    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+    env: { SUPERGATEWAY_OAUTH_DIR: setup.tokens },
     requestTimeout: 200,
   })
   assert.equal(await login.code, EXIT.tryLater, login.said())
@@ -2014,7 +2061,7 @@ test('a server that does not answer in time is unreachable: logout removes its l
 
 test('a server that answers only "not now" (5xx, 429): login exits 75; logout removes the login, unrevoked', async (t) => {
   const setup = await setUp(t)
-  const env = { SUPERGATEWAY_TOKEN_DIR: setup.tokens }
+  const env = { SUPERGATEWAY_OAUTH_DIR: setup.tokens }
   for (const status of [503, 429, 500]) {
     const down = await answering(t, status)
     const record = await keptFor(setup, down.url)
@@ -2058,7 +2105,7 @@ test('metadata a server cannot give now (5xx, 429) is not missing: exit 75, noth
     })
     t.after(() => down.close())
     const out = run(['login', down.resource], {
-      env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+      env: { SUPERGATEWAY_OAUTH_DIR: setup.tokens },
     })
     assert.equal(await out.code, EXIT.tryLater, out.said())
     assert.match(out.said(), / answered 503: try again later\n$/)
@@ -2076,7 +2123,7 @@ test('an SSE server is asked as the gateway asks it: a GET of its stream', async
   writeFileSync(
     setup.config,
     JSON.stringify({
-      tokenDir: setup.tokens,
+      oauthDir: setup.tokens,
       mcpServers: {
         remote: {
           url: `${setup.mcp.origin}/sse`,
@@ -2107,7 +2154,7 @@ test('logout revokes as the client the grant was issued to, not one configured s
   writeFileSync(
     setup.config,
     JSON.stringify({
-      tokenDir: setup.tokens,
+      oauthDir: setup.tokens,
       mcpServers: {
         remote: {
           url: `${setup.mcp.origin}/mcp`,
@@ -2203,7 +2250,7 @@ test('logout revokes as the client configured, with its secret, when the grant i
   writeFileSync(
     setup.config,
     JSON.stringify({
-      tokenDir: setup.tokens,
+      oauthDir: setup.tokens,
       mcpServers: {
         remote: {
           url: `${setup.mcp.origin}/mcp`,
@@ -2245,7 +2292,7 @@ test('a server that cannot be reached, with nothing kept for it, has nothing rem
   const setup = await setUp(t)
   const silent = await answering(t)
   const out = run(['logout', silent.url], {
-    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+    env: { SUPERGATEWAY_OAUTH_DIR: setup.tokens },
     requestTimeout: 100,
   })
   assert.equal(await out.code, EXIT.done, out.said())
@@ -2273,7 +2320,7 @@ test('a server that cannot be reached has its logins removed under their locks: 
   })
   await taken
   const out = run(['logout', silent.url], {
-    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+    env: { SUPERGATEWAY_OAUTH_DIR: setup.tokens },
     requestTimeout: 100,
   })
   let ended = false
@@ -2291,7 +2338,7 @@ test('a server that cannot be reached has its logins removed under their locks: 
 
 test('an authorization server that cannot be reached is "try later": exit 75, nothing signed in', async (t) => {
   const setup = await setUp(t)
-  const env = { SUPERGATEWAY_TOKEN_DIR: setup.tokens }
+  const env = { SUPERGATEWAY_OAUTH_DIR: setup.tokens }
   // Named by the resource, or the one issuer configured.
   const named = await startOAuthServer({
     clients: { gw: '' },
@@ -2309,7 +2356,7 @@ test('an authorization server that cannot be reached is "try later": exit 75, no
   writeFileSync(
     setup.config,
     JSON.stringify({
-      tokenDir: setup.tokens,
+      oauthDir: setup.tokens,
       mcpServers: {
         remote: {
           url: pinned.resource,
@@ -2326,7 +2373,7 @@ test('an authorization server that cannot be reached is "try later": exit 75, no
 
 test('logout fails only if stopped, or the store fails: whatever the server says, its login is removed, unrevoked', async (t) => {
   const setup = await setUp(t)
-  const env = { SUPERGATEWAY_TOKEN_DIR: setup.tokens }
+  const env = { SUPERGATEWAY_OAUTH_DIR: setup.tokens }
   // It asks, and names an authorization server that is down.
   const asDown = await startOAuthServer({
     clients: { gw: '' },
@@ -2366,7 +2413,7 @@ test('logout fails only if stopped, or the store fails: whatever the server says
   const notADirectory = join(setup.dir, 'file')
   writeFileSync(notADirectory, '')
   const broken = run(['logout', open.url], {
-    env: { SUPERGATEWAY_TOKEN_DIR: notADirectory },
+    env: { SUPERGATEWAY_OAUTH_DIR: notADirectory },
   })
   assert.equal(await broken.code, EXIT.failed, broken.said())
   assert.match(broken.said(), /^Error: /)
@@ -2401,7 +2448,7 @@ test('a server whose metadata was read, with its authorization server down, has 
   // and one under its URL, as if kept before it had metadata.
   const named = await keptFor(setup, origin)
   const before = await keptFor(setup, url)
-  const env = { SUPERGATEWAY_TOKEN_DIR: setup.tokens }
+  const env = { SUPERGATEWAY_OAUTH_DIR: setup.tokens }
   const out = run(['logout', url], { env })
   assert.equal(await out.code, EXIT.done, out.said())
   assert.match(
@@ -2450,7 +2497,7 @@ test('a logout or prune waiting for a lock another holds is stopped by its signa
       () => keptFor(setup, silent.url),
       ['logout', silent.url],
       {
-        env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+        env: { SUPERGATEWAY_OAUTH_DIR: setup.tokens },
         requestTimeout: 100,
       },
     ],

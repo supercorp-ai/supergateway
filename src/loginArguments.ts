@@ -5,14 +5,14 @@ import { OAUTH_FLAGS } from './config/cliAuth.js'
 const NUMBERS = ['oauthCallbackPort']
 
 /**
- * What `supergateway login` and `logout` take, besides one name or URL. A
- * URL signed in to without `--config` takes the gateway's `--oauth` flags,
- * so the login is the one a gateway run with them uses.
+ * What `supergateway oauth login` and `oauth logout` take, besides one name
+ * or URL. A URL signed in to without `--config` takes the gateway's
+ * `--oauth` flags, so the login is the one a gateway run with them uses.
  */
 export const LOGIN_OPTIONS = {
   string: [
     'config',
-    'tokenDir',
+    'oauthDir',
     'user',
     'principal',
     ...Object.keys(OAUTH_FLAGS).filter((flag) => !NUMBERS.includes(flag)),
@@ -50,14 +50,10 @@ export function unknownLoginOptions(
 }
 
 /**
- * Whether a command line is `supergateway login …` or `logout …`: the word
- * first, nothing after it but their own options, and what they act on: one
- * name or URL, or for `logout` `--prune` or `--all`; or asking how to use
- * them (-h).
- * Anything else (`login --stdio …`, `login --port 0`, `login --config f`
- * with no name, two names) is the gateway's command line as it always was,
- * the word a stray argument it warns about and ignores, so a deployment
- * that starts today still does.
+ * Whether the words after `oauth` are `login …` or `logout …` as those
+ * commands take them: nothing after the word but their own options, and
+ * what they act on: one name or URL, or for `logout` `--prune` or `--all`;
+ * or asking how to use them (-h).
  */
 export function isLoginCommand(args: string[]): boolean {
   const [command, ...rest] = args
@@ -71,5 +67,25 @@ export function isLoginCommand(args: string[]): boolean {
       (parsed.help === true ||
         (command === 'logout' &&
           (parsed.prune === true || parsed.all === true))))
+  )
+}
+
+/**
+ * Whether a command line is `supergateway oauth …`: the word first, then
+ * `login …` or `logout …` as those take it (isLoginCommand); or nothing but
+ * words, or only -h, which as the gateway's command line could only fail
+ * (no --stdio, --sse or --streamableHttp), so they are told how to use it.
+ * Anything else (`oauth login --stdio …`, `oauth login --config f` with no
+ * name, `login x` without `oauth`) is the gateway's command line as it
+ * always was, the words stray arguments it warns about and ignores, so a
+ * deployment that starts today still does.
+ */
+export function isOAuthCommand(args: string[]): boolean {
+  const [word, ...rest] = args
+  if (word !== 'oauth') return false
+  return (
+    isLoginCommand(rest) ||
+    rest.every((arg) => !arg.startsWith('-')) ||
+    (rest.length === 1 && ['-h', '--help'].includes(rest[0]))
   )
 }

@@ -141,7 +141,7 @@ const setUp = async (
     host: '127.0.0.1',
     port: 0,
     baseUrl: BASE,
-    tokenDir: tokens,
+    oauthDir: tokens,
     jwt: { issuer: idp.issuer },
     ...(typeof top === 'function' ? top(idp) : top),
     mcpServers: { remote: entry(mcp, idp), ...others?.(mcp, idp) },
@@ -493,7 +493,7 @@ for (const [provider, shape] of Object.entries(shapes))
   )
 
 test(
-  'a user logged out with supergateway logout --user is sent a link by a gateway running meanwhile',
+  'a user logged out with supergateway oauth logout --user is sent a link by a gateway running meanwhile',
   options,
   async (t) => {
     const setup = await setUp(t, perUser('stateless'))
@@ -519,7 +519,7 @@ test(
         '--user',
         setup.idp.issuer,
         'alice',
-        '--tokenDir',
+        '--oauthDir',
         setup.tokens,
       ],
       {
@@ -583,7 +583,7 @@ test(
           '--user',
           spelling,
           name,
-          '--tokenDir',
+          '--oauthDir',
           slashed.tokens,
         ],
         {
@@ -888,7 +888,7 @@ test(
         host: '127.0.0.1',
         port,
         baseUrl: BASE,
-        tokenDir: join(setup.tokens, '..', 'cli-tokens'),
+        oauthDir: join(setup.tokens, '..', 'cli-tokens'),
         jwt: { issuer: setup.idp.issuer },
         mcpServers: { remote: perUser('stateless')(setup.mcp) },
       }),

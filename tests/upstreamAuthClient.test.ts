@@ -517,7 +517,7 @@ test('a login a running gateway cannot show is a lasting failure that says what 
     setup.fetch(setup.as.resource),
     denied(
       'loginFailed',
-      /"loginMethod": "paste" needs a terminal to paste into, which a running gateway does not read: use "print", "browser" or "device", or sign in first with `supergateway login`$/,
+      /"loginMethod": "paste" needs a terminal to paste into, which a running gateway does not read: use "print", "browser" or "device", or sign in first with `supergateway oauth login`$/,
     ),
   )
   assert.equal(setup.as.requests.length, 0)

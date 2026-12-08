@@ -131,7 +131,8 @@ export interface LoginStatus {
   resource?: string
   /**
    * How the client signing in was had, once known: `preRegistered`
-   * (`clientId`), `cimd` (`clientMetadataUrl`), or `dcr` (registered by the
+   * (`clientId`), `cimd` (a client metadata document: `clientMetadataUrl`,
+   * or supergateway's own where none is set), or `dcr` (registered by the
    * gateway itself).
    */
   registration?: 'preRegistered' | 'cimd' | 'dcr'

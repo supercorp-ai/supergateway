@@ -891,8 +891,17 @@ test('the published client metadata document is the client the code signs in as'
   assert.deepEqual(document.redirect_uris, DEFAULT_CLIENT.redirectUris)
   assert.deepEqual(document.grant_types, DEFAULT_CLIENT.grantTypes)
   assert.equal(document.token_endpoint_auth_method, DEFAULT_CLIENT.authMethod)
-  assert.deepEqual(document.token_endpoint_auth_methods_supported, [
-    DEFAULT_CLIENT.authMethod,
+  // Only what a client says of itself (RFC 7591 §2): a server's fields,
+  // such as token_endpoint_auth_methods_supported, are not a client's.
+  assert.deepEqual(Object.keys(document).sort(), [
+    'application_type',
+    'client_id',
+    'client_name',
+    'client_uri',
+    'grant_types',
+    'redirect_uris',
+    'response_types',
+    'token_endpoint_auth_method',
   ])
   // A public native client (servers match a native client's loopback
   // redirects at any port): nothing secret, nothing it does not use.

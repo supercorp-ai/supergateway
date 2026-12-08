@@ -42,3 +42,14 @@ grants to, so it is kept forever, under these rules:
   they fetch a client document: every shipped release's sign-in would break.
   After each deployment the workflow checks that every URL answers 200 itself,
   with its own document.
+- The organization (`supercorp-ai`) and the repository (`supergateway`) are
+  never renamed, and the repository never made private: either takes the
+  documents off their URLs.
+- No other workflow may deploy this repository's GitHub Pages unless what it
+  deploys includes every `docs/oauth/v*/client.json` at its path. A deployment
+  replaces the whole site.
+- An organization policy that turns GitHub Pages off breaks every release's
+  sign-in where the document is used.
+
+GitHub Pages is on for this repository with the source "GitHub Actions", and
+the `github-pages` environment deploys from `main` only.

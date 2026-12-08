@@ -199,13 +199,21 @@ setgid (`chmod g+s`, as Kubernetes `fsGroup` makes it) whose group the
 process is in is allowed.
 
 The token directory must be writable. A read-only volume, such as a
-Kubernetes Secret or ConfigMap mount, can't be it.
+Kubernetes Secret or ConfigMap mount, can't be it. Nor can
+`/var/lib/supergateway` in a container run as an arbitrary user id
+(OpenShift): mount a volume that user can write, or point
+`SUPERGATEWAY_TOKEN_DIR` at one.
+
+Behind a proxy, a container signs in through it only as the next section says;
+when a sign-in request fails with `HTTPS_PROXY` set but not followed, its
+error says so.
 
 ## Behind a company proxy
 
 Node's `fetch`, which signing in uses, ignores `HTTPS_PROXY` unless told to
 follow it. Start supergateway with `NODE_USE_ENV_PROXY=1` (Node 24, or 22.21
-and later), or `node --use-env-proxy`.
+and later), or `node --use-env-proxy`. A request that fails or isn't answered
+while `HTTPS_PROXY` is set but not followed says so in its error.
 
 A proxy that inspects TLS needs its certificate trusted: set
 `NODE_EXTRA_CA_CERTS` to its certificate file, or `NODE_USE_SYSTEM_CA=1`.

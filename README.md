@@ -51,7 +51,7 @@ npx -y supergateway --stdio "uvx mcp-server-git"
 - **`--apiKey "some-key"`**: Require clients to present this key, as `Authorization: Bearer <key>` or `X-API-Key: <key>` (stdio→SSE, stdio→WS or stdio→Streamable HTTP mode; can be used multiple times). Also `SUPERGATEWAY_API_KEY=some-key`. See [Requiring an API key](#requiring-an-api-key)
 - **`--apiKeyFile /run/secrets/keys`**: Accept the keys in this file, one per line (blank lines are skipped). Also `SUPERGATEWAY_API_KEY_FILE=/run/secrets/keys`
 - **`--exitWithProcess <pid>`**: Shut down, stopping the MCP server, when process `<pid>` exits (all modes). Pass the launcher's PID (e.g. `$$`); it need not be the direct parent, so it works through `npx`. Checked about once a second. A launcher that spawns Supergateway with a stdin pipe doesn't need this: since 4.0 Supergateway exits when its stdin closes.
-- **`--oauth`**, **`--oauth<Setting>`**, **`--noBrowser`**, **`--deviceCode`**, **`--tokenDir`**: Sign in to the remote server with OAuth (SSE→stdio or Streamable HTTP→stdio mode). See [Signing in to remote servers](#signing-in-to-remote-servers-oauth) (4.5.0)
+- **`--oauth`**, **`--oauth<Setting>`**, **`--tokenDir`**: Sign in to the remote server with OAuth (SSE→stdio or Streamable HTTP→stdio mode). See [Signing in to remote servers](#signing-in-to-remote-servers-oauth) (4.5.0)
 - **`--jwtIssuer https://id.example.com`**, **`--jwt<Setting>`**: Let in clients with access tokens from your identity provider (stdio→SSE, stdio→WS or stdio→Streamable HTTP mode). See [Requiring a sign-in from clients](#requiring-a-sign-in-from-clients-jwt) (4.5.0)
 - **`--config servers.json`**: Read servers and settings from a config file instead of the server flags. See [Several servers from a config file](#several-servers-from-a-config-file)
 - **`--checkConfig`**: With `--config`, check the file, list each server's path and output, and exit
@@ -259,7 +259,7 @@ npx -y supergateway --config servers.json
 - **`apiKey`** on a server locks that server only, and replaces a top-level `apiKey`. An empty list is refused; to leave one server without a key, set `apiKey` on the servers that need one instead of at the top level. Keys from `--apiKey`, `--apiKeyFile` or `SUPERGATEWAY_API_KEY` lock every server.
 - **`"disabled": true`** skips a server. Keys only clients use (`autoApprove`, `timeout`, `disabledTools`, ...) are warned about and ignored. Any other unknown key is an error that suggests the closest known one.
 - **`${VAR}`**, `${VAR:-default}` and `${env:VAR}` are replaced from the environment in every value except a `stdio` command line, which the shell expands itself. A variable that isn't set is an error. `$$` is a literal `$`.
-- **Flags beside `--config`** may be the gateway's own (`--port`, `--host`, `--logLevel`, `--logFormat`, `--exitWithProcess`, `--healthEndpoint`, `--apiKey`, `--apiKeyFile`). They override the file, and the startup log says so. A server flag such as `--stateful` is refused, because it would be unclear which server it means.
+- **Flags beside `--config`** may be the gateway's own (`--port`, `--host`, `--logLevel`, `--logFormat`, `--exitWithProcess`, `--healthEndpoint`, `--apiKey`, `--apiKeyFile`, `--tokenDir`). They override the file, and the startup log says so. A server flag such as `--stateful` is refused, because it would be unclear which server it means; an `--oauth*` or `--jwt*` flag is ignored with a warning saying where it goes in the file.
 - With more than one server, each log line about a server starts with its name (`[git]`), and JSON logs give it a `server` field.
 - On Windows, `"command": "npx"` works as it does in other clients: a command that is a script, such as `npx.cmd`, runs through `cmd.exe`, and each argument still reaches the server as written. `stdio` runs through the shell.
 - Comments and trailing commas are allowed (JSONC). Run `--checkConfig` after editing.
@@ -399,13 +399,13 @@ Without a config file, the flags say the same for the one remote server (4.5.0):
 
 ```bash
 npx -y supergateway --streamableHttp https://mcp.example.com/mcp --oauth
-npx -y supergateway --streamableHttp https://mcp.example.com/mcp --oauthClientId my-client --oauthScopes "read write" --noBrowser
+npx -y supergateway --streamableHttp https://mcp.example.com/mcp --oauthClientId my-client --oauthScopes "read write" --oauthLoginMethod print
 ```
 
 - **`--oauth`** turns it on, as `"oauth": {}`. Each [setting](#oauth-settings) has a flag, `--oauth` and its name: `--oauthClientId`, `--oauthClientSecretFile`, `--oauthClientPrivateKeyFile`, `--oauthTokenEndpointAuthMethod`, `--oauthClientMetadataUrl`, `--oauthRegistration`, `--oauthGrant`, `--oauthLoginMethod`, `--oauthScopes` (separated by spaces), `--oauthIssuer`, `--oauthAuthServerMetadataUrl`, `--oauthTokenUrl`, `--oauthAuthorizationUrl`, `--oauthResource` (`false` names none), `--oauthRedirectUrl`, `--oauthCallbackPort`, `--oauthCallbackHost`, `--oauthCallbackListen`, `--oauthLoginTimeout`, `--oauthLoginWait`, `--oauthTokenSharing`. Any of them turns it on; `--oauth=false` turns it off, and the others are then ignored, with a warning. `authorizationParams` and an inline `clientPrivateKey` have no flag.
 - **The client secret** is better kept out of the process list: `SUPERGATEWAY_OAUTH_CLIENT_SECRET` or `SUPERGATEWAY_OAUTH_CLIENT_SECRET_FILE` in the environment, or `--oauthClientSecretFile`. `--oauthClientSecret` works, with a warning that everyone on the machine can read it.
-- **`--noBrowser`** is `--oauthLoginMethod print`: no browser is opened, the address is logged and the callback listens. **`--deviceCode`** is `--oauthLoginMethod device`. Give one way of signing in.
-- **`--tokenDir`** is the file's `tokenDir`. It also works beside `--config`, where it overrides the file's, and on `login`/`logout`. The other `--oauth*` flags, `--noBrowser` and `--deviceCode` are refused beside `--config`, with where the setting goes in the file.
+- **`--oauthLoginMethod print`** opens no browser: the address is logged and the callback listens. `--oauthLoginMethod device` signs in with a code. (`supergateway login --noBrowser` also reads the address back, below.)
+- **`--tokenDir`** is the file's `tokenDir`. It also works beside `--config`, where it overrides the file's, and on `login`/`logout`. The other `--oauth*` flags are ignored beside `--config`, with a warning saying where the setting goes in the file. `--tokenDir ""` is refused, as `"tokenDir": ""` is.
 - `--printConfig` prints the `oauth` they stand for, with the secret replaced.
 
 - **`"oauth": {}`** (or `true`) signs in with what the server's metadata says. A top-level `oauth` is the default for every remote server, and turns it on for them; `"oauth": false` on an entry leaves that one out. A combined server can have its own.
@@ -423,7 +423,7 @@ npx -y supergateway login notes --config servers.json   # or: login https://mcp.
 npx -y supergateway logout notes --config servers.json
 ```
 
-- `login` signs in as the gateway would, and keeps the login where the gateway finds it. `--noBrowser` prints the address and reads back the one the browser ends at, for a machine without a browser; `--deviceCode` signs in with a code entered on the server's own page, where it offers one. `--tokenDir` picks the directory.
+- `login` signs in as the gateway would, and keeps the login where the gateway finds it. `--noBrowser` prints the address and reads back the one the browser ends at, for a machine without a browser; it needs a terminal, and without one exits `3` at once; `--deviceCode` signs in with a code entered on the server's own page, where it offers one. `--tokenDir` picks the directory.
 - A server in a combined entry is `entry/server`. A URL no entry names is signed in to with the top-level `oauth`.
 - `logout` revokes the tokens where the server offers it, and removes them. `logout --prune --config servers.json` removes the logins of every server the file no longer names; it needs a `tokenDir` of the file's own.
 - Exit codes: `0` done, `3` the login needs a terminal and there is none, `4` the authorization server refused, `75` a server could not be reached or answer (try again later), `1` anything else.
@@ -816,6 +816,7 @@ docker run -d -p 8000:8000 -v supergateway-tokens:/var/lib/supergateway -v "$PWD
 
 - A named volume works whether the container runs as root (the default) or as `--user node`. Keep to one of them: the gateway uses only a token directory its own user owns.
 - A host directory (`-v ./tokens:/var/lib/supergateway`) must be writable by the container's user: root, or 1000 for `--user node`. The gateway makes `oauth` in it, private to that user.
+- A container run as an arbitrary user id (OpenShift) can't write `/var/lib/supergateway`: mount a volume it can write there, or set `SUPERGATEWAY_TOKEN_DIR` to a directory it can.
 - Nothing is mounted unless you mount it: the images declare no `VOLUME`.
 
 ### Building the Image Yourself
@@ -1409,6 +1410,8 @@ In stdio→SSE mode only the path of `--baseUrl` reaches clients: `--baseUrl htt
 
 ## Contributors
 
+- [@ivanlee1999](https://github.com/ivanlee1999)
+- [@adiityaaa19](https://github.com/adiityaaa19)
 - [@iyuzhang](https://github.com/iyuzhang)
 - [@Jaketdaniels](https://github.com/Jaketdaniels)
 - [@majokr](https://github.com/majokr)

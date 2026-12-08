@@ -3,8 +3,12 @@ import assert from 'node:assert/strict'
 import { createServer, type IncomingMessage } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { AuthServer } from '../src/lib/oauthDiscovery.js'
+import { generateKeyPairSync, type KeyObject } from 'node:crypto'
+import { jwtVerify } from 'jose'
 import {
   authMethod,
+  clientKey,
+  ClientKeyError,
   OAuthTokenError,
   requestTokens,
   revokeToken,
@@ -568,4 +572,215 @@ test('a token endpoint that sends the request elsewhere may have acted on it', a
   const away = await failure(requestTokens(as, pub, refresh))
   assert.equal(away.failure, 'unknown')
   assert.match(away.message, /redirected to another site/)
+})
+
+// private_key_jwt: the key a client is configured with, and the assertion
+// it proves itself with.
+
+const pem = (type: string, options: object = {}) =>
+  (
+    generateKeyPairSync(
+      type as 'rsa',
+      {
+        modulusLength: 2048,
+        ...options,
+      } as never,
+    ) as { privateKey: KeyObject }
+  ).privateKey
+    .export({ type: 'pkcs8', format: 'pem' })
+    .toString()
+
+test('a private key signs with the algorithm its kind signs with, or the one its JWK names', () => {
+  assert.equal(clientKey(pem('rsa')).alg, 'RS256')
+  assert.equal(clientKey(pem('rsa-pss')).alg, 'PS256')
+  assert.equal(clientKey(pem('ec', { namedCurve: 'P-256' })).alg, 'ES256')
+  assert.equal(clientKey(pem('ec', { namedCurve: 'P-384' })).alg, 'ES384')
+  assert.equal(clientKey(pem('ec', { namedCurve: 'P-521' })).alg, 'ES512')
+  assert.equal(clientKey(pem('ed25519')).alg, 'EdDSA')
+  // PKCS #1 and SEC 1, as `openssl genrsa` and `openssl ecparam` write them.
+  const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey
+  const pkcs1 = rsa.export({ type: 'pkcs1', format: 'pem' }).toString()
+  assert.equal(clientKey(`\n${pkcs1}\n`).alg, 'RS256')
+  const ec = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey
+  const sec1 = ec.export({ type: 'sec1', format: 'pem' }).toString()
+  assert.equal(clientKey(sec1).alg, 'ES256')
+  assert.equal('kid' in clientKey(sec1), false)
+
+  const jwk = { ...rsa.export({ format: 'jwk' }), kid: 'k-1' }
+  const read = clientKey(` ${JSON.stringify(jwk)} `)
+  assert.equal(read.alg, 'RS256')
+  assert.equal(read.kid, 'k-1')
+  assert.equal(read.key.type, 'private')
+  assert.equal(clientKey(JSON.stringify({ ...jwk, alg: 'PS384' })).alg, 'PS384')
+  // A kid or alg that is not a string is not one.
+  const odd = clientKey(JSON.stringify({ ...jwk, kid: 7, alg: null }))
+  assert.equal(odd.alg, 'RS256')
+  assert.equal('kid' in odd, false)
+})
+
+test('a key that cannot sign is refused, without any of it in the message', () => {
+  const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey
+  const jwk = rsa.export({ format: 'jwk' })
+  const refused = (text: string, message: RegExp) =>
+    assert.throws(
+      () => clientKey(text),
+      (error: Error) =>
+        error instanceof ClientKeyError &&
+        error.name === 'ClientKeyError' &&
+        message.test(error.message) &&
+        !error.message.includes(String(jwk.d)) &&
+        !error.message.includes('PRIVATE KEY'),
+    )
+  const notKey =
+    /^clientPrivateKey is not a private key \(PEM, or a JWK with its private part\)$/
+  refused('not a key', notKey)
+  refused('{"kty": "RSA", "d": ', notKey)
+  // The public half alone cannot sign.
+  const { kty, n, e } = jwk
+  refused(JSON.stringify({ kty, n, e }), notKey)
+  refused(
+    generateKeyPairSync('rsa', { modulusLength: 2048 })
+      .publicKey.export({ type: 'spki', format: 'pem' })
+      .toString(),
+    notKey,
+  )
+  refused(
+    JSON.stringify({ ...jwk, alg: 'ES256' }),
+    /^clientPrivateKey names the algorithm ES256, which a rsa key cannot sign with$/,
+  )
+  refused(
+    pem('ec', { namedCurve: 'secp256k1' }),
+    /^clientPrivateKey is a secp256k1 key, which private_key_jwt cannot sign with here: use RSA, EC P-256\/384\/521 or Ed25519$/,
+  )
+  refused(pem('ed448'), /^clientPrivateKey is a ed448 key, which /)
+  refused(pem('x25519'), /^clientPrivateKey is a x25519 key, which /)
+})
+
+test('a client with a key proves itself with an assertion for this server alone, once', async (t) => {
+  const { as, seen } = await endpoint(t, [
+    { body: { access_token: 'a' } },
+    { body: { access_token: 'b' } },
+  ])
+  const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+  const privateKey = clientKey(
+    JSON.stringify({ ...pair.privateKey.export({ format: 'jwk' }), kid: 'k' }),
+  )
+  const client: OAuthClientInfo = { clientId: 'gw', privateKey }
+  assert.equal(
+    authMethod(client, { authMethods: undefined } as AuthServer),
+    'private_key_jwt',
+  )
+  // A method configured outright still wins.
+  assert.equal(authMethod({ ...client, authMethod: 'none' }, as), 'none')
+  const before = Math.floor(Date.now() / 1000)
+  await requestTokens(as, client, refresh)
+  await requestTokens(as, client, refresh)
+  const jtis = new Set<string>()
+  for (const { form, headers } of seen) {
+    assert.equal(headers.authorization, undefined)
+    assert.equal(form.get('client_id'), 'gw')
+    assert.equal(form.get('client_secret'), null)
+    assert.equal(
+      form.get('client_assertion_type'),
+      'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
+    )
+    const { payload, protectedHeader } = await jwtVerify(
+      form.get('client_assertion')!,
+      pair.publicKey,
+      { issuer: 'gw', subject: 'gw', audience: as.issuer },
+    )
+    assert.deepEqual(protectedHeader, { alg: 'ES256', kid: 'k' })
+    assert.equal(payload.aud, as.issuer)
+    assert.ok(payload.iat! >= before && payload.iat! <= before + 5)
+    assert.equal(payload.exp! - payload.iat!, 300)
+    assert.match(String(payload.jti), /^[0-9a-f-]{36}$/)
+    jtis.add(String(payload.jti))
+    assert.deepEqual(Object.keys(payload).sort(), [
+      'aud',
+      'exp',
+      'iat',
+      'iss',
+      'jti',
+      'sub',
+    ])
+  }
+  assert.equal(jtis.size, 2)
+  // A key with no kid sends none.
+  const other = await endpoint(t, [{ body: { access_token: 'a' } }])
+  await requestTokens(
+    other.as,
+    { clientId: 'gw', privateKey: clientKey(pem('ed25519')) },
+    refresh,
+  )
+  const header = JSON.parse(
+    Buffer.from(
+      other.seen[0].form.get('client_assertion')!.split('.')[0],
+      'base64url',
+    ).toString(),
+  ) as object
+  assert.deepEqual(header, { alg: 'EdDSA' })
+})
+
+test('a key that could not sign what it would be asked to is refused up front', () => {
+  const refused = (text: string, message: RegExp) =>
+    assert.throws(
+      () => clientKey(text),
+      (error: Error) =>
+        error instanceof ClientKeyError && message.test(error.message),
+    )
+  // An EC key signs only with its own curve's algorithm.
+  for (const [curve, own, other] of [
+    ['prime256v1', 'ES256', 'ES384'],
+    ['secp384r1', 'ES384', 'ES512'],
+    ['secp521r1', 'ES512', 'ES256'],
+  ]) {
+    const jwk = generateKeyPairSync('ec', {
+      namedCurve: curve,
+    }).privateKey.export({
+      format: 'jwk',
+    })
+    assert.equal(clientKey(JSON.stringify({ ...jwk, alg: own })).alg, own)
+    refused(
+      JSON.stringify({ ...jwk, alg: other }),
+      new RegExp(
+        `^clientPrivateKey names the algorithm ${other}, which a ${curve} key cannot sign with$`,
+      ),
+    )
+  }
+  // An RSA key of fewer than 2048 bits signs nothing.
+  refused(
+    pem('rsa', { modulusLength: 1024 }),
+    /^clientPrivateKey is a 1024-bit RSA key; signing needs 2048 bits or more$/,
+  )
+  assert.equal(clientKey(pem('rsa', { modulusLength: 2048 })).alg, 'RS256')
+})
+
+test('a key that still cannot sign says so as a key problem, never as the server’s failure', async () => {
+  // An RSA-PSS key held to SHA-512 cannot make PS256.
+  const key = clientKey(
+    pem('rsa-pss', {
+      modulusLength: 2048,
+      hashAlgorithm: 'sha512',
+      mgf1HashAlgorithm: 'sha512',
+      saltLength: 64,
+    }),
+  )
+  const server = {
+    issuer: 'https://as.example',
+    tokenEndpoint: new URL('https://as.example/token'),
+    codeChallengeMethods: ['S256'],
+    sendsIssuer: false,
+    acceptsClientUrl: false,
+    guessed: false,
+  } as AuthServer
+  await assert.rejects(
+    requestTokens(
+      server,
+      { clientId: 'c', privateKey: key, authMethod: 'private_key_jwt' },
+      { grant_type: 'client_credentials' },
+    ),
+    (error: Error) =>
+      error instanceof ClientKeyError &&
+      /^The client's private key cannot sign with PS256: /.test(error.message),
+  )
 })

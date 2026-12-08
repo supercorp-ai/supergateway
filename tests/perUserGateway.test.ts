@@ -330,7 +330,13 @@ for (const output of ['stateless', 'stateful', 'sse', 'ws'] as const)
       assert.deepEqual(setup.gateway.status().servers[0].logins, {
         remote: {
           state: 'perUser',
-          users: { total: 2, authorized: 0, refreshing: 0, loginRequired: 2 },
+          users: {
+            total: 2,
+            authorized: 0,
+            refreshing: 0,
+            paused: 0,
+            loginRequired: 2,
+          },
         },
       })
       // Alice connects.
@@ -377,7 +383,13 @@ for (const output of ['stateless', 'stateful', 'sse', 'ws'] as const)
       assert.deepEqual(status.servers[0].logins, {
         remote: {
           state: 'perUser',
-          users: { total: 2, authorized: 2, refreshing: 0, loginRequired: 0 },
+          users: {
+            total: 2,
+            authorized: 2,
+            refreshing: 0,
+            paused: 0,
+            loginRequired: 0,
+          },
         },
       })
       const shown = JSON.stringify(status)
@@ -466,7 +478,13 @@ test(
     assert.deepEqual(setup.gateway.status().servers[0].logins, {
       remote: {
         state: 'perUser',
-        users: { total: 0, authorized: 0, refreshing: 0, loginRequired: 0 },
+        users: {
+          total: 0,
+          authorized: 0,
+          refreshing: 0,
+          paused: 0,
+          loginRequired: 0,
+        },
       },
     })
   },
@@ -633,7 +651,13 @@ test(
     assert.deepEqual(setup.gateway.status().servers[0].logins, {
       'remote/up': {
         state: 'perUser',
-        users: { total: 2, authorized: 1, refreshing: 0, loginRequired: 1 },
+        users: {
+          total: 2,
+          authorized: 1,
+          refreshing: 0,
+          paused: 0,
+          loginRequired: 1,
+        },
       },
     })
   },
@@ -1082,6 +1106,7 @@ test(
       total: 1,
       authorized: 1,
       refreshing: 0,
+      paused: 0,
       loginRequired: 0,
     })
     const signedIn = setup.as.grants.authorization_code
@@ -1353,7 +1378,13 @@ test(
     assert.deepEqual(setup.gateway.status().servers[0].logins, {
       remote: {
         state: 'perUser',
-        users: { total: 2, authorized: 0, refreshing: 0, loginRequired: 2 },
+        users: {
+          total: 2,
+          authorized: 0,
+          refreshing: 0,
+          paused: 0,
+          loginRequired: 2,
+        },
       },
     })
     // Once he starts again, the failure is no longer said.
@@ -1385,7 +1416,7 @@ test(
     const told = await whoami(setup, 'stateless', alice)
     assert.match(
       told.error!.message,
-      /your last sign-in failed: The authorization server .* could not register supergateway just then \(status 503\)/,
+      /your last sign-in failed: The registration endpoint at .* answered 503: try again later\)/,
     )
     setup.as.options.registrationChange = undefined
     await setup.browser('alice').connect(linkOf(told))

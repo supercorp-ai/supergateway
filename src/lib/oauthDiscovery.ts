@@ -1,5 +1,7 @@
 import {
   getJson,
+  OAuthBusyError,
+  OAuthHttpError,
   OAuthRedirectError,
   oauthUrl,
   type OAuthRequestOptions,
@@ -26,6 +28,11 @@ export interface AuthServer {
   sendsIssuer: boolean
   /** It accepts a URL as a client id (Client ID Metadata Documents). */
   acceptsClientUrl: boolean
+  /**
+   * Configured by its endpoints with no issuer: known by its token
+   * endpoint, which an `iss` it sends back will not match.
+   */
+  issuerFromTokenUrl?: true
   /**
    * Found by guessing, for a server from before resource metadata
    * (MCP 2025-03-26): its own origin's /authorize, /token and /register.
@@ -59,7 +66,19 @@ export interface DiscoveryOptions {
   issuer?: string | string[]
   /** The resource to name instead of the one found; false: name none. */
   resource?: string | false
+  /**
+   * The authorization server's endpoints, for one without metadata: then
+   * none is looked for, and the server is `issuer` if one is configured,
+   * else its token endpoint.
+   */
+  endpoints?: { tokenUrl: string; authorizationUrl?: string }
   request?: OAuthRequestOptions
+  /**
+   * Told the resource the server's metadata names, once it is read: what a
+   * grant is kept under, known even if finding its authorization server
+   * then fails.
+   */
+  onResource?: (resource: string) => void
 }
 
 /** What was found cannot be used: wrong, missing or unsafe. */
@@ -81,6 +100,7 @@ export async function discover(
   options: DiscoveryOptions = {},
 ): Promise<Discovered> {
   const prm = await resourceMetadata(server, options)
+  if (prm) options.onResource?.(prm.resource)
   const resource =
     options.resource === false
       ? undefined
@@ -88,6 +108,14 @@ export async function discover(
   const resourceId = prm?.resource ?? withoutQuery(server)
   const pins =
     options.issuer === undefined ? undefined : [options.issuer].flat()
+  if (options.endpoints)
+    return {
+      resourceId,
+      resource,
+      scopesSupported: prm?.scopes,
+      listed: prm?.servers,
+      authServer: explicit(options.endpoints, pins?.[0]),
+    }
   if (options.authServerMetadataUrl) {
     const url = oauthUrl(options.authServerMetadataUrl, 'authServerMetadataUrl')
     const found = await getJson(
@@ -110,6 +138,19 @@ export async function discover(
       authServer,
     }
   }
+  if (!prm && pins) {
+    // Nothing names a server, so the one configured is the one: its own
+    // metadata, never the resource's origin or a guessed /token, where a
+    // client's secret would go to whoever serves the resource.
+    const authServer = await firstUsable(
+      pins,
+      server,
+      options.request,
+      (problems) =>
+        `${withoutQuery(server)} has no resource metadata, and the issuer configured has no usable metadata either (${problems}): set its tokenUrl (and authorizationUrl) instead`,
+    )
+    return { resourceId, resource, authServer }
+  }
   if (!prm) {
     // A server from before resource metadata: its own origin is its
     // authorization server.
@@ -125,28 +166,50 @@ export async function discover(
     throw new OAuthDiscoveryError(
       `The resource ${prm.resource} does not name the issuer ${pins.join(' or ')} that is configured; it names ${prm.servers.join(', ')}`,
     )
+  const authServer = await firstUsable(
+    listed,
+    prm.url,
+    options.request,
+    (problems) =>
+      `No usable authorization server for ${prm.resource}. ${problems}`,
+  )
+  return {
+    resourceId,
+    resource,
+    scopesSupported: prm.scopes,
+    listed: prm.servers,
+    authServer,
+  }
+}
+
+// The first of `issuers` whose metadata can be used. If none can: the one
+// that could not answer now, if any (so try later), else why each could not.
+async function firstUsable(
+  issuers: string[],
+  from: URL,
+  request: OAuthRequestOptions | undefined,
+  none: (problems: string) => string,
+) {
   const problems: string[] = []
-  const authServer = await firstFound(listed, async (issuer) => {
+  let later: OAuthHttpError | undefined
+  const authServer = await firstFound(issuers, async (issuer) => {
     try {
-      const found = await authServerMetadata(issuer, prm.url, options.request)
+      const found = await authServerMetadata(issuer, from, request)
       if (!found) problems.push(`${issuer}: no metadata found`)
       return found
     } catch (error) {
+      // Down, or busy, for now: try later, not "mend the configuration".
+      if (
+        error instanceof OAuthBusyError ||
+        (error instanceof OAuthHttpError && error.unreachable)
+      )
+        later = error
       problems.push(`${issuer}: ${(error as Error).message}`)
       return undefined
     }
   })
-  if (authServer)
-    return {
-      resourceId,
-      resource,
-      scopesSupported: prm.scopes,
-      listed: prm.servers,
-      authServer,
-    }
-  throw new OAuthDiscoveryError(
-    `No usable authorization server for ${prm.resource}. ${problems.join('; ')}`,
-  )
+  if (authServer) return authServer
+  throw later ?? new OAuthDiscoveryError(none(problems.join('; ')))
 }
 
 interface ResourceMetadata {
@@ -171,16 +234,17 @@ async function resourceMetadata(
           : []),
         new URL('/.well-known/oauth-protected-resource', server),
       ]
-  const found = await firstFound(candidates, async (url) => {
-    const asked = getJson(url, 'resource metadata', options.request)
-    const answer = await (options.resourceMetadataUrl
-      ? asked
-      : asked.catch(elsewhere))
+  const look = async (url: URL) => {
+    const answer = await getJson(url, 'resource metadata', options.request)
     // Not here, or not JSON (a login wall's HTML page): look further.
-    return answer?.status === 200 && answer.body
+    return answer.status === 200 && answer.body
       ? { url, body: answer.body }
       : undefined
-  })
+  }
+  // Where the server pointed is the only place; the rest are guesses.
+  const found = options.resourceMetadataUrl
+    ? await look(candidates[0])
+    : await firstGuessed(candidates, look)
   if (found) {
     const { url, body } = found
     if (typeof body.resource !== 'string')
@@ -239,24 +303,44 @@ export async function authServerMetadata(
       ? [new URL(`${path}/.well-known/openid-configuration`, base)]
       : []),
   ]
-  return firstFound(candidates, async (url) => {
-    const found = await getJson(
-      url,
-      'authorization server metadata',
-      request,
-    ).catch(elsewhere)
-    return found?.status === 200 && found.body
+  return firstGuessed(candidates, async (url) => {
+    const found = await getJson(url, 'authorization server metadata', request)
+    return found.status === 200 && found.body
       ? describe(found.body, issuer, url)
       : undefined
   })
 }
 
-// A URL guessed at that sends the client to another site is not where the
-// metadata is (Slack's OpenID Connect one does): the next is looked at. One
-// the server pointed to, or the configuration named, is an error.
-const elsewhere = (error: unknown) => {
-  if (error instanceof OAuthRedirectError) return undefined
-  throw error
+// What `look` finds at the first of the addresses guessed at that has it.
+// One that sends the client to another site is not where it is (Slack's
+// OpenID Connect one does), and one that cannot answer now (5xx, 429: a
+// proxy in front of one path, say) may not be either: the next is looked
+// at. If none has it, and none answered at all (each could not answer now),
+// that is the answer: it may have. One that answered "not here" says the
+// server has none. An address the server pointed to, or the configuration
+// named, is never passed over.
+async function firstGuessed<R>(
+  candidates: URL[],
+  look: (url: URL) => Promise<R | undefined>,
+): Promise<R | undefined> {
+  let busyAt: OAuthBusyError | undefined
+  let answered = false
+  const found = await firstFound(candidates, async (url) => {
+    let got: R | undefined
+    try {
+      got = await look(url)
+    } catch (error) {
+      if (error instanceof OAuthBusyError) {
+        busyAt ??= error
+        return undefined
+      }
+      if (!(error instanceof OAuthRedirectError)) throw error
+    }
+    answered = true
+    return got
+  })
+  if (found === undefined && busyAt && !answered) throw busyAt
+  return found
 }
 
 // What `look` finds for the first of `items` it finds anything for, trying
@@ -307,6 +391,34 @@ function describe(
   }
 }
 
+// A server configured by its endpoints, for want of metadata. Its token
+// endpoint stands for its issuer when none is configured: it is what the
+// server is known by, and what grants are kept under.
+function explicit(
+  endpoints: NonNullable<DiscoveryOptions['endpoints']>,
+  issuer: string | undefined,
+): AuthServer {
+  const tokenEndpoint = oauthUrl(endpoints.tokenUrl, 'tokenUrl')
+  return {
+    // Without one configured, known by its token endpoint: its origin and
+    // path, less what varies (query) and one trailing slash.
+    issuer:
+      issuer ??
+      `${tokenEndpoint.origin}${tokenEndpoint.pathname.replace(/\/$/, '')}`,
+    ...(issuer === undefined && { issuerFromTokenUrl: true }),
+    authorizationEndpoint:
+      endpoints.authorizationUrl === undefined
+        ? undefined
+        : oauthUrl(endpoints.authorizationUrl, 'authorizationUrl'),
+    tokenEndpoint,
+    // Unknown: S256 is sent anyway, and a login without `iss` is taken.
+    codeChallengeMethods: [],
+    sendsIssuer: false,
+    acceptsClientUrl: false,
+    guessed: false,
+  }
+}
+
 // MCP 2025-03-26: the server's own origin, at the default paths.
 function guessed(server: URL): AuthServer {
   const at = (path: string) => oauthUrl(new URL(path, server.origin), path)
@@ -323,11 +435,20 @@ function guessed(server: URL): AuthServer {
   }
 }
 
-// Whether the resource `named` covers `expected`: the same origin (scheme
-// and host compared case-blind, default ports dropped) and query, and a path
-// that is the same or a whole-segment prefix of it, a trailing slash aside,
-// as the MCP SDK allows.
-function covers(named: string, expected: string) {
+/**
+ * An authorization server known by its issuer alone (a grant's): its
+ * metadata, or undefined if it has none.
+ */
+export const authServerAt = (issuer: string, request?: OAuthRequestOptions) =>
+  authServerMetadata(issuer, new URL(issuer), request)
+
+/**
+ * Whether the resource `named` covers `expected`: the same origin (scheme
+ * and host compared case-blind, default ports dropped) and query, and a
+ * path that is the same or a whole-segment prefix of it, a trailing slash
+ * aside, as the MCP SDK allows.
+ */
+export function covers(named: string, expected: string) {
   let a: URL, b: URL
   try {
     a = new URL(named)
@@ -353,7 +474,11 @@ const withoutFragment = (url: URL) => {
   return copy.href
 }
 
-const withoutQuery = (url: URL) => {
+/**
+ * A server's resource identity when it publishes no metadata: its URL less
+ * query and fragment, as its grant is keyed.
+ */
+export const withoutQuery = (url: URL) => {
   const copy = new URL(url)
   copy.hash = ''
   copy.search = ''

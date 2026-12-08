@@ -10,11 +10,22 @@ export interface OAuthSettings {
   clientId?: string
   clientSecret?: string
   clientSecretFile?: string
+  /**
+   * The client's private key, PEM or a JWK, for `private_key_jwt`
+   * (RFC 7523): the token endpoint is sent an assertion signed with it.
+   */
+  clientPrivateKey?: string
+  clientPrivateKeyFile?: string
   tokenEndpointAuthMethod?:
-    'none' | 'client_secret_basic' | 'client_secret_post'
+    'none' | 'client_secret_basic' | 'client_secret_post' | 'private_key_jwt'
   clientMetadataUrl?: string
   registration?: 'auto' | 'cimd' | 'dcr'
-  grant?: 'authorization_code'
+  /**
+   * `authorization_code`: a user signs in. `client_credentials`: the client
+   * is its own account, and gets tokens with no one signing in; it needs
+   * `issuer` or `tokenUrl`, `clientId`, and a secret or a private key.
+   */
+  grant?: 'authorization_code' | 'client_credentials'
   /**
    * How the user signs in: `auto` (a browser where one opens, the address
    * printed either way), `browser`, `paste` or `device`; or `hosted`, the
@@ -24,6 +35,13 @@ export interface OAuthSettings {
   loginMethod?: 'auto' | 'browser' | 'paste' | 'device' | 'hosted'
   scopes?: string | string[]
   authServerMetadataUrl?: string
+  /**
+   * For a server without metadata (GitHub apps, Slack): its token endpoint,
+   * and its authorization endpoint for a user's login. Nothing is looked up
+   * about the authorization server then; `issuer`, if set, names it.
+   */
+  tokenUrl?: string
+  authorizationUrl?: string
   issuer?: string | string[]
   resource?: string | false
   authorizationParams?: Record<string, string>
@@ -71,10 +89,6 @@ const RESERVED: Record<string, string> = {
   dpop: 'DPoP',
   tokenExchange: 'token exchange',
   audience: 'token exchange (for an Auth0 audience, use authorizationParams)',
-  clientPrivateKey: 'private_key_jwt',
-  clientPrivateKeyFile: 'private_key_jwt',
-  tokenUrl: 'servers without metadata',
-  authorizationUrl: 'servers without metadata',
 }
 
 // What other clients call our fields.
@@ -97,6 +111,8 @@ export const PER_REGISTRATION = [
   'clientId',
   'clientSecret',
   'clientSecretFile',
+  'clientPrivateKey',
+  'clientPrivateKeyFile',
   'callbackPort',
   'redirectUrl',
 ]
@@ -160,15 +176,6 @@ export function readOAuth(
       problems.push(
         `${at('authorizationParams')} cannot set ${name}; supergateway sets it`,
       )
-  if (s.clientSecret !== undefined && s.clientSecretFile !== undefined)
-    problems.push(`Set ${at('clientSecret')} or clientSecretFile, not both`)
-  if (
-    (s.clientSecret !== undefined || s.clientSecretFile !== undefined) &&
-    s.clientMetadataUrl !== undefined
-  )
-    problems.push(
-      `${at('clientMetadataUrl')} names a public client, which has no secret`,
-    )
   return { settings: s, problems }
 }
 
@@ -190,10 +197,90 @@ export function mergeOAuth(
       `${pathText([...topPath, key])} is one server's: set it on the entry`,
   )
   const own = entry || { settings: {}, problems: [] }
+  const settings = { ...defaults.settings, ...own.settings }
   return {
-    settings: { ...defaults.settings, ...own.settings },
-    problems: [...defaults.problems, ...misplaced, ...own.problems],
+    settings,
+    problems: [
+      ...defaults.problems,
+      ...misplaced,
+      ...own.problems,
+      ...conflicts(settings),
+    ],
   }
+}
+
+/**
+ * What the settings ask for together that cannot be done, once the top
+ * level's and the entry's are one: a login for the entry reports it.
+ */
+export function conflicts(s: OAuthSettings): string[] {
+  const problems: string[] = []
+  const secret =
+    s.clientSecret !== undefined || s.clientSecretFile !== undefined
+  const key =
+    s.clientPrivateKey !== undefined || s.clientPrivateKeyFile !== undefined
+  if (s.clientSecret !== undefined && s.clientSecretFile !== undefined)
+    problems.push('Set clientSecret or clientSecretFile, not both')
+  if (s.clientPrivateKey !== undefined && s.clientPrivateKeyFile !== undefined)
+    problems.push('Set clientPrivateKey or clientPrivateKeyFile, not both')
+  if (key && secret)
+    problems.push('Set a client secret or a private key, not both')
+  if (key && s.clientId === undefined)
+    problems.push(
+      'clientPrivateKey is the key of a client registered in advance: set clientId too',
+    )
+  if (
+    key &&
+    s.tokenEndpointAuthMethod !== undefined &&
+    s.tokenEndpointAuthMethod !== 'private_key_jwt'
+  )
+    problems.push(
+      `A private key authenticates with "tokenEndpointAuthMethod": "private_key_jwt", not "${s.tokenEndpointAuthMethod}"`,
+    )
+  if (!key && s.tokenEndpointAuthMethod === 'private_key_jwt')
+    problems.push(
+      '"tokenEndpointAuthMethod": "private_key_jwt" needs clientPrivateKey or clientPrivateKeyFile',
+    )
+  // A metadata document names a public client (CIMD has no secrets),
+  // whichever level each was set at. Only if it is the one used: a client
+  // registered in advance (clientId) comes first, so a default document at
+  // the top level leaves an entry's own confidential client alone.
+  if (
+    (key || secret) &&
+    s.clientMetadataUrl !== undefined &&
+    s.clientId === undefined
+  )
+    problems.push(
+      'clientMetadataUrl names a public client, which has no secret or key',
+    )
+  if ((key || secret) && s.registration === 'cimd')
+    problems.push(
+      '"registration": "cimd" signs in as a public client, which has no secret or key',
+    )
+  if (s.authorizationUrl !== undefined && s.tokenUrl === undefined)
+    problems.push('authorizationUrl needs tokenUrl too')
+  if (s.tokenUrl !== undefined && s.authServerMetadataUrl !== undefined)
+    problems.push(
+      'Set tokenUrl or authServerMetadataUrl, not both: tokenUrl is for a server without metadata',
+    )
+  if (s.tokenUrl !== undefined && [s.issuer ?? []].flat().length > 1)
+    problems.push('With tokenUrl, issuer names the one server: give one')
+  if (s.grant === 'client_credentials') {
+    // Unpinned, the secret would go to whatever server the resource names.
+    if (s.issuer === undefined && s.tokenUrl === undefined)
+      problems.push(
+        '"grant": "client_credentials" needs issuer or tokenUrl, so its credentials go only to the server meant',
+      )
+    if (s.clientId === undefined || !(secret || key))
+      problems.push(
+        '"grant": "client_credentials" needs clientId, and clientSecret or clientPrivateKey',
+      )
+    if (s.loginMethod !== undefined)
+      problems.push(
+        '"grant": "client_credentials" has no one to sign in: leave loginMethod out',
+      )
+  }
+  return problems
 }
 
 type Read = (value: unknown) => unknown
@@ -233,20 +320,25 @@ const READERS: Record<string, Read> = {
   clientId: textValue,
   clientSecret: textValue,
   clientSecretFile: textValue,
+  clientPrivateKey: textValue,
+  clientPrivateKeyFile: textValue,
   tokenEndpointAuthMethod: oneOf(
     'none',
     'client_secret_basic',
     'client_secret_post',
+    'private_key_jwt',
   ),
   clientMetadataUrl: (value) => {
     const got = url(true)(value)
     return got && new URL(got as string).pathname !== '/' ? got : undefined
   },
   registration: oneOf('auto', 'cimd', 'dcr'),
-  grant: oneOf('authorization_code'),
+  grant: oneOf('authorization_code', 'client_credentials'),
   loginMethod: oneOf('auto', 'browser', 'paste', 'device', 'hosted'),
   scopes: (value) => (value === '' ? value : textOrList(value)),
   authServerMetadataUrl: url(false),
+  tokenUrl: url(false),
+  authorizationUrl: url(false),
   issuer: textOrList,
   resource: (value) => (value === false ? value : textValue(value)),
   authorizationParams: (value) =>
@@ -273,26 +365,32 @@ const READERS: Record<string, Read> = {
 
 /**
  * The settings that hold no secret: `--printConfig` shows these as written,
- * and redacts any other field (`clientSecret`, or one this version does not
- * know, which may be a secret).
+ * and redacts any other field (`clientSecret`, `clientPrivateKey`, or one
+ * this version does not know, which may be a secret).
  */
 export const PLAIN_SETTINGS = new Set(
-  Object.keys(READERS).filter((key) => key !== 'clientSecret'),
+  Object.keys(READERS).filter(
+    (key) => key !== 'clientSecret' && key !== 'clientPrivateKey',
+  ),
 )
 
 const WANTED: Record<string, string> = {
   clientId: 'a string',
   clientSecret: 'a string',
   clientSecretFile: 'a file path',
+  clientPrivateKey: 'a PEM or JWK private key',
+  clientPrivateKeyFile: 'a file path',
   tokenEndpointAuthMethod:
-    'one of "none", "client_secret_basic", "client_secret_post"',
+    'one of "none", "client_secret_basic", "client_secret_post", "private_key_jwt"',
   clientMetadataUrl: 'an https URL with a path',
   registration: 'one of "auto", "cimd", "dcr"',
   grant:
-    '"authorization_code" (for a device login, set "loginMethod": "device")',
+    'one of "authorization_code", "client_credentials" (for a device login, set "loginMethod": "device")',
   loginMethod: 'one of "auto", "browser", "paste", "device", "hosted"',
   scopes: 'a string or a list of strings',
   authServerMetadataUrl: 'an http(s) URL',
+  tokenUrl: 'an http(s) URL',
+  authorizationUrl: 'an http(s) URL',
   issuer: 'a string or a list of strings',
   resource: 'a string, or false to name none',
   authorizationParams: 'an object of strings',

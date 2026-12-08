@@ -114,6 +114,20 @@ const browse = async (url: string, change?: (back: URL) => void) => {
 }
 
 // The user signs in at whatever address they are shown.
+// A login left once its address was shown, its record kept for the next.
+const leftAtPrompt = async (setup: SetUp) => {
+  const controller = new AbortController()
+  const shown = setup.context.onPrompt
+  setup.context.signal = controller.signal
+  setup.context.onPrompt = (prompt) => {
+    shown(prompt)
+    controller.abort()
+  }
+  await assert.rejects(login(setup.context), rejects('cancelled'))
+  setup.context.signal = undefined
+  setup.context.onPrompt = shown
+}
+
 const signInWhenShown = (setup: SetUp) => {
   setup.context.onPrompt = (prompt) => {
     setup.prompts.push(prompt)
@@ -564,11 +578,10 @@ test('a kept login is started anew if it expired, or would ask for anything else
     const setup = await setUp(
       t,
       { clients: { gw: '', other: '' } },
-      { timeout: 50, openBrowser: async () => false },
+      { openBrowser: async () => false },
     )
-    await assert.rejects(login(setup.context), rejects('timeout'))
+    await leftAtPrompt(setup)
     await change(setup)
-    setup.context.timeout = undefined
     signInWhenShown(setup)
     await login(setup.context)
     assert.equal(setup.prompts[1].resumed, false, what)
@@ -586,17 +599,15 @@ test('a kept login is resumed at a configured redirect, and at a configured port
       {},
       {
         ...change,
-        timeout: 50,
         openBrowser: async () => false,
       },
     )
-    await assert.rejects(login(setup.context), rejects('timeout'))
+    await leftAtPrompt(setup)
     const kept = (await pendingOf(setup))!
     // The port listened on first is the one asked for now.
     const port = Number(new URL(kept.redirectUri!).port)
     if ('redirectUrl' in change) setup.context.redirectUrl = kept.redirectUri
     else setup.context.callbackPort = port
-    setup.context.timeout = undefined
     signInWhenShown(setup)
     await login(setup.context)
     assert.equal(setup.prompts[1].resumed, true)
@@ -604,12 +615,8 @@ test('a kept login is resumed at a configured redirect, and at a configured port
 })
 
 test('a kept login whose redirect is taken now, or whose client cannot be had, is not resumed', async (t) => {
-  const setup = await setUp(
-    t,
-    {},
-    { timeout: 50, openBrowser: async () => false },
-  )
-  await assert.rejects(login(setup.context), rejects('timeout'))
+  const setup = await setUp(t, {}, { openBrowser: async () => false })
+  await leftAtPrompt(setup)
   const kept = (await pendingOf(setup))!
   const { createServer } = await import('node:http')
   const taken = createServer()
@@ -617,7 +624,6 @@ test('a kept login whose redirect is taken now, or whose client cannot be had, i
     taken.listen(Number(new URL(kept.redirectUri!).port), '127.0.0.1', resolve),
   )
   t.after(() => new Promise((resolve) => taken.close(resolve)))
-  setup.context.timeout = undefined
   setup.context.openBrowser = async (url) => {
     void browse(url).catch(() => {})
     return true
@@ -630,11 +636,13 @@ test('a kept login whose redirect is taken now, or whose client cannot be had, i
     { clients: {} },
     {
       clientSettings: {},
-      timeout: 50,
+      // Long enough for slow runners to show the address first.
+      timeout: 2000,
       openBrowser: async () => false,
     },
   )
   await assert.rejects(login(dcr.context), rejects('timeout'))
+  assert.equal(dcr.prompts.length, 1)
   const port = new URL((await pendingOf(dcr))!.redirectUri!).port
   dcr.as.options.registration = false
   await assert.rejects(
@@ -1200,7 +1208,7 @@ test('a device login cut short is resumed with the same code', async (t) => {
   const { login, OAuthLoginError } = await polling(t, 'device-resume')
   const setup = await setUp(t, {}, { method: 'device', timeout: 100 })
   await assert.rejects(login(setup.context), (error: unknown) => {
-    assert.ok(error instanceof OAuthLoginError)
+    assert.ok(error instanceof OAuthLoginError, String(error))
     assert.equal(error.failure, 'timeout')
     return true
   })
@@ -1257,7 +1265,7 @@ test('a device login turned down, expired or refused says so, and is not kept', 
       { method: 'device' },
     )
     await assert.rejects(login(setup.context), (error: unknown) => {
-      assert.ok(error instanceof OAuthLoginError)
+      assert.ok(error instanceof OAuthLoginError, String(error))
       assert.equal(error.failure, failure)
       return true
     })
@@ -1269,7 +1277,7 @@ test('a device code that runs out while waiting ends the login', async (t) => {
   const { login, OAuthLoginError } = await polling(t, 'device-expiry')
   const setup = await setUp(t, { deviceExpiresIn: 1 }, { method: 'device' })
   await assert.rejects(login(setup.context), (error: unknown) => {
-    assert.ok(error instanceof OAuthLoginError)
+    assert.ok(error instanceof OAuthLoginError, String(error))
     assert.equal(error.failure, 'expired')
     assert.match(
       error.message,
@@ -1293,7 +1301,7 @@ test('a device login where the server offers none, or will not start one, is ref
     { method: 'device' },
   )
   await assert.rejects(login(none.context), (error: unknown) => {
-    assert.ok(error instanceof OAuthLoginError)
+    assert.ok(error instanceof OAuthLoginError, String(error))
     assert.equal(error.failure, 'unsupported')
     return true
   })
@@ -1306,7 +1314,7 @@ test('a device login where the server offers none, or will not start one, is ref
     },
   )
   await assert.rejects(login(unknown.context), (error: unknown) => {
-    assert.ok(error instanceof OAuthLoginError)
+    assert.ok(error instanceof OAuthLoginError, String(error))
     assert.equal(error.failure, 'refused')
     assert.equal(error.serverError, 'invalid_client')
     return true
@@ -1315,7 +1323,7 @@ test('a device login where the server offers none, or will not start one, is ref
   const broken = await setUp(t, {}, { method: 'device' })
   broken.server.deviceAuthorizationEndpoint = new URL('http://127.0.0.1:1/x')
   await assert.rejects(login(broken.context), (error: unknown) => {
-    assert.ok(error instanceof OAuthLoginError)
+    assert.ok(error instanceof OAuthLoginError, String(error))
     assert.equal(error.failure, 'failed')
     return true
   })
@@ -1345,7 +1353,7 @@ test('a device login cancelled while polling stops at once', async (t) => {
     },
   )
   await assert.rejects(login(setup.context), (error: unknown) => {
-    assert.ok(error instanceof OAuthLoginError)
+    assert.ok(error instanceof OAuthLoginError, String(error))
     assert.equal(error.failure, 'cancelled')
     return true
   })
@@ -1422,7 +1430,7 @@ test('a device login cancelled during a poll the server has not answered stops a
   )
   const started = Date.now()
   await assert.rejects(login(setup.context), (error: unknown) => {
-    assert.ok(error instanceof OAuthLoginError)
+    assert.ok(error instanceof OAuthLoginError, String(error))
     assert.equal(error.failure, 'cancelled')
     return true
   })
@@ -1907,4 +1915,49 @@ test('a hosted login needs the page’s address, and what it is sent', async (t)
     )
     assert.equal(setup.prompts.length, 0)
   }
+})
+
+test('a server configured by its endpoints alone, that names itself, is told how to be named', async (t) => {
+  const setup = await setUp(t, { iss: true })
+  const { authServer } = await discover(new URL(setup.as.resource), {
+    endpoints: {
+      tokenUrl: setup.server.tokenEndpoint.href,
+      authorizationUrl: setup.server.authorizationEndpoint!.href,
+    },
+  })
+  const record: OAuthRecord = {
+    kind: 'grant',
+    key: { ...setup.record.key, issuer: authServer.issuer },
+  }
+  const error = await login({
+    ...setup.context,
+    record,
+    server: authServer,
+  }).then(
+    () => assert.fail('signed in'),
+    (error: unknown) => error as Error,
+  )
+  assert.ok(error instanceof OAuthLoginError, String(error))
+  assert.equal(error.failure, 'mismatch')
+  assert.equal(
+    error.message,
+    `The sign-in came back from ${setup.as.issuer}, not ${authServer.issuer}: if ${setup.as.issuer} is the server configured, set its "issuer" to ${setup.as.issuer}`,
+  )
+  // A server whose issuer was looked up or configured is not told so.
+  const named = await setUp(
+    t,
+    { iss: true },
+    {
+      openBrowser: async (url) => {
+        void browse(url, (back) =>
+          back.searchParams.set('iss', 'https://evil.example'),
+        ).catch(() => {})
+        return true
+      },
+    },
+  )
+  await assert.rejects(login(named.context), (error: Error) => {
+    assert.doesNotMatch(error.message, /set its "issuer"/)
+    return true
+  })
 })

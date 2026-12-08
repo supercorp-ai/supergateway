@@ -273,11 +273,12 @@ export function onExpiry(request: object, expired: () => void) {
   const until = authenticated.get(request)?.expires
   if (until === undefined) return () => {}
   let timer: ReturnType<typeof setTimeout>
+  // Checked again when the timer fires: it can fire a millisecond before the
+  // clock says the time has come, and it is capped at its longest wait.
   const wait = () => {
-    const left = until - Date.now()
     timer = setTimeout(
-      left > LONGEST_WAIT ? wait : expired,
-      Math.min(left, LONGEST_WAIT),
+      () => (until > Date.now() ? wait() : expired()),
+      Math.min(until - Date.now(), LONGEST_WAIT),
     )
   }
   wait()

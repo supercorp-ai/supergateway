@@ -160,7 +160,13 @@ function readConfig(
     (entry) => effectiveTransport(entry, defaults),
     fail,
   )
-  return { gateway, defaults, entries, ...written }
+  return {
+    gateway,
+    defaults,
+    entries,
+    ...written,
+    ...(topOAuth !== undefined && { oauth: topOAuth }),
+  }
 }
 
 // Stdio output carries one entry, and only a remote one: a local server
@@ -291,6 +297,11 @@ function checkSharing(
     )
     return
   }
+  if (settings.grant === 'client_credentials')
+    fail(
+      where,
+      '"grant": "client_credentials" makes the gateway\'s client its own account, which no user signs in to. With "tokenSharing": "user", each user signs in with theirs: leave "grant" out',
+    )
   const loopback = LOOPBACK_SETTINGS.find((key) => key in settings)
   if (loopback)
     fail(

@@ -10,6 +10,7 @@ import {
   type Stored,
 } from './oauthStorage.js'
 import {
+  ClientKeyError,
   OAuthTokenError,
   requestTokens,
   type OAuthClientInfo,
@@ -163,6 +164,10 @@ export const BACKOFF = 1000
 /** The longest pause between failed refreshes, in ms. */
 const LONGEST_BACKOFF = 300_000
 
+/** The pause after `failures` failures in a row, in ms. */
+export const backoffAfter = (failures: number) =>
+  Math.min(BACKOFF * 2 ** (failures - 1), LONGEST_BACKOFF)
+
 // One refresh per grant in this process at a time; the lock keeps
 // processes apart.
 const refreshing = new Map<string, Promise<string>>()
@@ -197,6 +202,78 @@ export async function accessToken(
   refreshing.set(key, refresh)
   return refresh
 }
+
+/**
+ * An access token for a client that is its own account (the
+ * `client_credentials` grant): the one kept, unless it has expired (or
+ * nearly), the resource just refused it (`refused`), or it was asked for
+ * otherwise than is configured now; else a new one, got once across every
+ * process. There is nothing to refresh, and no one to sign in: a token is
+ * simply asked for, with `requested.authorizationParams` in the request (no
+ * authorization request is sent, and some servers, such as Auth0, need an
+ * `audience` here).
+ */
+export async function clientToken(
+  context: GrantContext,
+  refused?: string,
+): Promise<string> {
+  const usable = await keptClientToken(context, refused)
+  if (usable) return usable
+  const key = recordId(context.record)
+  const running = refreshing.get(key)
+  if (running) {
+    await running
+    return clientToken(context, refused)
+  }
+  const got = context.storage
+    .lock(context.record, async (held) => {
+      // Got by another while this one waited for the lock.
+      const theirs = await keptClientToken(context, refused)
+      if (theirs) return theirs
+      const tokens = await requestTokens(
+        context.server,
+        context.client,
+        {
+          ...context.requested?.authorizationParams,
+          grant_type: 'client_credentials',
+          scope: context.scope,
+          resource: context.resource,
+        },
+        { timeout: context.timeout ?? TIMEOUT, signal: held.signal },
+      )
+      await saveLogin(context, tokens)
+      return tokens.accessToken
+    })
+    .finally(() => refreshing.delete(key))
+  refreshing.set(key, got)
+  return got
+}
+
+// The client's kept token, if it can still be sent.
+async function keptClientToken(context: GrantContext, refused?: string) {
+  const kept = await context.storage.read(context.record)
+  if (!kept) return undefined
+  const value = kept.value as GrantValue
+  if (value.tokenType !== 'Bearer')
+    throw new OAuthStorageError(
+      `The grant was written by a newer supergateway (its tokens are ${String(value.tokenType)}); it is left as it is`,
+    )
+  if (
+    value.accessToken === refused ||
+    (value.expiresAt !== undefined &&
+      value.expiresAt - Date.now() < early(value)) ||
+    askedOtherwise(value.requested, context.requested)
+  )
+    return undefined
+  return value.accessToken
+}
+
+// Whether a client's token was asked for otherwise than is configured now.
+// What the server granted is not compared: a server that grants less than
+// asked would otherwise be asked again at every request.
+const askedOtherwise = (asked?: GrantRequest, now?: GrantRequest) =>
+  scopeSet(asked?.scope) !== scopeSet(now?.scope) ||
+  canonical(asked?.authorizationParams) !== canonical(now?.authorizationParams)
 
 /**
  * Keeps the tokens a login granted, over whatever the grant held: a login
@@ -293,6 +370,35 @@ function changedRequest(value: GrantValue, requested: GrantRequest) {
   return undefined
 }
 
+/**
+ * What a client that is its own account asked for, as one field of its
+ * grant's key: each request (scope, authorizationParams) has a grant of its
+ * own, so two entries sharing a client never take each other's token (a
+ * "read" one is never handed a "write" token), nor replace it at every
+ * call. Undefined when nothing is configured, so such a grant keeps the key
+ * it had. Scopes are a set: however they are spelled (order, repeats,
+ * spaces), the same ones are the same grant. A digest: the parameters are
+ * not spelled out in file names.
+ */
+export function requestKey(requested: GrantRequest) {
+  const scopes = scopeSet(requested.scope)
+  const params = Object.keys(requested.authorizationParams ?? {}).length
+  if (!scopes && !params) return undefined
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        scopes || null,
+        canonical(requested.authorizationParams),
+      ]),
+    )
+    .digest('hex')
+    .slice(0, 32)
+}
+
+// Scopes as a set, spelled one way: sorted, each once.
+const scopeSet = (scope?: string) =>
+  [...new Set((scope ?? '').split(/\s+/).filter(Boolean))].sort().join(' ')
+
 const canonical = (params?: Record<string, string>) =>
   JSON.stringify(
     Object.entries(params ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)),
@@ -301,9 +407,12 @@ const canonical = (params?: Record<string, string>) =>
 // Throws if refreshing was paused after a failure, and still is.
 function paused(value: GrantValue) {
   if (value.backoff && value.backoff.until > Date.now())
-    throw new OAuthTokenError(
-      'transient',
-      `Refreshing is paused until ${new Date(value.backoff.until).toISOString()} after it failed: ${value.backoff.reason}`,
+    throw Object.assign(
+      new OAuthTokenError(
+        'transient',
+        `Refreshing is paused until ${new Date(value.backoff.until).toISOString()} after it failed: ${value.backoff.reason}`,
+      ),
+      { retryAt: value.backoff.until },
     )
 }
 
@@ -390,6 +499,9 @@ async function refreshHolding(context: GrantContext, refused?: string) {
           { timeout: context.timeout ?? TIMEOUT, signal: held.signal },
         )
       } catch (thrown) {
+        // A key that cannot sign is the configuration's: not the server's
+        // failure, so no pause is kept for it.
+        if (thrown instanceof ClientKeyError) throw thrown
         // requestTokens throws nothing else.
         const error = thrown as OAuthTokenError
         if (error.failure === 'unknown' && attempt === 0) continue
@@ -433,17 +545,13 @@ async function refreshHolding(context: GrantContext, refused?: string) {
         // spend the token.
         const failures = (value.backoff?.failures ?? 0) + 1
         const { inflight, ...rest } = value
+        const until = Date.now() + backoffAfter(failures)
         await writeFenced(context, kept, {
           ...rest,
           ...(error.failure === 'unknown' ? { inflight } : {}),
-          backoff: {
-            until:
-              Date.now() +
-              Math.min(BACKOFF * 2 ** (failures - 1), LONGEST_BACKOFF),
-            failures,
-            reason: error.message,
-          },
+          backoff: { until, failures, reason: error.message },
         })
+        error.retryAt = until
         throw error
       }
       const next: GrantValue = {

@@ -92,25 +92,64 @@ export const isLoginDenial = (error: unknown) =>
   (error.data as { supergateway?: unknown } | undefined)?.supergateway !==
     undefined
 
-/** Where signing in to one remote server stands, for `status()`. */
+/**
+ * Where signing in to one remote server stands, for `status()`. Every union
+ * here is open: more states, reasons and ways of registering may be added,
+ * so handle one you do not know as its nearest general case (a state as
+ * `loginRequired`, a reason as "a login is needed").
+ */
 export interface LoginStatus {
   /**
-   * - `none`: the server has not asked for a token;
+   * - `none`: the server has not asked for a token (no `reason`);
    * - `authorized`: a token is in use;
    * - `refreshing`: the token is being refreshed;
-   * - `loginRequired`: someone has to sign in (at `url`, once known), or
-   *   signing in failed in a way another try would repeat (`error`);
+   * - `paused`: getting a token failed for now (the server could not be
+   *   reached, or could not answer), and is not tried again before
+   *   `retryAt`;
+   * - `loginRequired`: the server asked and there is no token to give, so
+   *   someone has to sign in (at `url`, once a login is under way; a health
+   *   check starts none), or signing in failed in a way another try would
+   *   repeat (`error`). A failure that may pass (a server down or busy, the
+   *   token store held up by another) never makes it so: the state stays
+   *   what it was, or `paused` while asking again waits;
    * - `perUser`: the server signs in each user (`tokenSharing: "user"`):
-   *   how their logins stand is counted in `users`, never told one by one.
-   *
-   * More may be added: handle one you do not know as `none`.
+   *   how their logins stand is counted in `users`, never told one by one,
+   *   and nothing else is said here.
    */
-  state: 'none' | 'authorized' | 'refreshing' | 'loginRequired' | 'perUser'
+  state:
+    | 'none'
+    | 'authorized'
+    | 'refreshing'
+    | 'paused'
+    | 'loginRequired'
+    | 'perUser'
+  /**
+   * Why, as a code: for `loginRequired`, one of the grant's
+   * (`notLoggedIn`, `noRefreshToken`, `refreshTokenExpired`,
+   * `refreshTokenRefused`, `clientUnknown`, `clientChanged`,
+   * `refreshRefused`, `requestChanged`), or `scopeRequired` (the server asked
+   * for more scopes), `tokenRejected` (it refused a token just issued) or
+   * `loginFailed` (signing in cannot work as configured, or was refused);
+   * for `paused`, `refreshFailed` (refreshing a login's token failed) or
+   * `tokenRequestFailed` (a client that is its own account was refused a
+   * token, or could not get one; `error` says which).
+   */
+  reason?: string
   /** When the token in use expires, if the server said (ISO 8601). */
   expiresAt?: string
+  /** When getting a token is tried again, while `paused` (ISO 8601). */
+  retryAt?: string
   url?: string
   userCode?: string
   error?: string
+  /** The resource the token is for, once the server has said. */
+  resource?: string
+  /**
+   * How the client signing in was had, once known: `preRegistered`
+   * (`clientId`), `cimd` (`clientMetadataUrl`), or `dcr` (registered by the
+   * gateway itself).
+   */
+  registration?: 'preRegistered' | 'cimd' | 'dcr'
   /**
    * `perUser`: the users the gateway currently tracks (see UserViews), and
    * how many of them stand where; the rest are `none`.
@@ -123,6 +162,7 @@ export interface UserLoginCounts {
   total: number
   authorized: number
   refreshing: number
+  paused: number
   loginRequired: number
 }
 

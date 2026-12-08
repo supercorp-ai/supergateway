@@ -208,7 +208,7 @@ test('the issuer’s keys that can’t be had fail it, said why', async (t) => {
   await refused(
     identityOf(failing.request, await failing.answer(), CHECK),
     'failed',
-    /jwks answered 500 without a key set/,
+    /The JWKS at http:\/\/127\.0\.0\.1:\d+ answered 500: try again later/,
   )
   for (const body of [{}, null]) {
     const empty = await setUp(t, { jwksFailures: [{ status: 200, body }] })

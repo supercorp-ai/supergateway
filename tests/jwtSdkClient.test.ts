@@ -44,6 +44,8 @@ class Provider implements OAuthClientProvider {
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],
       token_endpoint_auth_method: 'none',
+      // SDKs before the challenge's `scope` was read (1.18) ask for this.
+      scope: 'read',
     }
   }
   clientInformation() {

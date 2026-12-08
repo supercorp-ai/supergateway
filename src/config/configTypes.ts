@@ -128,6 +128,11 @@ export interface Config {
   entries: Entry[]
   /** The top level's `oauth`, as the file wrote it (for `--printConfig`). */
   oauthAsWritten?: unknown
+  /**
+   * The top level's `oauth`, already in every remote entry's: kept for
+   * `supergateway login <url>`, which signs in to a server no entry names.
+   */
+  oauth?: OAuthBlock | false
 }
 
 export type Loaded =

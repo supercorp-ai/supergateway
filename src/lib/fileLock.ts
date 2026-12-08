@@ -48,6 +48,11 @@ export interface FileLockOptions {
   wait?: number
   /** How often a waiter looks again, in ms. */
   poll?: number
+  /**
+   * Stops the wait (never the holding): it rejects with the signal's
+   * reason, with nothing taken and nothing run.
+   */
+  signal?: AbortSignal
   /** @internal A monotonic clock in ms, for tests. */
   clock?: () => number
 }
@@ -104,20 +109,20 @@ export function withFileLock<T>(
     lease: options.lease ?? 30000,
     wait: options.wait ?? 60000,
     poll: options.poll ?? 25,
+    signal: options.signal,
     clock: options.clock ?? (() => performance.now()),
   }
   const deadline = settings.clock() + settings.wait
   // A turn settles but never rejects, so the queue goes on after a failure.
   const previous = turns.get(path) ?? Promise.resolve()
-  const mine = previous.then(() =>
+  const mine = untilTurn(previous, settings.signal).then(() =>
     holding.run(new Set([...(holding.getStore() ?? []), path]), () =>
       take(path, fn, settings, deadline),
     ),
   )
-  const settled = mine.then(
-    () => {},
-    () => {},
-  )
+  // One that stopped waiting still holds the queue until the turn before
+  // it ends: the next one waits for that one, never beside it.
+  const settled = Promise.all([previous, mine.catch(ignore)]).then(ignore)
   turns.set(path, settled)
   void settled.then(() => {
     if (turns.get(path) === settled) turns.delete(path)
@@ -125,7 +130,23 @@ export function withFileLock<T>(
   return mine
 }
 
-type Settings = Required<FileLockOptions>
+type Settings = Required<Omit<FileLockOptions, 'signal'>> &
+  Pick<FileLockOptions, 'signal'>
+
+// Once the turn before this one ends; or, if `signal` aborts first, at once,
+// with its reason.
+function untilTurn(previous: Promise<unknown>, signal?: AbortSignal) {
+  if (!signal) return previous
+  return new Promise<void>((resolve, reject) => {
+    const stop = () => reject(signal.reason)
+    if (signal.aborted) return stop()
+    signal.addEventListener('abort', stop, { once: true })
+    void previous.then(() => {
+      signal.removeEventListener('abort', stop)
+      resolve()
+    })
+  })
+}
 
 async function take<T>(
   path: string,
@@ -135,12 +156,15 @@ async function take<T>(
 ): Promise<T> {
   const id = randomUUID()
   const watch = new Watch(settings)
+  const { signal } = settings
   while (!(await made(path, id))) {
     if (watch.abandoned(await ownerOf(path, settings.lease / 3)))
       await takeOver(path, watch.observed, settings)
     if (settings.clock() >= deadline)
       throw new LockBusyError(path, settings.wait)
-    await delay(settings.poll)
+    await delay(settings.poll, undefined, { signal }).catch(() => {
+      throw signal!.reason
+    })
   }
   holdOnExit(path, id)
   const lost = new AbortController()
@@ -168,10 +192,11 @@ async function take<T>(
     return await fn({ signal: lost.signal, check })
   } finally {
     clearInterval(renew)
-    held.delete(path)
     // A beat still being written would land in whatever lock is there next.
     await renewing
     await release(path, id, settings.lease).catch(ignore)
+    // Only now: an exit while it was being let go still lets it go.
+    held.delete(path)
   }
 }
 
@@ -286,8 +311,12 @@ export const LEFTOVER = 24 * 3600 * 1000
 // Removes the lock if it is still this holder's, by moving it aside first so
 // a lock taken over in between is not the one removed. On Windows a waiter
 // reading the owner file can hold the move up for a moment: it is retried.
+// The owner is read in one go, so no file in the lock is left open across a
+// wait: a process that exits meanwhile can still move it aside on its way
+// out, which Windows refuses while any file in it is open.
 async function release(path: string, id: string, budget: number) {
-  if ((await ownerOf(path, budget))?.id !== id) return
+  const owner = await untilFree(async () => ownerNow(path), budget)
+  if (owner?.id !== id) return
   const aside = `${path}.${id}.done`
   await untilFree(() => rename(path, aside), budget)
   if ((await ownerOf(aside, budget).catch(() => undefined))?.id === id)
@@ -336,6 +365,11 @@ async function ownerOf(dir: string, budget: number) {
   const beat = await readIfThere(join(dir, `beat.${owner.id}`), budget)
   return { id: owner.id, beat: beat === '' ? undefined : Number(beat) }
 }
+
+// Who holds the lock, read at once. No owner file throws, as any failure to
+// read it does: either way the lock is not this holder's to remove.
+const ownerNow = (dir: string) =>
+  parseOwner(readFileSync(join(dir, 'owner'), 'utf8'))
 
 // A file's text, or '' if there is no such file.
 const readIfThere = (path: string, budget: number) =>

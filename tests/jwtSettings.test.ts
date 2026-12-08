@@ -511,6 +511,11 @@ test('"tokenSharing": "user" with a login that comes back to this machine fails 
         `"loginMethod": "${method}" signs in one account\\. With "tokenSharing": "user", each user signs in through the connect page \\("hosted"\\)`,
       ),
     )
+  // Nor is a client that is its own account anyone's.
+  assert.match(
+    refused(perUser({ grant: 'client_credentials', clientId: 'c' })),
+    /^mcpServers\.a\.oauth: "grant": "client_credentials" makes the gateway's client its own account, which no user signs in to\. With "tokenSharing": "user", each user signs in with theirs: leave "grant" out/,
+  )
 })
 
 test('without "jwt", "tokenSharing": "user" is a problem for the login, and the file loads', () => {

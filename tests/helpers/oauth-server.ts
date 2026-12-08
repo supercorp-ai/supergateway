@@ -17,6 +17,7 @@ import {
   type ServerResponse,
 } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { createLocalJWKSet, jwtVerify, type JWK } from 'jose'
 
 export interface OAuthServerOptions {
   /** The issuer's path: '' (the root) or e.g. '/tenant-a'. */
@@ -37,6 +38,13 @@ export interface OAuthServerOptions {
   ) => { status?: number; body: unknown } | undefined
   /** Clients registered in advance: id → secret ('' for a public client). */
   clients?: Record<string, string>
+  /**
+   * Clients registered in advance with a public key, which authenticate
+   * with `private_key_jwt` (RFC 7523): id → their public JWK.
+   */
+  keyClients?: Record<string, JWK>
+  /** The audience assertions must name: the issuer unless set. */
+  assertionAudience?: string
   /** Whether each refresh hands out a new refresh token. */
   rotate?: boolean
   /** Whether a refresh token used twice revokes the whole grant. */
@@ -65,6 +73,10 @@ export interface OAuthServerOptions {
   scopes?: string[]
   /** How long a device code lasts, in seconds (600 unless set). */
   deviceExpiresIn?: number
+  /** Leaves `verification_uri_complete` out of a device login (as GitHub does). */
+  deviceWithoutComplete?: boolean
+  /** Paths answered with a status of their own (a 503, say), as they are. */
+  failing?: Record<string, number>
   /** Paths that redirect to another site (never followed there). */
   awayFrom?: string[]
   /**
@@ -122,6 +134,12 @@ interface Refresh {
   subject: string
 }
 
+/** An assertion a client sent, as the server read it. */
+export interface Assertion {
+  header: Record<string, unknown>
+  claims: Record<string, unknown>
+}
+
 export interface OAuthServer {
   /** The server's origin, e.g. http://127.0.0.1:1234. */
   origin: string
@@ -143,6 +161,10 @@ export interface OAuthServer {
   subjects: Map<string, string>
   /** Grant families revoked for reuse. */
   revoked: Set<string>
+  /** Tokens revoked at the revocation endpoint, with their hint. */
+  revocations: Array<{ token: string; hint: string | null; client?: string }>
+  /** The client assertions taken, in order. */
+  assertions: Assertion[]
   options: OAuthServerOptions
   /** The user approves every device code waiting. */
   approveDevices(): void
@@ -214,6 +236,8 @@ export async function startOAuthServer(
     signedIn: options.jwt?.subject ?? 'user-1',
     subjects: new Map(),
     revoked: new Set(),
+    revocations: [],
+    assertions: [],
     options,
     approveDevices: () => devices.forEach((device) => (device.approved = true)),
     keys: [],
@@ -269,6 +293,8 @@ export async function startOAuthServer(
       )
     } else json(res, status, body)
   }
+  // The client each token was issued to: only it may revoke it.
+  const owners = new Map<string, string>()
   const tokens = async (
     clientId: string,
     scope: string,
@@ -286,6 +312,7 @@ export async function startOAuthServer(
       : `at-${randomBytes(8).toString('hex')}`
     state.valid.add(accessToken)
     state.subjects.set(accessToken, subject)
+    owners.set(accessToken, clientId)
     const body: Record<string, unknown> = {
       access_token: accessToken,
       token_type: 'Bearer',
@@ -303,14 +330,57 @@ export async function startOAuthServer(
         used: false,
         subject,
       })
+      owners.set(refreshToken, clientId)
       body.refresh_token = refreshToken
       if (options.refreshExpiresIn !== undefined)
         body.refresh_token_expires_in = options.refreshExpiresIn
     }
     return body
   }
+  // The jti of every assertion taken: one used twice is refused.
+  const jtis = new Set<string>()
+  // The client of a private_key_jwt assertion, if its key signed it, for
+  // this server, once, and not for long.
+  const asserted = async (form: URLSearchParams) => {
+    const assertion = form.get('client_assertion') ?? ''
+    if (
+      form.get('client_assertion_type') !==
+      'urn:ietf:params:oauth:client-assertion-type:jwt-bearer'
+    )
+      return undefined
+    const [, body] = assertion.split('.')
+    const claims = JSON.parse(Buffer.from(body, 'base64url').toString())
+    const id = String(claims.sub)
+    const key = options.keyClients?.[id]
+    if (!key) return undefined
+    try {
+      const { payload, protectedHeader } = await jwtVerify(
+        assertion,
+        createLocalJWKSet({ keys: [key] }),
+        {
+          audience: options.assertionAudience ?? state.issuer,
+          issuer: id,
+          subject: id,
+          maxTokenAge: '10 min',
+          requiredClaims: ['jti', 'exp', 'iat'],
+        },
+      )
+      if (jtis.has(String(payload.jti))) return undefined
+      jtis.add(String(payload.jti))
+      state.assertions.push({
+        header: protectedHeader as Record<string, unknown>,
+        claims: payload as Record<string, unknown>,
+      })
+
+      const named = form.get('client_id')
+      return named === null || named === id ? id : undefined
+    } catch {
+      return undefined
+    }
+  }
   // The client, if it authenticated as a registered one may.
-  const client = (req: IncomingMessage, form: URLSearchParams) => {
+  const client = async (req: IncomingMessage, form: URLSearchParams) => {
+    if (form.has('client_assertion')) return asserted(form)
     let id = form.get('client_id') ?? ''
     let secret = form.get('client_secret') ?? ''
     const basic = /^Basic (.+)$/i.exec(req.headers.authorization ?? '')
@@ -375,6 +445,8 @@ export async function startOAuthServer(
     })
     const at = url.pathname
     await options.hold?.(at)
+    const failing = options.failing?.[at]
+    if (failing !== undefined) return res.writeHead(failing).end()
     if (options.awayFrom?.includes(at)) {
       res.writeHead(302, { location: 'https://elsewhere.example/login' })
       return res.end()
@@ -486,7 +558,7 @@ export async function startOAuthServer(
 
     if (at === `${path}/device` && req.method === 'POST') {
       const form = new URLSearchParams(body)
-      const id = client(req, form)
+      const id = await client(req, form)
       if (!id) return json(res, 401, { error: 'invalid_client' })
       const deviceCode = `dc-${randomBytes(8).toString('hex')}`
       devices.set(deviceCode, {
@@ -499,14 +571,29 @@ export async function startOAuthServer(
         device_code: deviceCode,
         user_code: 'ABCD-EFGH',
         verification_uri: `${state.origin}${path}/activate`,
-        verification_uri_complete: `${state.origin}${path}/activate?user_code=ABCD-EFGH`,
+        ...(!options.deviceWithoutComplete && {
+          verification_uri_complete: `${state.origin}${path}/activate?user_code=ABCD-EFGH`,
+        }),
         expires_in: options.deviceExpiresIn ?? 600,
         interval: 1,
       })
     }
 
     if (at === `${path}/revoke` && req.method === 'POST') {
-      const token = new URLSearchParams(body).get('token') ?? ''
+      const form = new URLSearchParams(body)
+      const token = form.get('token') ?? ''
+      const who = await client(req, form)
+      state.revocations.push({
+        token,
+        hint: form.get('token_type_hint'),
+        client: who ?? undefined,
+      })
+      // RFC 7009 §2.1: the client authenticates, and may revoke only its
+      // own tokens. One the server never issued is no error (§2.2).
+      if (who === undefined) return json(res, 401, { error: 'invalid_client' })
+      const owner = owners.get(token)
+      if (owner !== undefined && owner !== who)
+        return json(res, 400, { error: 'invalid_request' })
       state.valid.delete(token)
       refreshes.delete(token)
       res.writeHead(200)
@@ -533,7 +620,7 @@ export async function startOAuthServer(
       const form = new URLSearchParams(body)
       const grant = form.get('grant_type') ?? ''
       state.grants[grant] = (state.grants[grant] ?? 0) + 1
-      const id = client(req, form)
+      const id = await client(req, form)
       if (!id) return tokenAnswer(res, 401, { error: 'invalid_client' })
 
       if (grant === 'authorization_code') {

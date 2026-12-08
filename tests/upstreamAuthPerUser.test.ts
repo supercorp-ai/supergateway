@@ -320,7 +320,11 @@ test('a user with no grant is sent their link; once they connect, their requests
     `remote: a user needs to sign in to ${setup.as.issuer}; their client is sent a link to the connect page`,
   ])
   // Counted as to sign in, with nothing of the link.
-  assert.deepEqual(alice.auth.status(), { state: 'loginRequired' })
+  assert.deepEqual(alice.auth.status(), {
+    state: 'loginRequired',
+    resource: setup.as.resource,
+    reason: 'notLoggedIn',
+  })
   // Asked again, the same link, not told again.
   assert.equal((await denialOf(alice.fetch(BASE))).url, denial.url)
   assert.equal(setup.logins.length, 1)
@@ -334,7 +338,7 @@ test('a user with no grant is sent their link; once they connect, their requests
   assert.match(visit.body, /You are signed in to remote/)
   assert.equal(await whoami(alice), 'alice@up')
   assert.equal(alice.auth.status().state, 'authorized')
-  assert.deepEqual(bob.auth.status(), { state: 'loginRequired' })
+  assert.equal(bob.auth.status().state, 'loginRequired')
   // The grant is hers, kept under her id, and not under anyone else's.
   assert.equal((await grantOf(setup, alice))?.clientId, 'gw')
   assert.deepEqual(
@@ -726,7 +730,13 @@ test('each userâ€™s view of a server is the same each time, and is no one elseâ€
   // state.
   assert.deepEqual(remoteLogin(remote), {
     state: 'perUser',
-    users: { total: 1, authorized: 0, refreshing: 0, loginRequired: 0 },
+    users: {
+      total: 1,
+      authorized: 0,
+      refreshing: 0,
+      paused: 0,
+      loginRequired: 0,
+    },
   })
 })
 

@@ -26,13 +26,46 @@ import { hideBin } from 'yargs/helpers'
 import { parseCli, unknownArguments } from './cli.js'
 import { getLogger } from './lib/getLogger.js'
 import { invocation } from './invocation.js'
+import { isLoginCommand } from './loginArguments.js'
 import { type Host, isOnStdio, launch, prepare } from './launch.js'
 import { exitWithError } from './exits.js'
 import { watchProcess } from './lib/exitWithProcess.js'
 import { onSignals, requestShutdown } from './lib/onSignals.js'
 
+/**
+ * `supergateway login …` and `supergateway logout …` (isLoginCommand says
+ * when a command line is one). Its locks are let go on the way out, as the
+ * gateway's are: the process exits through `process.exit`, after a signal
+ * too. A first signal cancels a login under way; a second does not wait for
+ * it.
+ */
+async function account(args: string[]) {
+  const { runLoginCommand } = await import('./loginCommand.js')
+  const controller = new AbortController()
+  ;(['SIGINT', 'SIGTERM', 'SIGHUP'] as const).forEach((signal) =>
+    process.on(signal, () => {
+      // Through process.exit, so the 'exit' handlers still let the locks go.
+      if (controller.signal.aborted) process.exit(1)
+      controller.abort(new Error(`Caught ${signal}`))
+    }),
+  )
+  const code = await runLoginCommand(args, {
+    env: process.env,
+    stdin: process.stdin,
+    stderr: process.stderr,
+    readFile: (path) => readFileSync(path, 'utf8'),
+    signal: controller.signal,
+  })
+  // What it said is written out first: a pipe may still be taking it.
+  await new Promise<void>((resolve) =>
+    process.stderr.write('', () => resolve()),
+  )
+  process.exit(code)
+}
+
 async function main() {
   const args = hideBin(process.argv)
+  if (isLoginCommand(args)) return account(args)
   const cli = parseCli(args)
   const cliLogger = getLogger({
     logLevel: cli.logLevel,

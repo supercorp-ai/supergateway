@@ -191,6 +191,7 @@ export const remoteLogin = (remote: RemoteServer): LoginStatus => {
     total: 0,
     authorized: 0,
     refreshing: 0,
+    paused: 0,
     loginRequired: 0,
   }
   for (const view of userViews().viewsOf<RemoteServer>(remote)) {

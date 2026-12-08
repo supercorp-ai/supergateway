@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -14,7 +15,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
+  LockBusyError,
   LockLostError,
+  MAX_LEASE,
   releaseHeld,
   withFileLock,
 } from '../src/lib/fileLock.js'
@@ -193,6 +196,242 @@ test('a lock whose count is garbled is taken over after a lease too', async (t) 
   assert.equal(existsSync(lock), false)
 })
 
+test('a holder’s longer lease, in its owner file, is waited out before its lock is taken over, however short the wait', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  foreign(lock, { id: 'later', lease: 600, beat: 200 })
+  const started = Date.now()
+  assert.equal(
+    // Waiting less than the holder's lease, and its own lease shorter:
+    // taken over still, once the holder's lease is out, never before.
+    await withFileLock(lock, async () => 'taken', {
+      lease: 150,
+      wait: 200,
+      poll: 10,
+    }),
+    'taken',
+  )
+  const waited = Date.now() - started
+  assert.ok(waited >= 600, `taken after only ${waited} ms`)
+  // Live, and beating more slowly than this waiter's lease: refused once
+  // seen beating, never taken, and waited for no longer than one beat past
+  // the wait.
+  foreign(lock, { id: 'later', lease: 400, beat: 100 })
+  let count = 0
+  // Replaced whole, as a holder does: on Windows a file being read can't
+  // be written, nor renamed onto, for a moment; that beat is skipped.
+  const beating = setInterval(() => {
+    try {
+      const next = join(lock, `beat.later.${++count}`)
+      writeFileSync(next, String(count))
+      renameSync(next, join(lock, 'beat.later'))
+    } catch {
+      // The next beat is in 100 ms.
+    }
+  }, 100)
+  t.after(() => clearInterval(beating))
+  const begun = Date.now()
+  const refused = await withFileLock(lock, async () => {}, {
+    lease: 50,
+    wait: 100,
+    poll: 10,
+  }).catch((error: Error) => error)
+  const after = Date.now() - begun
+  clearInterval(beating)
+  assert.equal(ownerOf(lock).id, 'later')
+  assert.ok(refused instanceof LockBusyError, String(refused))
+  // What it says it waited is what it waited.
+  const said = Number(/^Waited (\d+) ms/.exec(refused.message)![1])
+  assert.ok(said >= 100 && said <= after + 1, `${said} of ${after}`)
+  assert.ok(after < 400, `refused after ${after} ms`)
+})
+
+test('past its wait, a waiter takes over a holder with a longer lease that stopped beating, and refuses one seen beating', async (t) => {
+  const dir = directory(t)
+  // A holder with a lease of 600 ms beats every 200; one of 1200 every 400.
+  const beating = (lock: string, every: number, times: number) => {
+    let count = 0
+    const timer = setInterval(() => {
+      try {
+        const next = join(lock, `beat.later.${++count}`)
+        writeFileSync(next, String(count))
+        renameSync(next, join(lock, 'beat.later'))
+      } catch {
+        // As a holder does: the next beat is soon.
+      }
+      if (count >= times) clearInterval(timer)
+    }, every)
+    t.after(() => clearInterval(timer))
+  }
+  // Beat at 30 ms, then never again: stopped long before the wait of 400
+  // ran out, so taken over at its lease, past the wait.
+  const stopped = join(dir, 'stopped.lock')
+  foreign(stopped, { id: 'later', lease: 600, beat: 200 })
+  beating(stopped, 30, 1)
+  const started = Date.now()
+  assert.equal(
+    await withFileLock(stopped, async () => 'taken', {
+      lease: 100,
+      wait: 400,
+      poll: 10,
+    }),
+    'taken',
+  )
+  const taken = Date.now() - started
+  assert.ok(taken >= 600, `taken after only ${taken} ms`)
+  // Beat at 400 ms, 100 before the wait ran out, and due again at 800:
+  // refused at the wait, not at its next beat.
+  const live = join(dir, 'live.lock')
+  foreign(live, { id: 'later', lease: 1200, beat: 400 })
+  beating(live, 400, 3)
+  const begun = Date.now()
+  await assert.rejects(
+    withFileLock(live, async () => {}, { lease: 100, wait: 500, poll: 10 }),
+    LockBusyError,
+  )
+  const refused = Date.now() - begun
+  assert.ok(refused < 700, `refused after ${refused} ms`)
+  assert.equal(ownerOf(live).id, 'later')
+  // Not seen beating until 700 ms, past the wait of 500: waited for until
+  // then, and said to have been.
+  const late = join(dir, 'late.lock')
+  foreign(late, { id: 'later', lease: 1200, beat: 400 })
+  beating(late, 700, 1)
+  const error = await withFileLock(late, async () => {}, {
+    lease: 100,
+    wait: 500,
+    poll: 10,
+  }).catch((error: Error) => error)
+  assert.ok(error instanceof LockBusyError, String(error))
+  const waited = Number(/^Waited (\d+) ms/.exec(error.message)![1])
+  assert.ok(waited >= 690, `said to have waited ${waited} ms`)
+  assert.equal(ownerOf(late).id, 'later')
+})
+
+test('past its wait, a waiter believes how often a holder says it beats, up to three times its lease', async (t) => {
+  const dir = directory(t)
+  // Beat once, at 50 ms, then never again.
+  const once = (lock: string) => {
+    const timer = setTimeout(() => {
+      try {
+        writeFileSync(join(lock, 'beat.later.1'), '1')
+        renameSync(join(lock, 'beat.later.1'), join(lock, 'beat.later'))
+      } catch {
+        // Then it is never seen to beat: taken over all the same.
+      }
+    }, 50)
+    t.after(() => clearTimeout(timer))
+  }
+  const taken = async (
+    index: number,
+    owner: Record<string, unknown>,
+    wait = 400,
+  ) => {
+    const lock = join(dir, `grant-${index}.lock`)
+    foreign(lock, { id: 'later', ...owner })
+    once(lock)
+    const started = Date.now()
+    const outcome = await withFileLock(lock, async () => 'taken', {
+      lease: 100,
+      wait,
+      poll: 10,
+    }).catch((error: Error) => error.name)
+    return { outcome, after: Date.now() - started }
+  }
+  // Said to beat every 100 ms, not 400: silent for longer than that by the
+  // end of a wait of 400, so taken over at its lease, past the wait.
+  const said = await taken(0, { lease: 1200, beat: 100 })
+  assert.equal(said.outcome, 'taken')
+  assert.ok(said.after >= 1200, `taken after only ${said.after} ms`)
+  // Said too long: three times its lease, 300 ms, so the same at the end
+  // of a wait of 800.
+  const long = await taken(1, { lease: 900, beat: 1e9 }, 800)
+  assert.equal(long.outcome, 'taken')
+  // Nothing it could be: three times its lease, 400 ms, the wait's whole
+  // length, so a holder seen beating within it is refused.
+  for (const [index, beat] of [0, -1, '150'].entries()) {
+    const one = await taken(index + 2, { lease: 1200, beat })
+    assert.equal(one.outcome, 'LockBusyError', String(beat))
+  }
+})
+
+test('past its wait, a waiter that was itself away has not seen a stopped holder beat', async (t) => {
+  const dir = directory(t)
+  const lock = join(dir, 'grant.lock')
+  // Said to beat every 400 ms, and never does.
+  foreign(lock, { id: 'later', lease: 1200, beat: 400 })
+  // Its clock moves on 10 ms a reading, and once, just before the wait of
+  // 400 runs out, 60 at once: away longer than half its own lease.
+  let now = 0
+  let jumped = false
+  const clock = () => {
+    now += 10
+    if (!jumped && now >= 350) {
+      jumped = true
+      now += 60
+    }
+    return now
+  }
+  const outcome = await withFileLock(lock, async () => 'taken', {
+    lease: 100,
+    wait: 400,
+    poll: 1,
+    clock,
+  }).catch((error: Error) => error.name)
+  // Away starts the lease over, so it is taken over a lease after.
+  assert.equal(outcome, 'taken')
+  assert.ok(now >= 410 + 1200, `taken at ${now}`)
+})
+
+test('an owner file without a lease longer than the waiter’s own (as 4.5.0’s pre-releases write it) is given the waiter’s own', async (t) => {
+  const dir = directory(t)
+  // None; shorter; not a number, though it reads as a longer one.
+  for (const [index, owner] of [
+    { id: 'older' },
+    { id: 'shorter', lease: 50 },
+    { id: 'garbled', lease: '600000' },
+  ].entries()) {
+    const lock = join(dir, `grant-${index}.lock`)
+    foreign(lock, owner)
+    const started = Date.now()
+    await withFileLock(lock, async () => {}, {
+      lease: 200,
+      poll: 10,
+      signal: AbortSignal.timeout(20000),
+    })
+    assert.ok(Date.now() - started >= 200, JSON.stringify(owner))
+  }
+})
+
+test('a lease past MAX_LEASE in an owner file is given MAX_LEASE, no more', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  foreign(lock, { id: 'garbled', lease: 1e12 })
+  // A clock that runs 2.4 s a reading, two a look: never away (half its own
+  // lease), and past MAX_LEASE in some hundred looks.
+  let now = 0
+  await withFileLock(lock, async () => {}, {
+    lease: 10000,
+    wait: 10000,
+    poll: 0,
+    clock: () => (now += 2400),
+    signal: AbortSignal.timeout(60000),
+  })
+  assert.ok(now >= MAX_LEASE, `taken at ${now}`)
+  assert.ok(now < MAX_LEASE + 20000, `taken at ${now}`)
+})
+
+test('a live holder in another process with a longer lease than the waiter’s keeps its lock', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  // It beats every 500 ms; this waiter's own lease is 200.
+  const holder = worker(t, 'hold', lock, '2500', '1500')
+  await holder.says('in')
+  const entered = await withFileLock(lock, async () => holder.said(), {
+    lease: 200,
+    poll: 10,
+  })
+  assert.deepEqual(entered.trim().split('\n'), ['in', 'out'])
+  assert.equal(await holder.exited, 0)
+})
+
 test('a waiter that was itself away starts watching again, so it never takes a lock it did not watch', async (t) => {
   const lock = join(directory(t), 'grant.lock')
   foreign(lock)
@@ -311,14 +550,20 @@ test('a lock held elsewhere is waited for until the limit, then refused', async 
   const lock = join(directory(t), 'grant.lock')
   foreign(lock)
   let ran = false
-  await assert.rejects(
-    withFileLock(lock, async () => (ran = true), {
-      wait: 100,
-      poll: 10,
-      lease: 60000,
-    }),
-    { name: 'LockBusyError', message: `Waited 100 ms for the lock ${lock}` },
-  )
+  const begun = Date.now()
+  const refused = await withFileLock(lock, async () => (ran = true), {
+    wait: 100,
+    poll: 10,
+    lease: 60000,
+  }).catch((error: Error) => error)
+  const after = Date.now() - begun
+  assert.ok(refused instanceof LockBusyError, String(refused))
+  // How long it was waited for, from the call: the wait, and the last look.
+  const [, waited, path] = /^Waited (\d+) ms for the lock (.*)$/.exec(
+    refused.message,
+  )!
+  assert.ok(+waited >= 100 && +waited <= after + 1, `${waited} of ${after}`)
+  assert.equal(path, lock)
   assert.equal(ran, false)
   assert.deepEqual(ownerOf(lock), { id: 'other', beat: 0 })
 })
@@ -364,6 +609,9 @@ test('a holder renews by counting up in the file named for it, and never rewrite
     async () => {
       const owner = readFileSync(join(lock, 'owner'), 'utf8')
       const { id } = JSON.parse(owner)
+      // Its id, lease and how often it beats, for every version's waiters.
+      assert.deepEqual(JSON.parse(owner), { id, lease: 60, beat: 20 })
+      assert.match(id, /^[0-9a-f-]{36}$/)
       const first = beatOf(id)
       await delay(250)
       return {

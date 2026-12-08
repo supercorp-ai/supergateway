@@ -22,6 +22,8 @@ import { createLocalJWKSet, jwtVerify, type JWK } from 'jose'
 export interface OAuthServerOptions {
   /** The issuer's path: '' (the root) or e.g. '/tenant-a'. */
   issuerPath?: string
+  /** The issuer spelled with a trailing slash, as Auth0's is. */
+  issuerSlash?: boolean
   /** Where the resource's metadata (RFC 9728) is served, if anywhere. */
   prm?: 'path' | 'root' | 'none' | 'html'
   /** Which metadata document the issuer serves. */
@@ -71,6 +73,8 @@ export interface OAuthServerOptions {
   scopes?: string[]
   /** How long a device code lasts, in seconds (600 unless set). */
   deviceExpiresIn?: number
+  /** How long a device login waits between polls, in seconds (1 unless set). */
+  deviceInterval?: number
   /** Leaves `verification_uri_complete` out of a device login (as GitHub does). */
   deviceWithoutComplete?: boolean
   /** Paths answered with a status of their own (a 503, say), as they are. */
@@ -540,7 +544,7 @@ export async function startOAuthServer(
           verification_uri_complete: `${state.origin}${path}/activate?user_code=ABCD-EFGH`,
         }),
         expires_in: options.deviceExpiresIn ?? 600,
-        interval: 1,
+        interval: options.deviceInterval ?? 1,
       })
     }
 
@@ -678,7 +682,7 @@ export async function startOAuthServer(
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address() as AddressInfo
   state.origin = `http://127.0.0.1:${port}`
-  state.issuer = `${state.origin}${path}`
+  state.issuer = `${state.origin}${path}${options.issuerSlash ? '/' : ''}`
   state.resource = `${state.origin}/mcp`
   state.close = () =>
     new Promise((resolve) => {

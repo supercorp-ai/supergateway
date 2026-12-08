@@ -27,7 +27,10 @@ export interface JwtSettings {
   audience?: string | string[]
   /** The issuer's keys, if not where its metadata says. One issuer only. */
   jwksUrl?: string
-  /** Scopes every token must carry: space-separated, or a list. */
+  /**
+   * Scopes every token must carry: space-separated, or a list. Any keeps
+   * out every OpenID Connect ID token, which carries no scopes.
+   */
   requiredScopes?: string | string[]
   /**
    * The URL clients reach this server at. `baseUrl` and the server's path

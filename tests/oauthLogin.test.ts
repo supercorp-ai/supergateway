@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as timers from 'node:timers/promises'
@@ -1154,6 +1154,8 @@ test('a device login shows the code and page, polls until approved, and keeps th
         { status: 503, body: { error: 'temporarily_unavailable' } },
         { status: 502, body: 'down', type: 'text/plain' },
       ],
+      // Not PEEK, so the polls are told from the looks for another login.
+      deviceInterval: 2,
     },
     { method: 'device' },
   )
@@ -1176,9 +1178,13 @@ test('a device login shows the code and page, polls until approved, and keeps th
   assert.equal(result.clientId, 'gw')
   assert.ok(setup.as.valid.has((await grantOf(setup))!.accessToken))
   assert.equal(await pendingOf(setup), undefined)
-  // A look for another process's login, then the server's interval, five
-  // seconds more once it asked to slow down.
-  assert.deepEqual(waits.slice(0, 4), [PEEK, 1000, 6000, 6000])
+  // The server's interval, then five seconds more once it asked to slow
+  // down, until approved. Between them, looks for another process's login,
+  // as many as the lock and the polls took.
+  const [first, ...rest] = waits.filter((ms) => ms !== PEEK)
+  assert.equal(first, 2000)
+  assert.ok(rest.length >= 2, String(waits))
+  assert.deepEqual(new Set(rest), new Set([7000]))
   const start = setup.as.requests.find((one) => one.path.endsWith('/device'))!
   const form = new URLSearchParams(start.body)
   assert.equal(form.get('scope'), 'read')
@@ -1195,7 +1201,9 @@ test('a device login cut short is resumed with the same code', async (t) => {
   })
   const kept = (await pendingOf(setup))!
   assert.equal(kept.userCode, 'ABCD-EFGH')
-  setup.context.timeout = undefined
+  // Approved at once: a login still polling long after has missed it, and
+  // fails then, not at the code's end ten minutes on.
+  setup.context.timeout = 20_000
   setup.context.onPrompt = (prompt) => {
     setup.prompts.push(prompt)
     setup.as.approveDevices()
@@ -1221,7 +1229,7 @@ test('a device login cut short is resumed with the same code', async (t) => {
     )
     await assert.rejects(login(again.context))
     change(again)
-    again.context.timeout = undefined
+    again.context.timeout = 20_000
     again.context.onPrompt = (prompt) => {
       again.prompts.push(prompt)
       again.as.approveDevices()
@@ -1806,6 +1814,48 @@ test('the redirect’s host can be an address, and the listener somewhere else',
       .port,
     redirect(0).port,
   )
+})
+
+test('where the server takes a metadata document, a login signs in as supergateway’s own, at a redirect it lists', async (t) => {
+  const published = JSON.parse(
+    readFileSync(
+      join(import.meta.dirname, '..', 'docs', 'oauth', 'v1', 'client.json'),
+      'utf8',
+    ),
+  ) as { client_id: string; redirect_uris: string[] }
+  for (const callbackHost of [undefined, '127.0.0.1']) {
+    const setup = await setUp(
+      t,
+      {
+        // Known to it as a public client, at any redirect.
+        clients: { [published.client_id]: '' },
+        metadataChange: (metadata) => ({
+          ...metadata,
+          client_id_metadata_document_supported: true,
+        }),
+      },
+      // Bounded only so a document that drifts fails rather than hangs.
+      { clientSettings: {}, callbackHost, timeout: 30000 },
+    )
+    const grant = await login(setup.context)
+    assert.equal(grant.clientId, published.client_id)
+    const asked = new URL(setup.prompts[0].url).searchParams
+    assert.equal(asked.get('client_id'), published.client_id)
+    // The redirect is one the document lists, but for its port.
+    const redirect = new URL(asked.get('redirect_uri')!)
+    assert.notEqual(redirect.port, '')
+    redirect.port = ''
+    assert.ok(
+      published.redirect_uris.includes(redirect.href),
+      `${redirect.href} is not in the document`,
+    )
+    // Nothing registered, nothing kept but the grant.
+    assert.equal(
+      setup.as.requests.filter((one) => one.path.endsWith('/register')).length,
+      0,
+    )
+    assert.deepEqual(await setup.storage.list('client'), [])
+  }
 })
 
 test('an IPv6 host is written in brackets, and the listener listens where it is told', async (t) => {

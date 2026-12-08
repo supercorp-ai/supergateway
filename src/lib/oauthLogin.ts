@@ -276,7 +276,7 @@ const words = (value: string | string[]) =>
  */
 export async function login(context: LoginContext): Promise<LoginResult> {
   const { storage, record, server } = context
-  if (record.key.issuer !== server.issuer)
+  if (!sameIssuer(record.key.issuer, server.issuer))
     throw new Error(
       `The grant for ${record.key.issuer} cannot be signed in to at ${server.issuer}`,
     )

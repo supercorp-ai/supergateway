@@ -23,6 +23,7 @@ import { userId } from './principal.js'
  *   trailing slash aside), for this server (`aud`), with an expiry (`exp`)
  *   that has not passed, not before its `nbf` or issued in the future (each
  *   within `clockSkew`), naming a subject (`sub`);
+ * - not an ID token (see idToken);
  * - with every required scope (else 403 `insufficient_scope`, so the client
  *   can ask for more).
  *
@@ -212,7 +213,7 @@ export class JwtVerifier {
         return invalid(said(again))
       }
     }
-    return this.passed(payload)
+    return this.passed(payload, issuer)
   }
 
   // Whether the token is for one of the audiences, as `aud` may say it.
@@ -272,7 +273,7 @@ export class JwtVerifier {
     now: number,
   ) {
     const bare = issuer.replace(/\/$/, '')
-    const { payload } = await jwtVerify(token, keys, {
+    const { payload, protectedHeader } = await jwtVerify(token, keys, {
       algorithms: this.jwt.algorithms,
       issuer: [bare, `${bare}/`],
       audience: this.jwt.audiences,
@@ -289,10 +290,14 @@ export class JwtVerifier {
       throw new Refused('the token was issued in the future')
     if (typeof payload.sub !== 'string' || payload.sub === '')
       throw new Refused('the token names no subject')
+    if (idToken(protectedHeader.typ, payload))
+      throw new Refused('the token is an ID token, not an access token')
     return payload
   }
 
-  private passed(payload: JWTPayload): TokenVerdict {
+  // `issuer` is the configured one the token matched: the id is made from
+  // it, so that how the token spells it does not change who someone is.
+  private passed(payload: JWTPayload, issuer: string): TokenVerdict {
     const scopes = scopesOf(payload)
     const missing = this.jwt.requiredScopes.filter(
       (one) => !scopes.includes(one),
@@ -311,7 +316,7 @@ export class JwtVerifier {
     return {
       auth: {
         principal: {
-          id: userId(payload.iss!, payload.sub!),
+          id: userId(issuer, payload.sub!),
           type: isService(payload) ? 'service' : 'user',
           issuer: payload.iss!,
           subject: payload.sub!,
@@ -367,6 +372,60 @@ function isService(payload: JWTPayload) {
     // learn.microsoft.com/entra/identity-platform/scenario-protected-web-api-verification-scope-app-roles
     payload.idtyp === 'app' ||
     payload.oid === sub
+  )
+}
+
+/**
+ * Whether a token is an OpenID Connect ID token, which says who signed in
+ * to a client, and is no access token: whoever holds one (any front end the
+ * user signed in to, its logs) must not call as them. Its issuer and
+ * audience can't tell it apart: Entra v2 names the API's client id as an
+ * access token's `aud`, as Keycloak and Cognito setups often do, and that
+ * is an ID token's `aud` when the client is the API's own registration.
+ *
+ * Said outright, an ID token is refused however else it is marked: the
+ * header's `typ` `id_token+jwt` (RFC 8725 §3.11 explicit typing),
+ * Keycloak's `typ` claim `ID` (in any case), Cognito's `token_use` `id`.
+ *
+ * Else what only an ID token carries: the login's `nonce`, and the hashes
+ * of what came with it (`at_hash`, `c_hash`, `s_hash`; OpenID Connect Core
+ * §3.1.3.6, §3.3.2.11). Unless the token says it is an access token: the
+ * header's `typ` `at+jwt` (RFC 9068), Keycloak's `typ` `Bearer` or `DPoP`,
+ * Cognito's `token_use` `access`, since Keycloak before 25 (and later, with its
+ * "nonce backwards compatible" mapper) copies `nonce` into access tokens.
+ *
+ * Not refused, since real access tokens have them: a header `typ` other
+ * than `at+jwt` (Entra always sends `JWT`, Okta and Cognito none, Auth0
+ * `JWT` unless its RFC 9068 profile is chosen), and an `aud` that is a
+ * client id; nor anything in the header but `typ` (Microsoft Graph's
+ * tokens have a header `nonce`). An ID token marked by none of these
+ * (Entra's without a nonce, Google's for a service) passes, as before.
+ * Every ID token is kept out by `requiredScopes`, since an ID token
+ * carries no `scope` or `scp`, or by an `audience` that is an API
+ * registered apart from the clients users sign in to.
+ */
+function idToken(typ: unknown, payload: JWTPayload) {
+  // A media type, in any case, "application/" left out or not (RFC 7515
+  // §4.1.9).
+  const type =
+    typeof typ === 'string'
+      ? typ.toLowerCase().replace(/^application\//, '')
+      : undefined
+  // Keycloak's claim, in any case: `DPoP` for a token bound to a key.
+  const claimed =
+    typeof payload.typ === 'string' ? payload.typ.toLowerCase() : undefined
+  if (type === 'id_token+jwt' || claimed === 'id' || payload.token_use === 'id')
+    return true
+  const access =
+    type === 'at+jwt' ||
+    claimed === 'bearer' ||
+    claimed === 'dpop' ||
+    payload.token_use === 'access'
+  return (
+    !access &&
+    ['nonce', 'at_hash', 'c_hash', 's_hash'].some(
+      (claim) => payload[claim] !== undefined,
+    )
   )
 }
 

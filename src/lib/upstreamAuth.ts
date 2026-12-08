@@ -10,6 +10,7 @@ import {
 } from './loginDenial.js'
 import {
   grantClient,
+  issuerKey,
   registeredBy,
   type ClientSettings,
 } from './oauthClient.js'
@@ -576,7 +577,7 @@ export class UpstreamAuth {
       })
     const grant = (await this.grant(found))!
     return {
-      issuer: record.key.issuer,
+      issuer: found.authServer.issuer,
       resource: record.key.resource,
       clientId: grant.clientId,
       scope: grant.scope,
@@ -793,7 +794,7 @@ export class UpstreamAuth {
       kind: 'grant',
       key: {
         principal: 'local',
-        issuer: found.authServer.issuer,
+        issuer: issuerKey(found.authServer.issuer),
         resource: found.resourceId,
         ...(this.isClient && {
           clientId: this.options.oauth.settings.clientId!,
@@ -855,6 +856,7 @@ export class UpstreamAuth {
       authMethod: settings.tokenEndpointAuthMethod,
       clientMetadataUrl: settings.clientMetadataUrl,
       registration: settings.registration,
+      warn: (message) => this.options.logger.error(message),
     }
   }
 

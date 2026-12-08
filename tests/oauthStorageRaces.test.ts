@@ -474,6 +474,8 @@ test('removing what is not there writes nothing; a removal is forgotten a day on
   // Unreadable, and old: left alone.
   writeFileSync(join(storage.dir, `pending-${'0'.repeat(32)}.1.json`), 'x')
   utimesSync(join(storage.dir, `pending-${'0'.repeat(32)}.1.json`), day, day)
+  // A minute on, removals are looked for again.
+  storage['forgotAt'] -= 60_000
   await storage.write(pending('next'), {}, 0)
   await storage.remove(pending('next'), 1)
   const left = readdirSync(storage.dir)
@@ -498,6 +500,7 @@ test('forgetting removals leaves a link planted among the records alone', async 
   utimesSync(join(storage.dir, removal), day, day)
   const planted = `pending-${'1'.repeat(32)}.1.json`
   symlinkSync(join(storage.dir, removal), join(storage.dir, planted))
+  storage['forgotAt'] -= 60_000
   await storage.write({ kind: 'pending', key: { state: 't' } }, {}, 0)
   await storage.remove({ kind: 'pending', key: { state: 't' } }, 1)
   const left = readdirSync(storage.dir)

@@ -678,6 +678,52 @@ test('a retry of a multi-round call goes to the server that has its state', asyn
   )
 })
 
+test('a request continued on its child after the user signs in is never told the sign-in from before', async () => {
+  // The only child used again is one kept for a multi-round call's retry,
+  // and a retry goes to the server with its state, never to the lists that
+  // said to sign in.
+  let denied = true
+  let rounds = 0
+  const { open, servers } = combine({
+    gated: {
+      tools: ['locked'],
+      answers: {
+        'tools/list': () =>
+          denied
+            ? 'deny'
+            : { result: { tools: [{ name: 'locked', inputSchema: {} }] } },
+      },
+    },
+    b: {
+      tools: ['ask'],
+      answers: {
+        'tools/call': () =>
+          ++rounds === 1
+            ? {
+                result: {
+                  resultType: 'input_required',
+                  requestState: 'opaque',
+                },
+              }
+            : { error: { code: -32602, message: 'b: no such tool' } },
+      },
+    },
+  })
+  const { request, said } = open()
+  const first = await request('tools/call', { name: 'ask' }, 1)
+  assert.equal(first!.result.resultType, 'input_required')
+  // Signed in meanwhile; the retry names what no server has.
+  denied = false
+  const second = await request(
+    'tools/call',
+    { name: 'nothing', requestState: 'opaque' },
+    2,
+  )
+  assert.deepEqual(second!.error, { code: -32602, message: 'b: no such tool' })
+  assert.equal(servers.gated.instances.length, 1)
+  assert.ok(!JSON.stringify(said).includes('sign in to gated'))
+})
+
 // --- Notifications, and anything that is no request ---
 
 test('a notification goes to every server; a response to none', async () => {

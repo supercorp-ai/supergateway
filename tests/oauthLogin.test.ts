@@ -333,12 +333,17 @@ test('the answer must come from the server signed in to (RFC 9207)', async (t) =
   assert.ok(await grantOf(setup))
 })
 
-test('a sign-in turned down, refused or without a code is reported as such', async (t) => {
+test('a sign-in turned down, refused or without a code is reported as such, as the redirect brought it', async (t) => {
   const denied = await setUp(t, { deny: true })
-  await assert.rejects(
-    login(denied.context),
-    rejects('denied', /did not sign you in \(access_denied\)/, 'access_denied'),
-  )
+  await assert.rejects(login(denied.context), (error: OAuthLoginError) => {
+    rejects(
+      'denied',
+      /did not sign you in \(access_denied\)/,
+      'access_denied',
+    )(error)
+    assert.equal(error.redirected, true)
+    return true
+  })
   assert.equal(await pendingOf(denied), undefined)
   for (const [change, failure, message, code] of [
     [
@@ -360,6 +365,19 @@ test('a sign-in turned down, refused or without a code is reported as such', asy
       /came back from .* without a code/,
       undefined,
     ],
+    // The server could not sign anyone in just then: it may pass.
+    ...(['server_error', 'temporarily_unavailable'] as const).map(
+      (error) =>
+        [
+          (back: URL) => {
+            back.searchParams.delete('code')
+            back.searchParams.set('error', error)
+          },
+          'failed',
+          new RegExp(`\\(${error}\\)`),
+          error,
+        ] as const,
+    ),
   ] as const) {
     const setup = await setUp(
       t,
@@ -374,6 +392,7 @@ test('a sign-in turned down, refused or without a code is reported as such', asy
     await assert.rejects(login(setup.context), (error: OAuthLoginError) => {
       rejects(failure, message, code)(error)
       assert.ok(error.message.length < 400)
+      assert.equal(error.redirected, true)
       return true
     })
     assert.equal(await pendingOf(setup), undefined)

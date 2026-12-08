@@ -69,8 +69,8 @@ export class ConnectPage {
   private readonly wakers = new EventEmitter().setMaxListeners(0)
   // Each issuer's metadata, looked up once (again after a failure).
   private readonly metadata = new Map<string, Promise<AuthServer>>()
-  // When each store was last cleared of what expired.
-  private readonly pruned = new Map<OAuthStorage, number>()
+  // What each store holds of each kind, as last listed, for its limits.
+  private readonly censuses = new Map<OAuthStorage, Map<Counted, Census>>()
   private readonly stopping = new AbortController()
 
   constructor(
@@ -205,13 +205,11 @@ export class ConnectPage {
       key: { server: site.server, principal: login.principal.id },
     }
     return site.storage.lock(lock, async () => {
-      const links = await this.current<LinkValue>(site.storage, 'link')
-      // Another process's.
-      const theirs = links.find(
-        ({ value }) =>
-          value.server === site.server &&
-          value.principal.id === login.principal.id,
-      )
+      // Another process's, found by the user's record.
+      const user = await this.userOf(site.storage, login.principal.id)
+      const known = user.links[site.server]
+      const theirs =
+        known && (await this.found<LinkValue>(site.storage, 'link', known.id))
       if (theirs) {
         const link = { id: theirs.id, expiresAt: theirs.value.expiresAt }
         this.live.set(key, link)
@@ -219,11 +217,13 @@ export class ConnectPage {
       }
       // The oldest goes when there are too many: a link is one user's to
       // ask for again.
-      if (links.length >= this.limits.links) {
-        const oldest = links.reduce((a, b) =>
-          b.value.expiresAt < a.value.expiresAt ? b : a,
+      const links = await this.census(site.storage, 'link')
+      if (links.size >= this.limits.links) {
+        const [id, oldest] = [...links].reduce((a, b) =>
+          b[1].expiresAt < a[1].expiresAt ? b : a,
         )
-        await this.drop(site.storage, linkRecord(oldest.id), oldest)
+        await this.drop(site.storage, linkRecord(id), oldest)
+        links.delete(id)
       }
       const link = {
         id: random(),
@@ -237,6 +237,11 @@ export class ConnectPage {
         expiresAt: link.expiresAt,
       }
       await site.storage.write(linkRecord(link.id), value, 0)
+      links.set(link.id, { expiresAt: link.expiresAt, generation: 1 })
+      await this.changeUser(site.storage, login.principal.id, (now) => ({
+        ...now,
+        links: { ...now.links, [site.server]: link },
+      }))
       this.live.set(key, link)
       return this.made(site, link, true)
     })
@@ -282,28 +287,43 @@ export class ConnectPage {
     // A form posted from anywhere but the page (CSRF) is refused.
     if (!fromPage(req, site.base))
       return void page(res, 403, { lines: [OTHER_PAGE] })
-    // Refused for now: the link is left for when there is room. Counted
-    // across every process sharing the store.
-    const flows = await this.current<SigninValue>(site.storage, 'signin')
-    const own = flows.filter(
-      (flow) => flow.value.principal.id === value.principal.id,
+    // Refused for now: the link is left for when there is room. A user's
+    // are counted exactly, each sign-in taking a place in their record
+    // before it starts; all of them as the store was last listed.
+    const principal = value.principal.id
+    const flow = random()
+    const expiresAt = this.now() + this.limits.flowLife
+    const placed = await this.changeUser(site.storage, principal, (now) =>
+      now.signins.length >= this.limits.flowsPerUser
+        ? undefined
+        : {
+            ...now,
+            signins: [
+              ...now.signins,
+              { id: flow, server: site.server, expiresAt },
+            ],
+          },
     )
-    if (own.length >= this.limits.flowsPerUser)
-      return void page(res, 429, { lines: [TOO_MANY] })
-    if (flows.length >= this.limits.flows)
-      return void page(res, 503, { lines: [BUSY] })
+    if (!placed) return void page(res, 429, { lines: [TOO_MANY] })
+    // Stopped before it is written: its place is given up.
+    const unplaced = async (status: number, content: Page) => {
+      await this.unplace(site.storage, principal, flow)
+      page(res, status, content)
+    }
+    const flows = await this.census(site.storage, 'signin')
+    if (flows.size >= this.limits.flows) return unplaced(503, { lines: [BUSY] })
     // Used once, in whichever process: a second press finds it gone.
     try {
       await site.storage.remove(linkRecord(id), link.generation)
     } catch (error) {
       lostRace(error)
-      return void page(res, 404, EXPIRED)
+      return unplaced(404, EXPIRED)
     }
-    const key = `${site.server}\0${value.principal.id}`
+    this.uncount(site.storage, 'link', id)
+    const key = `${site.server}\0${principal}`
     if (this.live.get(key)?.id === id) this.live.delete(key)
     // As the issuer names itself in the user's tokens: one "jwt" accepts.
     const issuer = value.principal.issuer
-    const flow = random()
     const proving = { nonce: random(), codeVerifier: random() }
     let request: IdentityRequest
     try {
@@ -312,7 +332,7 @@ export class ConnectPage {
       this.logger.error(
         `Connect page: ${site.server}: could not send a user to sign in at ${issuer}: ${(error as Error).message}`,
       )
-      return void page(res, 502, {
+      return unplaced(502, {
         lines: [`Could not reach ${issuer} to confirm who you are. ${AGAIN}`],
       })
     }
@@ -323,10 +343,11 @@ export class ConnectPage {
       issuer: value.issuer,
       challenge: value.challenge,
       cookie: digest(secret).toString('hex'),
-      expiresAt: this.now() + this.limits.flowLife,
+      expiresAt,
       proving,
     }
     await site.storage.write(signinRecord(flow), signin, 0)
+    flows.set(flow, { expiresAt, generation: 1 })
     // This browser signed in as someone else last time: the issuer is
     // asked to let the user choose, once.
     const choose = chosenOther(req)
@@ -524,8 +545,11 @@ export class ConnectPage {
   private async signedIn(req: IncomingMessage, res: ServerResponse, url: URL) {
     const state = url.searchParams.get('state') ?? ''
     // The browser's sign-ins, by their cookies: the one this answer is for.
+    // Only the newest are looked up, as many as a user may have under way
+    // (browsers send cookies oldest first).
     let flow: Found<SigninValue> | undefined
-    for (const [id, value] of browserFlows(req)) {
+    const newest = [...browserFlows(req)].slice(-this.limits.flowsPerUser)
+    for (const [id, value] of newest) {
       const one = await this.lookUp<SigninValue>('signin', id)
       if (
         one?.value.upstream?.state === state &&
@@ -648,19 +672,21 @@ export class ConnectPage {
 
   // When a sign-in of `principal`'s to this site's server, under way in
   // any process, stops waiting for the user; undefined if none is.
+  // Found by the user's record, never by listing the store.
   private async underWay(site: ConnectSite, principal: string) {
-    const now = this.now()
-    const flows = await this.current<SigninValue>(site.storage, 'signin')
-    const until = flows
-      .filter(
-        ({ value }) =>
-          value.server === site.server &&
-          value.principal.id === principal &&
-          value.upstream &&
-          value.upstream.expiresAt > now &&
-          !value.outcome,
+    const user = await this.userOf(site.storage, principal)
+    const until: number[] = []
+    for (const { id, server } of user.signins) {
+      if (server !== site.server) continue
+      const flow = await this.found<SigninValue>(site.storage, 'signin', id)
+      const value = flow?.value
+      if (
+        value?.upstream &&
+        value.upstream.expiresAt > this.now() &&
+        !value.outcome
       )
-      .map(({ value }) => Math.min(value.upstream!.expiresAt, value.expiresAt))
+        until.push(Math.min(value.upstream.expiresAt, value.expiresAt))
+    }
     return until.length ? Math.max(...until) : undefined
   }
 
@@ -738,17 +764,20 @@ export class ConnectPage {
 
   // The sign-in ends, as it is now: whatever another process wrote to it
   // meanwhile (how its login ended) goes with it.
-  private async end({ site, id }: Found<SigninValue>) {
+  private async end({ site, id, value }: Found<SigninValue>) {
     const record = signinRecord(id)
     for (;;) {
       const now = await site.storage.read(record)
-      if (!now) return
+      if (!now) break
       try {
-        return await site.storage.remove(record, now.generation)
+        await site.storage.remove(record, now.generation)
+        break
       } catch (error) {
         lostRace(error)
       }
     }
+    this.uncount(site.storage, 'signin', id)
+    await this.unplace(site.storage, value.principal.id, id)
   }
 
   // Removes what is no longer needed, unless another process changed or
@@ -791,25 +820,81 @@ export class ConnectPage {
     return { site, id, value, generation: stored!.generation }
   }
 
-  // Every live link or sign-in in `storage`; those past their time are
-  // removed, at most once a PRUNE here.
-  private async current<V extends Kept>(
-    storage: OAuthStorage,
-    kind: 'link' | 'signin',
-  ) {
+  // Every live link, sign-in or user's record in `storage`, by id, for
+  // the limits: listed at most once a PRUNE, when what expired is removed
+  // (users' records with it), and what this process makes or ends counted
+  // meanwhile. What other processes did is counted at the next listing.
+  private async census(storage: OAuthStorage, kind: Counted) {
     const now = this.now()
-    const all = await storage.list(kind)
-    const live = all.filter((one) => (one.value as V).expiresAt > now)
-    if (now - (this.pruned.get(storage) ?? -Infinity) >= PRUNE) {
-      this.pruned.set(storage, now)
-      for (const one of all)
-        if ((one.value as V).expiresAt <= now)
-          await this.drop(storage, { kind, key: one.key }, one)
+    let censuses = this.censuses.get(storage)
+    if (!censuses) this.censuses.set(storage, (censuses = new Map()))
+    let census = censuses.get(kind)
+    if (!census || now - census.at >= PRUNE) {
+      census = { at: now, live: new Map() }
+      censuses.set(kind, census)
+      for (const one of await storage.list(kind)) {
+        const expiresAt = expiryOf(kind, one.value)
+        if (expiresAt > now)
+          census.live.set(one.key[kind], {
+            expiresAt,
+            generation: one.generation,
+          })
+        else await this.drop(storage, { kind, key: one.key }, one)
+      }
+      if (kind !== 'user') await this.census(storage, 'user')
     }
-    return live.map(({ key, value, generation }) => ({
-      id: key[kind],
-      value: value as V,
-      generation,
+    for (const [id, { expiresAt }] of census.live)
+      if (expiresAt <= now) census.live.delete(id)
+    return census.live
+  }
+
+  // Ended or removed here: not counted until the next listing.
+  private uncount(storage: OAuthStorage, kind: Counted, id: string) {
+    this.censuses.get(storage)?.get(kind)?.live.delete(id)
+  }
+
+  // A user's links and sign-ins in `storage`, those that have not expired.
+  private async userOf(storage: OAuthStorage, principal: string) {
+    const stored = await storage.read(userRecord(principal))
+    return unexpired(stored?.value as UserValue | undefined, this.now())
+  }
+
+  // Changes a user's record as it is now, read again if another process
+  // changed it meanwhile: what expired goes, and the record with it once
+  // nothing is left. Whether it changed: `change` may say no (undefined).
+  private async changeUser(
+    storage: OAuthStorage,
+    principal: string,
+    change: (now: UserValue) => UserValue | undefined,
+  ) {
+    const record = userRecord(principal)
+    for (;;) {
+      const stored = await storage.read(record)
+      const next = change(
+        unexpired(stored?.value as UserValue | undefined, this.now()),
+      )
+      if (!next) return false
+      const generation = stored?.generation ?? 0
+      try {
+        if (next.signins.length || Object.keys(next.links).length)
+          await storage.write(record, next, generation)
+        else await storage.remove(record, generation)
+        return true
+      } catch (error) {
+        lostRace(error)
+      }
+    }
+  }
+
+  // A sign-in no longer holds one of the user's places.
+  private async unplace(
+    storage: OAuthStorage,
+    principal: string,
+    flow: string,
+  ) {
+    await this.changeUser(storage, principal, (now) => ({
+      ...now,
+      signins: now.signins.filter(({ id }) => id !== flow),
     }))
   }
 
@@ -932,8 +1017,11 @@ export interface ConnectLimits {
 
 /**
  * Counted across every process sharing the store, when a link is made or a
- * button pressed: two processes doing so at once may each count the other
- * out, so a limit can be passed by as many as are at it together.
+ * button pressed. A user's sign-ins are counted exactly, in their record.
+ * The totals are counted as the store was last listed, at most a minute
+ * ago, with what this process made since: another process's are counted
+ * from the next listing, so a total can be passed by what the others made
+ * in that minute.
  */
 export const LIMITS: ConnectLimits = {
   linkLife: 10 * 60_000,
@@ -946,12 +1034,11 @@ export const LIMITS: ConnectLimits = {
 
 // How often a process looks for what another wrote, in ms.
 const POLL = 250
-// How often a process clears the store of what expired, at most, in ms.
+// How often a process lists the store, for the limits and to clear what
+// expired, at most, in ms.
 const PRUNE = 60_000
 // A link's or sign-in's id: 32 random bytes.
 const ID = /^[\w-]{43}$/
-// The most sign-ins one request's cookies are looked up for.
-const COOKIES = 16
 
 /**
  * A link, as kept in the store (kind `link`, key `{link: <id>}`). Field
@@ -995,6 +1082,18 @@ interface SigninValue extends LinkValue {
 
 type Kept = LinkValue
 
+/**
+ * A user's links and sign-ins, as kept in the store (kind `user`, key
+ * `{user: <principal id>}`): how theirs are found without listing the
+ * store. Each record says what it is now; one named here may have ended.
+ */
+interface UserValue {
+  /** Each server's link, by the server's name. */
+  links: Record<string, { id: string; expiresAt: number }>
+  /** Sign-ins, each holding one of the user's places until it ends. */
+  signins: Array<{ id: string; server: string; expiresAt: number }>
+}
+
 interface Found<V> {
   site: ConnectSite
   id: string
@@ -1010,6 +1109,41 @@ const linkRecord = (id: string): OAuthRecord => ({
 const signinRecord = (id: string): OAuthRecord => ({
   kind: 'signin',
   key: { signin: id },
+})
+
+const userRecord = (principal: string): OAuthRecord => ({
+  kind: 'user',
+  key: { user: principal },
+})
+
+// What the limits count.
+type Counted = 'link' | 'signin' | 'user'
+
+interface Census {
+  /** When the store was listed, in ms since the epoch. */
+  at: number
+  live: Map<string, { expiresAt: number; generation: number }>
+}
+
+// When a record counted for the limits expires: a user's, once all of
+// theirs have.
+function expiryOf(kind: Counted, value: unknown) {
+  if (kind !== 'user') return (value as Kept).expiresAt
+  const { links, signins } = unexpired(value as UserValue, -Infinity)
+  return Math.max(
+    ...Object.values(links).map(({ expiresAt }) => expiresAt),
+    ...signins.map(({ expiresAt }) => expiresAt),
+  )
+}
+
+// A user's links and sign-ins that have not expired by `now`.
+const unexpired = (user: UserValue | undefined, now: number): UserValue => ({
+  links: Object.fromEntries(
+    Object.entries(user?.links ?? {}).filter(
+      ([, { expiresAt }]) => expiresAt > now,
+    ),
+  ),
+  signins: (user?.signins ?? []).filter(({ expiresAt }) => expiresAt > now),
 })
 
 const random = () => randomBytes(32).toString('base64url')
@@ -1056,13 +1190,14 @@ function fromPage(req: IncomingMessage, base: string) {
 
 const COOKIE_PREFIX = 'sg-connect-'
 
-// The sign-ins a request's cookies name, with the value each holds; a few.
+// The sign-ins a request's cookies name, in the order sent, with the value
+// each holds.
 function browserFlows(req: IncomingMessage) {
   const flows = new Map<string, string>()
   ;(req.headers.cookie ?? '').split(';').forEach((part) => {
     const at = part.indexOf('=')
     const name = part.slice(0, at).trim()
-    if (name.startsWith(COOKIE_PREFIX) && flows.size < COOKIES)
+    if (name.startsWith(COOKIE_PREFIX))
       flows.set(name.slice(COOKIE_PREFIX.length), part.slice(at + 1).trim())
   })
   return flows

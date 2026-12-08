@@ -862,12 +862,14 @@ test('what fails a user’s login for every user: the gateway’s own client ref
   assert.equal((await once.browser('bob').connect(his)).response.status, 502)
   assert.equal((await denialOf(bob.fetch(BASE))).reason, 'loginRequired')
   // Nor one that may pass, whatever error it names.
-  once.as.options.tokenFailures = [
-    { status: 503, body: { error: 'unauthorized_client' } },
-  ]
-  const next = (await denialOf(bob.fetch(BASE))).url!
-  assert.equal((await once.browser('bob').connect(next)).response.status, 502)
-  assert.equal((await denialOf(bob.fetch(BASE))).reason, 'loginRequired')
+  for (const status of [429, 503]) {
+    once.as.options.tokenFailures = [
+      { status, body: { error: 'unauthorized_client' } },
+    ]
+    const next = (await denialOf(bob.fetch(BASE))).url!
+    assert.equal((await once.browser('bob').connect(next)).response.status, 502)
+    assert.equal((await denialOf(bob.fetch(BASE))).reason, 'loginRequired')
+  }
   // No way to identify the gateway: no client set, and none registered.
   const none = await setUp(t)
   none.as.options.registration = false

@@ -18,6 +18,7 @@ import {
   type Connect,
   type ConnectLimits,
   type LoginChallenge,
+  type MadeLink,
   type Started,
   type UserLogin,
 } from '../src/lib/connectPage.js'
@@ -615,7 +616,8 @@ test('the oldest link goes, whichever order the store lists them in', async (t) 
     const older = await setup.connect.link(setup.login(`old-${now}`))
     now += 1
     const newer = await setup.connect.link(setup.login(`new-${now}`))
-    now += 1
+    // Listed again, in that order, for the next.
+    now += 60_000
     await setup.connect.link(setup.login(`next-${now}`))
     now += 1
     assert.equal((await setup.browser.request(older.url)).status, 404)
@@ -1274,24 +1276,6 @@ test('a page serving no server yet, or not the one a link is for, knows no link'
   assert.equal(await ask(setup.page), 200)
 })
 
-test('a browser with many sign-ins is looked at for a few of them', async (t) => {
-  const setup = await setUp(t)
-  const answer = await toServerAnswer(setup)
-  const own = [...setup.browser.cookies('gw.example')][0]
-  // Seventeen made-up sign-ins first: hers is past the few looked at.
-  const others = Array.from(
-    { length: 17 },
-    (_, i) => `sg-connect-${'x'.repeat(41)}${String(i).padStart(2, '0')}=v`,
-  )
-  const crowded = await fetch(setup.rewrite(answer), {
-    headers: { cookie: [...others, `${own[0]}=${own[1]}`].join('; ') },
-  })
-  assert.equal(crowded.status, 400)
-  // As the browser sends it, it is found.
-  const visit = await setup.browser.request(answer)
-  assert.equal(visit.status, 200)
-})
-
 test('which of a user’s sign-ins are under way: theirs, for this server, at the server, not ended', async (t) => {
   let now = Date.now()
   const setup = await setUp(t, { now: () => now })
@@ -1306,14 +1290,45 @@ test('which of a user’s sign-ins are under way: theirs, for this server, at th
     expiresAt: now + 60_000,
     upstream: { state: 's', expiresAt: now + 30_000 },
   }
-  const write = (id: string, value: object) =>
-    storage.write({ kind: 'signin', key: { signin: id } }, value, 0)
+  // Each sign-in, and its place among its user's: found by those.
+  const write = async (
+    id: string,
+    value: object,
+    place: { user?: string; server?: string } = {},
+  ) => {
+    await storage.write({ kind: 'signin', key: { signin: id } }, value, 0)
+    const user: OAuthRecord = {
+      kind: 'user',
+      key: { user: place.user ?? alice.id },
+    }
+    const kept = await storage.read(user)
+    const was = (kept?.value as { signins: object[] } | undefined) ?? {
+      links: {},
+      signins: [],
+    }
+    await storage.write(
+      user,
+      {
+        ...was,
+        signins: [
+          ...was.signins,
+          { id, server: place.server ?? 'files', expiresAt: now + 60_000 },
+        ],
+      },
+      kept?.generation ?? 0,
+    )
+  }
   const id = (n: number) => `${'s'.repeat(42)}${n}`
-  await write(id(1), { ...base, server: 'other' })
-  await write(id(2), { ...base, principal: setup.login('bob').principal })
+  await write(id(1), base, { server: 'other' })
+  await write(id(2), base, { user: setup.login('bob').principal.id })
   await write(id(3), { ...base, upstream: undefined })
   await write(id(4), { ...base, upstream: { state: 's', expiresAt: now - 1 } })
   await write(id(5), { ...base, outcome: 'failed' })
+  // Named among hers, but ended.
+  await write(id(8), base)
+  await storage.remove({ kind: 'signin', key: { signin: id(8) } }, 1)
+  // Hers, but not named among them: not looked for.
+  await storage.write({ kind: 'signin', key: { signin: id(9) } }, base, 0)
   assert.equal(await setup.connect.underWay(alice.id), undefined)
   // Ending with its sign-in, or its login, whichever is first.
   await write(id(6), { ...base, expiresAt: now + 20_000 })
@@ -1604,4 +1619,235 @@ test('the issuer forgetting a registered client, when the store can’t forget i
   )
   assert.equal(visit.response.status, 502)
   assert.match(visit.body, /Could not confirm who you are with/)
+})
+
+// What the page's store is asked, while `during` runs: how many listings,
+// and how many records read.
+const counted = async (setup: Pick<Setup, 'page'>, during: () => unknown) => {
+  const storage = storeOf(setup)
+  const { list, read } = storage
+  const asked = { lists: 0, reads: 0 }
+  storage.list = (...args) => (asked.lists++, list.apply(storage, args))
+  storage.read = (...args) => (asked.reads++, read.apply(storage, args))
+  try {
+    await during()
+  } finally {
+    storage.list = list
+    storage.read = read
+  }
+  return asked
+}
+
+const press = (setup: Setup, url: string, browser = setup.browser) =>
+  browser.request(url, { method: 'POST', headers: { origin: BASE } })
+
+test('a request’s lookups never list the store, however full: a user’s are found by their record', async (t) => {
+  let now = Date.now()
+  const setup = await setUp(t, { now: () => now })
+  // Others' links and sign-ins: the store listed once, for the limits.
+  for (let i = 0; i < 20; i++) {
+    const browser = new Browser(setup.rewrite)
+    const link = await setup.connect.link(setup.login(`user-${i}`))
+    assert.equal((await press(setup, link.url, browser)).status, 303)
+  }
+  const alice = setup.login('alice')
+  // Whether hers is under way: her record, and nothing else.
+  assert.deepEqual(
+    await counted(setup, () => setup.connect.underWay(alice.principal.id)),
+    { lists: 0, reads: 1 },
+  )
+  // Her link made, and pressed: by key, the limits as last listed.
+  let link!: MadeLink
+  const making = await counted(setup, async () => {
+    link = await setup.connect.link(alice)
+  })
+  assert.equal(making.lists, 0)
+  assert.ok(making.reads <= 3, `${making.reads} reads`)
+  const pressing = await counted(setup, async () => {
+    assert.equal((await press(setup, link.url)).status, 303)
+  })
+  assert.equal(pressing.lists, 0)
+  assert.ok(pressing.reads <= 4, `${pressing.reads} reads`)
+  // Hers under way, read by its id.
+  const under = await counted(setup, async () => {
+    assert.equal(await setup.connect.underWay(alice.principal.id), undefined)
+  })
+  assert.deepEqual(under, { lists: 0, reads: 2 })
+  // A minute on, a new link lists the links, and the users' records, once.
+  now += 60_000
+  const later = await counted(setup, () =>
+    setup.connect.link(setup.login('bob')),
+  )
+  assert.equal(later.lists, 2)
+  const next = await counted(setup, () =>
+    setup.connect.link(setup.login('carol')),
+  )
+  assert.equal(next.lists, 0)
+})
+
+test('a user’s sign-ins are counted exactly, pressed at once for two servers', async (t) => {
+  const setup = await setUp(t, { limits: { flowsPerUser: 1 } })
+  const files = await setup.connect.link(setup.login())
+  const other = await setup.siteFor('other').link(setup.login())
+  const statuses = await Promise.all(
+    [files, other].map((link) =>
+      press(setup, link.url, new Browser(setup.rewrite)).then(
+        (response) => response.status,
+      ),
+    ),
+  )
+  assert.deepEqual(statuses.sort(), [303, 429])
+})
+
+test('a sign-in that does not start gives its place back', async (t) => {
+  const setup = await setUp(t, {
+    limits: { flowsPerUser: 1, flows: 1 },
+    idp: { metadata: 'none' },
+  })
+  const places = async (subject = 'alice') =>
+    (
+      (
+        await storeOf(setup).read({
+          kind: 'user',
+          key: { user: setup.login(subject).principal.id },
+        })
+      )?.value as { signins: unknown[] }
+    ).signins.length
+  // The issuer could not be reached.
+  const unreached = await press(
+    setup,
+    (await setup.connect.link(setup.login())).url,
+  )
+  assert.equal(unreached.status, 502)
+  assert.equal(await places(), 0)
+  setup.idp.options.metadata = 'oidc'
+  // The link used by another process first.
+  intercept(
+    setup,
+    'remove',
+    (record) => record.kind === 'link',
+    async (real) => {
+      await real()
+      throw conflict({ kind: 'link', key: {} })
+    },
+  )
+  const lost = await press(setup, (await setup.connect.link(setup.login())).url)
+  assert.equal(lost.status, 404)
+  assert.equal(await places(), 0)
+  // Room for no more in all.
+  const bob = await setup.connect.link(setup.login('bob'))
+  assert.equal(
+    (await press(setup, bob.url, new Browser(setup.rewrite))).status,
+    303,
+  )
+  const full = await press(setup, (await setup.connect.link(setup.login())).url)
+  assert.equal(full.status, 503)
+  assert.equal(await places(), 0)
+  assert.equal(await places('bob'), 1)
+})
+
+test('a sign-in that ends gives its place back, and a user’s record goes once nothing in it is left', async (t) => {
+  let now = Date.now()
+  const setup = await setUp(t, { now: () => now, limits: { flowsPerUser: 1 } })
+  const user: OAuthRecord = {
+    kind: 'user',
+    key: { user: setup.login().principal.id },
+  }
+  const visit = await setup.browser.connect(
+    (await setup.connect.link(setup.login())).url,
+  )
+  assert.equal(visit.response.status, 200)
+  // Ended: another can start at once.
+  const answer = await toIssuerAnswer(setup)
+  // Her link gone by its time; her sign-in ended in another browser.
+  now += LIMITS.linkLife
+  assert.equal((await new Browser(setup.rewrite).request(answer)).status, 400)
+  assert.equal(await storeOf(setup).read(user), undefined)
+})
+
+test('users’ records are cleared once all in them expired, when the store is next listed', async (t) => {
+  let now = Date.now()
+  const setup = await setUp(t, { now: () => now })
+  await setup.connect.link(setup.login('alice'))
+  now += LIMITS.linkLife + 60_000
+  await setup.connect.link(setup.login('bob'))
+  const users = await storeOf(setup).list('user')
+  assert.deepEqual(
+    users.map(({ key }) => key.user),
+    [setup.login('bob').principal.id],
+  )
+})
+
+test('what is used or ends here is no longer counted, before the store is listed again', async (t) => {
+  let now = Date.now()
+  const setup = await setUp(t, {
+    now: () => now,
+    limits: { links: 2, flows: 1 },
+  })
+  const bob = await setup.connect.link(setup.login('bob'))
+  now += 1
+  // Hers, the newer, used; then her sign-in ends.
+  const visit = await setup.browser.connect(
+    (await setup.connect.link(setup.login())).url,
+  )
+  assert.equal(visit.response.status, 200)
+  // Room for one more link without his going, and for another sign-in.
+  const carol = await setup.connect.link(setup.login('carol'))
+  assert.equal((await setup.browser.request(bob.url)).status, 200)
+  assert.equal(
+    (await press(setup, carol.url, new Browser(setup.rewrite))).status,
+    303,
+  )
+})
+
+test('another gateway’s sign-ins count toward all from the next listing, a minute on', async (t) => {
+  let now = Date.now()
+  const setup = await setUp(t, { now: () => now, limits: { flows: 2 } })
+  const there = await replica(t, setup)
+  assert.equal(
+    (await press(setup, (await setup.connect.link(setup.login())).url)).status,
+    303,
+  )
+  const bob = await there.connect.link(setup.login('bob'))
+  assert.equal(
+    (
+      await press(
+        setup,
+        bob.url,
+        balanced(setup, () => there.local),
+      )
+    ).status,
+    303,
+  )
+  now += 60_000
+  const carol = await setup.connect.link(setup.login('carol'))
+  assert.equal(
+    (await press(setup, carol.url, new Browser(setup.rewrite))).status,
+    503,
+  )
+})
+
+test('a browser with many sign-ins is looked at for its newest few, as many as a user may have', async (t) => {
+  const setup = await setUp(t)
+  const answer = await toServerAnswer(setup)
+  const [[name, value]] = [...setup.browser.cookies('gw.example')]
+  const bogus = (n: number) =>
+    Array.from(
+      { length: n },
+      (_, i) => `sg-connect-${String(i).padStart(43, 'x')}=v`,
+    )
+  const send = (cookies: string[]) =>
+    fetch(setup.rewrite(answer), {
+      headers: { cookie: cookies.join('; ') },
+      redirect: 'manual',
+    })
+  // Five newer than it: it is not looked up, and they are, only.
+  const older = await counted(setup, async () => {
+    const response = await send([`${name}=${value}`, ...bogus(5)])
+    assert.equal(response.status, 400)
+  })
+  assert.equal(older.reads, 5)
+  // Among the five newest, it is found.
+  const response = await send([...bogus(4), `${name}=${value}`])
+  assert.equal(response.status, 200)
 })

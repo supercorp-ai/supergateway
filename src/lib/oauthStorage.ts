@@ -30,7 +30,9 @@ import {
  * - `link`: a user's link to the gateway's connect page (key `{link}`, the
  *   id in its URL), until it is used or expires;
  * - `signin`: a sign-in on the connect page under way (key `{signin}`, the
- *   state sent to the user's issuer), until it ends or expires.
+ *   state sent to the user's issuer), until it ends or expires;
+ * - `user`: a user's links and sign-ins on the connect page (key `{user}`,
+ *   their id), so theirs are found without listing the store.
  * `key` holds the strings that identify it; two records match only if every
  * field does, in any order (see `recordId`). A key field equal to its
  * documented default is left out, so fields can be added later without
@@ -39,7 +41,7 @@ import {
  * the kinds it asks for, so one that does not know a kind leaves it alone.
  */
 export interface OAuthRecord {
-  kind: 'grant' | 'client' | 'pending' | 'key' | 'link' | 'signin'
+  kind: 'grant' | 'client' | 'pending' | 'key' | 'link' | 'signin' | 'user'
   key: Readonly<Record<string, string>>
 }
 
@@ -141,6 +143,8 @@ const FORMAT = 1
 // How long a removal is remembered, in ms: far past any writer still acting
 // on what it read before.
 const FORGET = 24 * 3600 * 1000
+// How often removals to forget are looked for, at most, in ms.
+const FORGET_EVERY = 60_000
 // File systems without hard links say so in one of these (Linux FAT: EPERM).
 const noLinkCodes = ['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']
 // Never follow a link planted where a record should be. Windows has no
@@ -175,6 +179,8 @@ export class FileOAuthStorage implements OAuthStorage {
   readonly dir: string
   // Whether this file system was found to have no hard links.
   private unlinked = false
+  // When this looked for removals to forget last, in ms since the epoch.
+  private forgotAt = -Infinity
 
   constructor(
     dir: string,
@@ -204,17 +210,22 @@ export class FileOAuthStorage implements OAuthStorage {
     match: Readonly<Record<string, string>> = {},
   ) {
     const found: Array<Stored & { key: Record<string, string> }> = []
+    // Read once: each record's generations are found in it, so a listing
+    // costs a read of each record's file, however many there are.
+    const names = await this.all()
     const bases = new Set(
-      (await this.all())
+      names
         .map((name) => committed.exec(name)?.[1])
         .filter((base) => base?.startsWith(`${kind}-`)),
     )
     for (const base of bases) {
       // A record that cannot be read is skipped here; reading it by its key
       // says what is wrong with it.
-      const latest = await this.latest(join(this.dir, base!)).catch(
-        () => undefined,
-      )
+      const latest = await this.latest(
+        join(this.dir, base!),
+        undefined,
+        names,
+      ).catch(() => undefined)
       if (latest?.kind !== kind || latest.removed) continue
       const key = Object(latest.key) as Record<string, string>
       if (Object.entries(match).every(([field, want]) => key[field] === want))
@@ -386,9 +397,12 @@ export class FileOAuthStorage implements OAuthStorage {
   }
 
   // Forgets removals made a day ago or more, so removed records, a sign-in
-  // each, do not pile up. A file that cannot be read is left alone.
+  // each, do not pile up: looked for at most once a FORGET_EVERY, as it
+  // looks at every file. A file that cannot be read is left alone.
   private async forgetRemoved() {
     const now = Date.now()
+    if (now - this.forgotAt < FORGET_EVERY) return
+    this.forgotAt = now
     const names = (await this.all()).filter((name) => committed.test(name))
     // One cleared meanwhile, or a link planted here, is left alone.
     await Promise.all(
@@ -411,16 +425,20 @@ export class FileOAuthStorage implements OAuthStorage {
   }
 
   // The newest generation of a record, written or kept; at one generation,
-  // the one written. Read, and checked against `record` if given.
+  // the one written. Read, and checked against `record` if given; found in
+  // `names`, the directory as just read, if given.
   private async latest(
     base: string,
     record?: OAuthRecord,
+    names?: string[],
   ): Promise<Envelope | undefined> {
     for (;;) {
       let cleared = false
       // The newest generation there is, read or not.
       let top: number | undefined
-      const all = await this.generations(base)
+      const all = await this.generations(base, names)
+      // Looked at again, the directory is read again.
+      names = undefined
       for (const [index, { name, generation }] of all.entries()) {
         const stored = await this.readFile(
           join(this.dir, name),
@@ -443,9 +461,9 @@ export class FileOAuthStorage implements OAuthStorage {
     }
   }
 
-  private async generations(base: string) {
+  private async generations(base: string, names?: string[]) {
     const own = base.slice(this.dir.length + 1)
-    return (await this.all())
+    return (names ?? (await this.all()))
       .map((name) => ({ name, file: ownFile.exec(name) }))
       .filter(({ file }) => file?.[1] === own && file[3] !== 'tmp')
       .map(({ name, file }) => ({

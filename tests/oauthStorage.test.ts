@@ -382,6 +382,63 @@ test('records are listed by kind and by any of their key’s fields', async (t) 
   assert.deepEqual(await storage.list('grant'), [])
 })
 
+test('a listing reads the directory once, however many records there are', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  for (let i = 0; i < 20; i++)
+    await storage.write({ kind: 'signin', key: { signin: `s${i}` } }, i, 0)
+  // Records of other kinds, and removed ones, are in the directory too.
+  await storage.write(grant, tokens, 0)
+  await storage.remove({ kind: 'signin', key: { signin: 's0' } }, 1)
+  const all = storage['all'].bind(storage)
+  let reads = 0
+  storage['all'] = () => (reads++, all())
+  const listed = await storage.list('signin')
+  assert.equal(listed.length, 19)
+  assert.equal(reads, 1)
+})
+
+test('a record written again while it is listed is listed as it is now', async (t) => {
+  const dir = directory(t)
+  const storage = new FileOAuthStorage(dir)
+  const other = new FileOAuthStorage(dir)
+  const record: OAuthRecord = { kind: 'signin', key: { signin: 'one' } }
+  await storage.write(record, 'before', 0)
+  // Another process writes it just after this one read the directory: the
+  // generation it read is cleared before it is opened.
+  const all = storage['all'].bind(storage)
+  let reads = 0
+  storage['all'] = async () => {
+    const names = await all()
+    if (reads++ === 0) await other.write(record, 'after', 1)
+    return names
+  }
+  assert.deepEqual(await storage.list('signin'), [
+    { key: record.key, value: 'after', generation: 2 },
+  ])
+})
+
+test('removals to forget are looked for at most once a minute', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  const pending = (state: string): OAuthRecord => ({
+    kind: 'pending',
+    key: { state },
+  })
+  await storage.write(pending('old'), {}, 0)
+  await storage.remove(pending('old'), 1)
+  const [removal] = readdirSync(storage.dir)
+  const day = Date.now() / 1000 - 25 * 3600
+  utimesSync(join(storage.dir, removal), day, day)
+  // Within the minute: the day-old removal is still there.
+  await storage.write(pending('new'), {}, 0)
+  await storage.remove(pending('new'), 1)
+  assert.ok(readdirSync(storage.dir).includes(removal))
+  // A minute on, it is forgotten.
+  storage['forgotAt'] -= 60_000
+  await storage.write(pending('next'), {}, 0)
+  await storage.remove(pending('next'), 1)
+  assert.ok(!readdirSync(storage.dir).includes(removal))
+})
+
 test('a record with an empty key is a record too, and something that cannot be read is not listed', async (t) => {
   const storage = new FileOAuthStorage(directory(t))
   const only: OAuthRecord = { kind: 'key', key: {} }
@@ -558,6 +615,7 @@ test('a reader lists only the kinds it asks for: links and sign-ins beside grant
     utimesSync(join(storage.dir, name), day, day)
   for (const kind of ['grant', 'client', 'pending', 'key'] as const)
     assert.deepEqual(await storage.list(kind), [])
+  storage['forgotAt'] -= 60_000
   await storage.write(grant, tokens, 0)
   await storage.remove(grant, 1)
   // The live ones are as they were; the day-old removal is forgotten.

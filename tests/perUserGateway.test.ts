@@ -25,7 +25,11 @@ import {
   type GuardedMcpServer,
 } from './helpers/guarded-mcp-server.js'
 import { Browser } from './helpers/browser.js'
-import { launchGateway, unusedPort } from './helpers/gateway-process.js'
+import {
+  gatewayTimeout,
+  launchGateway,
+  unusedPort,
+} from './helpers/gateway-process.js'
 // The library's own copy, which the gateway started here keeps its users'
 // views in.
 import { keepUserViews, userViews } from '../dist/lib/userViews.js'
@@ -72,6 +76,11 @@ interface Setup {
    * replica behind a load balancer.
    */
   another(): Promise<Setup>
+  /**
+   * The same, as another process: the command line's gateway, where it
+   * listens. Stopped by its own process id when the test ends.
+   */
+  process(): Promise<string>
 }
 
 type Entry = (
@@ -163,6 +172,14 @@ const start = async (
   const local = `http://127.0.0.1:${gateway.port}`
   return {
     another: () => start(t, shared),
+    process: async () => {
+      const port = await unusedPort()
+      const file = join(tokens, '..', `replica-${port}.json`)
+      writeFileSync(file, JSON.stringify({ ...config, port }))
+      const cli = launchGateway(t, ['--config', file])
+      await cli.ready()
+      return `http://127.0.0.1:${port}`
+    },
     idp,
     as,
     mcp,
@@ -974,6 +991,69 @@ test(
       text: 'alice@up',
     })
     assert.equal(here.as.grants.authorization_code, 1)
+  },
+)
+
+test(
+  'two processes on one token store: the button pressed in one, the issuer’s answer taken in the other, the server’s back in the first',
+  { timeout: gatewayTimeout(60_000) },
+  async (t) => {
+    const here = await setUp(t, perUser('stateless'))
+    const there = await here.process()
+    const alice = await here.tokenOf('alice')
+    const link = linkOf(await whoami(here, 'stateless', alice))
+    here.browser('alice')
+    // The issuer's answer reaches the other process, which starts the
+    // server's login; the server's answer comes back to this one.
+    const reached: string[] = []
+    const browser = new Browser((url) => {
+      if (!url.startsWith(BASE)) return url
+      const at = new URL(url).pathname.startsWith('/.supergateway/oidc/')
+        ? there
+        : here.local
+      reached.push(
+        `${at === there ? 'there' : 'here'} ${new URL(url).pathname}`,
+      )
+      return url.replace(BASE, at)
+    })
+    const visit = await browser.connect(link)
+    assert.equal(visit.response.status, 200, visit.body)
+    assert.match(visit.body, /You are signed in to remote/)
+    assert.deepEqual(reached, [
+      `here ${new URL(link).pathname}`,
+      `here ${new URL(link).pathname}`,
+      'there /.supergateway/oidc/callback',
+      'here /.supergateway/oauth/callback',
+    ])
+    // Its grant, for both.
+    for (const local of [here.local, there])
+      assert.deepEqual(await whoami({ ...here, local }, 'stateless', alice), {
+        text: 'alice@up',
+      })
+    assert.equal(here.as.grants.authorization_code, 1)
+  },
+)
+
+test(
+  'two processes on one token store: a link pressed four times at once, in either, is used once',
+  { timeout: gatewayTimeout(60_000) },
+  async (t) => {
+    const here = await setUp(t, perUser('stateless'))
+    const there = await here.process()
+    const link = linkOf(
+      await whoami(here, 'stateless', await here.tokenOf('alice')),
+    )
+    here.browser('alice')
+    const statuses = await Promise.all(
+      [here.local, there, here.local, there].map(async (at) => {
+        const response = await new Browser((url) =>
+          url.replace(BASE, at),
+        ).request(link, { method: 'POST', headers: { origin: BASE } })
+        await response.body?.cancel()
+        return response.status
+      }),
+    )
+    assert.deepEqual(statuses.sort(), [303, 404, 404, 404])
   },
 )
 

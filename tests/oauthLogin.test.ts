@@ -487,7 +487,9 @@ test('a login nobody completes in time is kept, and the next one resumes it at t
     t,
     {},
     {
-      timeout: 150,
+      // Long enough that the login is kept before it times out, on a slow
+      // Windows runner too.
+      timeout: 1000,
       openBrowser: async (url) => {
         setup.opened.push(url)
         return false

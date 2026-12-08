@@ -346,7 +346,7 @@ function failed(
 ) {
   if (deadline.aborted)
     return new OAuthHttpError(
-      `The ${what} at ${url.origin} did not answer within ${timeout} ms`,
+      `The ${what} at ${url.origin} did not answer within ${timeout} ms${proxyHint()}`,
       { cause: error },
       true,
     )
@@ -359,7 +359,7 @@ function failed(
       { cause: error },
     )
   return new OAuthHttpError(
-    `Could not reach the ${what} at ${url.origin}: ${(error as Error).message}`,
+    `Could not reach the ${what} at ${url.origin}: ${(error as Error).message}${proxyHint()}`,
     { cause: error },
     true,
   )
@@ -378,6 +378,15 @@ export function proxyIgnored(
   if (env.NODE_USE_ENV_PROXY === '1' || execArgv.includes('--use-env-proxy'))
     return undefined
   return env.HTTPS_PROXY === undefined ? 'https_proxy' : 'HTTPS_PROXY'
+}
+
+// Said with a request that could not be made or was not answered: a proxy
+// set for the shell that Node's fetch passes by is the likely reason.
+function proxyHint() {
+  const name = proxyIgnored()
+  return name
+    ? `. ${name} is set, but Node uses it only with NODE_USE_ENV_PROXY=1 (Node 22.21+ or 24+)`
+    : ''
 }
 
 let agent: string | undefined

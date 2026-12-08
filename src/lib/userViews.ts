@@ -82,10 +82,11 @@ export class UserViews {
 
   // Past the cap, the least recently used go; never the one asking.
   private trim(asking: string) {
-    for (const [id, user] of this.users) {
-      if (this.users.size <= this.limits.kept) return
-      if (id !== asking && !busy(user)) this.users.delete(id)
-    }
+    if (this.users.size > this.limits.kept)
+      [...this.users].some(([id, user]) => {
+        if (id !== asking && !busy(user)) this.users.delete(id)
+        return this.users.size <= this.limits.kept
+      })
   }
 }
 

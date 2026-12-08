@@ -224,12 +224,18 @@ export class CombinedModernCatalog {
   // one whose tool prefix a tool's name has, else the first such server,
   // answers it with where to sign in (as combinedCatalog does).
   private signInFor(tool: string | undefined) {
-    const denied = [...this.denied].filter(([member]) => {
+    // In the order configured, as combinedCatalog's.
+    const denied = this.entry.members.filter((member) => {
       const prefix = member.toolNames?.prefix
-      return !prefix || tool === undefined || tool.startsWith(prefix)
+      return (
+        this.denied.has(member) &&
+        (!prefix || tool === undefined || tool.startsWith(prefix))
+      )
     })
-    return ((tool !== undefined &&
-      denied.find(([member]) => member.toolNames?.prefix)) ||
-      denied[0])?.[1]
+    const member =
+      (tool !== undefined &&
+        denied.find((member) => member.toolNames?.prefix)) ||
+      denied[0]
+    return member && this.denied.get(member)
   }
 }

@@ -1,4 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OidcSettings } from '../config/jwtSettings.js'
@@ -66,7 +67,7 @@ export class ConnectPage {
   // its answer is looked for.
   private readonly relays = new Map<string, Map<string, ConnectSite>>()
   // Whoever waits on what this process just wrote, by what they wait for.
-  private readonly wakers = new Map<string, Set<() => void>>()
+  private readonly wakers = new EventEmitter().setMaxListeners(0)
   // Each issuer's metadata, looked up once (again after a failure).
   private readonly metadata = new Map<string, Promise<AuthServer>>()
   // When each store was last cleared of what expired.
@@ -310,7 +311,7 @@ export class ConnectPage {
     try {
       await site.storage.remove(linkRecord(id), link.generation)
     } catch (error) {
-      if (!(error instanceof OAuthConflictError)) throw error
+      lostRace(error)
       return void page(res, 404, EXPIRED)
     }
     const key = `${site.server}\0${value.principal.id}`
@@ -393,7 +394,7 @@ export class ConnectPage {
     try {
       at = await site.storage.write(signinRecord(state), taken, generation)
     } catch (error) {
-      if (!(error instanceof OAuthConflictError)) throw error
+      lostRace(error)
       return void page(res, 400, { lines: [NOT_THIS] })
     }
     let principal: string
@@ -487,7 +488,7 @@ export class ConnectPage {
       await site.storage.write(signinRecord(state), signin, at)
     } catch (error) {
       // Ended meanwhile: expired, and cleared by another process.
-      if (!(error instanceof OAuthConflictError)) throw error
+      lostRace(error)
       return void page(res, 400, { lines: [NOT_THIS] })
     }
     // Its answer is looked for here, wherever it comes back to.
@@ -556,7 +557,7 @@ export class ConnectPage {
         flow.generation,
       )
     } catch (error) {
-      if (!(error instanceof OAuthConflictError)) throw error
+      lostRace(error)
       return void page(res, 400, { lines: [NOT_THIS] })
     }
     this.wake(`answer:${state}`)
@@ -608,7 +609,7 @@ export class ConnectPage {
   private async answer(state: string, signal: AbortSignal): Promise<string> {
     const stops = [signal, this.stopping.signal]
     for (;;) {
-      for (const stop of stops) stop.throwIfAborted()
+      stops.forEach((stop) => stop.throwIfAborted())
       for (const [flow, site] of this.relays.get(state) ?? []) {
         const found = await this.found<SigninValue>(
           site.storage,
@@ -625,17 +626,22 @@ export class ConnectPage {
             found!.generation,
           )
         } catch (error) {
-          if (!(error instanceof OAuthConflictError)) throw error
+          lostRace(error)
           continue
         }
         // The login takes one answer: another tab's sign-in that joined it
         // takes none. Not marked, its page says how the login ended.
-        for (const [other, its] of this.relays.get(state)!)
-          if (other !== flow)
-            await this.update(its, other, (value) => ({
+        const others = [...this.relays.get(state)!].filter(
+          ([other]) => other !== flow,
+        )
+        await Promise.all(
+          others.map(([other, its]) =>
+            this.update(its, other, (value) => ({
               ...value,
               answered: true,
-            })).catch(() => {})
+            })).catch(() => {}),
+          ),
+        )
         return answer
       }
       await this.nap(`answer:${state}`, POLL, stops)
@@ -683,13 +689,10 @@ export class ConnectPage {
   // `stops` aborts.
   private nap(topic: string, ms: number, stops: AbortSignal[]) {
     return new Promise<void>((resolve, reject) => {
-      let waiting = this.wakers.get(topic)
-      if (!waiting) this.wakers.set(topic, (waiting = new Set()))
       const done = () => {
         clearTimeout(timer)
-        for (const stop of stops) stop.removeEventListener('abort', aborted)
-        waiting.delete(woken)
-        if (waiting.size === 0) this.wakers.delete(topic)
+        stops.forEach((stop) => stop.removeEventListener('abort', aborted))
+        this.wakers.off(topic, woken)
       }
       const woken = () => {
         done()
@@ -700,14 +703,15 @@ export class ConnectPage {
         reject(stops.find((stop) => stop.aborted)!.reason)
       }
       const timer = setTimeout(woken, ms)
-      waiting.add(woken)
-      for (const stop of stops)
-        stop.addEventListener('abort', aborted, { once: true })
+      this.wakers.on(topic, woken)
+      stops.forEach((stop) =>
+        stop.addEventListener('abort', aborted, { once: true }),
+      )
     })
   }
 
   private wake(topic: string) {
-    for (const done of this.wakers.get(topic) ?? []) done()
+    this.wakers.emit(topic)
   }
 
   // Changes a sign-in, as it is now: read again if another process changed
@@ -729,7 +733,7 @@ export class ConnectPage {
         this.wake(`outcome:${flow}`)
         return
       } catch (error) {
-        if (!(error instanceof OAuthConflictError)) throw error
+        lostRace(error)
       }
     }
   }
@@ -744,7 +748,7 @@ export class ConnectPage {
       try {
         return await site.storage.remove(record, now.generation)
       } catch (error) {
-        if (!(error instanceof OAuthConflictError)) throw error
+        lostRace(error)
       }
     }
   }
@@ -756,9 +760,7 @@ export class ConnectPage {
     record: OAuthRecord,
     { generation }: { generation: number },
   ) {
-    await storage.remove(record, generation).catch((error: unknown) => {
-      if (!(error instanceof OAuthConflictError)) throw error
-    })
+    await storage.remove(record, generation).catch(lostRace)
   }
 
   // A link or sign-in, live, from whichever store of a server served here
@@ -1057,12 +1059,12 @@ const COOKIE_PREFIX = 'sg-connect-'
 // The sign-ins a request's cookies name, with the value each holds; a few.
 function browserFlows(req: IncomingMessage) {
   const flows = new Map<string, string>()
-  for (const part of (req.headers.cookie ?? '').split(';')) {
+  ;(req.headers.cookie ?? '').split(';').forEach((part) => {
     const at = part.indexOf('=')
     const name = part.slice(0, at).trim()
     if (name.startsWith(COOKIE_PREFIX) && flows.size < COOKIES)
       flows.set(name.slice(COOKIE_PREFIX.length), part.slice(at + 1).trim())
-  }
+  })
   return flows
 }
 
@@ -1071,6 +1073,12 @@ function browserFlows(req: IncomingMessage) {
 const fromBrowser = (req: IncomingMessage, flow: string, hash: string) => {
   const value = browserFlows(req).get(flow)
   return value !== undefined && sameCookie(value, hash)
+}
+
+// Another process wrote or removed it first; anything else is the store
+// failing, and thrown.
+function lostRace(error: unknown) {
+  if (!(error instanceof OAuthConflictError)) throw error
 }
 
 const sameCookie = (value: string, hash: string) =>

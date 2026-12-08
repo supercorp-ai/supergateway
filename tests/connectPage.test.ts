@@ -22,6 +22,11 @@ import {
   type UserLogin,
 } from '../src/lib/connectPage.js'
 import {
+  OAuthConflictError,
+  type OAuthRecord,
+  type OAuthStorage,
+} from '../src/lib/oauthStorage.js'
+import {
   startOAuthServer,
   type OAuthServer,
   type OAuthServerOptions,
@@ -1133,4 +1138,423 @@ test('the issuer’s answer, taken in two gateways at once, is taken once', asyn
     .sort()
   assert.deepEqual(statuses, [303, 400])
   assert.equal(here.starts + there.starts, 1)
+})
+
+// The page's store, shared by its servers here.
+const storeOf = (setup: Pick<Setup, 'page'>) =>
+  (
+    setup.page as unknown as { sites: Map<string, { storage: OAuthStorage }> }
+  ).sites.get('files')!.storage
+
+type Stored = Record<string, unknown> | undefined
+
+// Once, the next `op` on the page's store that `when` picks runs `instead`
+// (given the real one) in its place: a race lost, or the store failing.
+const intercept = (
+  setup: Pick<Setup, 'page'>,
+  op: 'write' | 'remove',
+  when: (record: OAuthRecord, value: Stored) => boolean,
+  instead: (
+    real: () => Promise<unknown>,
+    record: OAuthRecord,
+  ) => Promise<unknown>,
+) => {
+  const storage = storeOf(setup) as unknown as Record<
+    string,
+    (...args: unknown[]) => Promise<unknown>
+  >
+  const real = storage[op]
+  storage[op] = function (this: unknown, ...args: unknown[]) {
+    const record = args[0] as OAuthRecord
+    if (!when(record, op === 'write' ? (args[1] as Stored) : undefined))
+      return real.apply(this, args)
+    storage[op] = real
+    return instead(() => real.apply(this, args), record)
+  }
+}
+
+const conflict = (record: OAuthRecord) => new OAuthConflictError(record, 0)
+
+// Up to where the server's authorization server sends the browser back.
+const toServerAnswer = async (setup: Setup) => {
+  const proven = await setup.browser.request(await toIssuerAnswer(setup))
+  assert.equal(proven.status, 303)
+  const atServer = await setup.browser.request(proven.headers.get('location')!)
+  return atServer.headers.get('location')!
+}
+
+test('a link asked for twice at once is made once, and told once', async (t) => {
+  const setup = await setUp(t)
+  const [one, two] = await Promise.all([
+    setup.connect.link(setup.login()),
+    setup.connect.link(setup.login()),
+  ])
+  assert.equal(one.url, two.url)
+  assert.deepEqual([one.fresh, two.fresh], [true, false])
+})
+
+test('a page serving no server yet, or not the one a link is for, knows no link', async (t) => {
+  const setup = await setUp(t)
+  const link = await setup.connect.link(setup.login())
+  const path = new URL(link.url).pathname
+  const ask = async (page: ConnectPage) => {
+    const server = createServer((req, res) =>
+      page.handle(req, res, () => res.end()),
+    )
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const at = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+      return (await fetch(`${at}${path}`)).status
+    } finally {
+      server.closeAllConnections()
+      server.close()
+    }
+  }
+  const empty = new ConnectPage(setup.page['logger'])
+  t.after(() => empty.close())
+  assert.equal(await ask(empty), 404)
+  // Another gateway on the same store, serving another server.
+  const other = new ConnectPage(setup.page['logger'])
+  t.after(() => other.close())
+  other.site({
+    server: 'not-files',
+    baseUrl: BASE,
+    jwt: { algorithms: ['ES256'], clockSkew: 0 },
+    tokenDir: setup.dir,
+    start: setup.start,
+  })
+  assert.equal(await ask(other), 404)
+  assert.equal(await ask(setup.page), 200)
+})
+
+test('a browser with many sign-ins is looked at for a few of them', async (t) => {
+  const setup = await setUp(t)
+  const answer = await toServerAnswer(setup)
+  const own = [...setup.browser.cookies('gw.example')][0]
+  // Seventeen made-up sign-ins first: hers is past the few looked at.
+  const others = Array.from(
+    { length: 17 },
+    (_, i) => `sg-connect-${'x'.repeat(41)}${String(i).padStart(2, '0')}=v`,
+  )
+  const crowded = await fetch(setup.rewrite(answer), {
+    headers: { cookie: [...others, `${own[0]}=${own[1]}`].join('; ') },
+  })
+  assert.equal(crowded.status, 400)
+  // As the browser sends it, it is found.
+  const visit = await setup.browser.request(answer)
+  assert.equal(visit.status, 200)
+})
+
+test('which of a user’s sign-ins are under way: theirs, for this server, at the server, not ended', async (t) => {
+  let now = Date.now()
+  const setup = await setUp(t, { now: () => now })
+  const storage = storeOf(setup)
+  const alice = setup.login('alice').principal
+  const base = {
+    server: 'files',
+    principal: alice,
+    issuer: UPSTREAM,
+    challenge: { status: 401 },
+    cookie: '00',
+    expiresAt: now + 60_000,
+    upstream: { state: 's', expiresAt: now + 30_000 },
+  }
+  const write = (id: string, value: object) =>
+    storage.write({ kind: 'signin', key: { signin: id } }, value, 0)
+  const id = (n: number) => `${'s'.repeat(42)}${n}`
+  await write(id(1), { ...base, server: 'other' })
+  await write(id(2), { ...base, principal: setup.login('bob').principal })
+  await write(id(3), { ...base, upstream: undefined })
+  await write(id(4), { ...base, upstream: { state: 's', expiresAt: now - 1 } })
+  await write(id(5), { ...base, outcome: 'failed' })
+  assert.equal(await setup.connect.underWay(alice.id), undefined)
+  // Ending with its sign-in, or its login, whichever is first.
+  await write(id(6), { ...base, expiresAt: now + 20_000 })
+  await write(id(7), base)
+  assert.equal(await setup.connect.underWay(alice.id), now + 30_000)
+  now += 31_000
+  assert.equal(await setup.connect.underWay(alice.id), undefined)
+})
+
+test('a token store that fails at any step: a 500, said in the log', async (t) => {
+  const setup = await setUp(t)
+  const disk = () => Promise.reject(new Error('disk failed'))
+  const failedAt = async (status: Promise<number>) => {
+    assert.equal(await status, 500)
+    assert.match(setup.lines.join('\n'), /Connect page: Error: disk failed/)
+    setup.lines.length = 0
+  }
+  // Using the link.
+  intercept(setup, 'remove', (record) => record.kind === 'link', disk)
+  const link = await setup.connect.link(setup.login())
+  await failedAt(
+    setup.browser
+      .request(link.url, { method: 'POST', headers: { origin: BASE } })
+      .then((r) => r.status),
+  )
+  // Taking the issuer's answer.
+  intercept(
+    setup,
+    'write',
+    (record, value) => record.kind === 'signin' && !value!.proving,
+    disk,
+  )
+  const answer = await toIssuerAnswer(setup)
+  await failedAt(setup.browser.request(answer).then((r) => r.status))
+  // Keeping the server's.
+  intercept(
+    setup,
+    'write',
+    (record, value) => record.kind === 'signin' && value!.answer !== undefined,
+    disk,
+  )
+  const back = await toServerAnswer(setup)
+  await failedAt(setup.browser.request(back).then((r) => r.status))
+})
+
+test('races another process wins: each step goes on, or says the sign-in is no longer', async (t) => {
+  const setup = await setUp(t, { limits: { links: 1 } })
+  // The oldest link, evicted by another process first.
+  await setup.connect.link(setup.login('bob'))
+  intercept(
+    setup,
+    'remove',
+    (record) => record.kind === 'link',
+    async (real) => {
+      await real()
+      throw conflict({ kind: 'link', key: {} })
+    },
+  )
+  const link = await setup.connect.link(setup.login())
+  assert.equal(link.fresh, true)
+  // The sign-in ended by another process as its login started.
+  intercept(
+    setup,
+    'write',
+    (record, value) =>
+      record.kind === 'signin' && value!.upstream !== undefined,
+    async () => {
+      throw conflict({ kind: 'signin', key: {} })
+    },
+  )
+  const ended = await setup.browser.request(await toIssuerAnswer(setup))
+  assert.equal(ended.status, 400)
+  assert.match(
+    await ended.text(),
+    /This is not a sign-in the gateway is waiting for/,
+  )
+  // The answer taken, and how the login ended kept, after a lost race
+  // each; the sign-in removed by another process as it ends.
+  for (const lost of [
+    (value: Stored) => value!.taken === true,
+    (value: Stored) => value!.outcome !== undefined,
+  ])
+    intercept(
+      setup,
+      'write',
+      (record, value) => record.kind === 'signin' && lost(value),
+      async () => {
+        throw conflict({ kind: 'signin', key: {} })
+      },
+    )
+  intercept(
+    setup,
+    'remove',
+    (record) => record.kind === 'signin',
+    async (real) => {
+      await real()
+      throw conflict({ kind: 'signin', key: {} })
+    },
+  )
+  const visit = await setup.browser.request(await toServerAnswer(setup))
+  assert.equal(visit.status, 200)
+  assert.match(await visit.text(), /You are signed in to files/)
+})
+
+test('how a login ended, if it can’t be kept, is said in the log; the page says it is taking a while', async (t) => {
+  const setup = await setUp(t, { limits: { holdFor: 300 } })
+  intercept(
+    setup,
+    'write',
+    (record, value) => record.kind === 'signin' && value!.outcome !== undefined,
+    () => Promise.reject(new Error('disk failed')),
+  )
+  const visit = await setup.browser.request(await toServerAnswer(setup))
+  assert.equal(visit.status, 202)
+  assert.match(
+    setup.lines.join('\n'),
+    /Connect page: files: could not keep how a sign-in ended: Error: disk failed/,
+  )
+})
+
+test('an answer that came twice, taken or not, or after its login failed, or after its sign-in went, is not taken', async (t) => {
+  const setup = await setUp(t, { limits: { holdFor: 300 } })
+  // Twice: the second finds it answered.
+  setup.outcome = () => new Promise(() => {})
+  const answer = await toServerAnswer(setup)
+  const first = setup.browser.request(answer)
+  for (let i = 0; i < 200 && setup.answers.length === 0; i++)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.equal((await setup.browser.request(answer)).status, 400)
+  assert.equal((await first).status, 202)
+  // Failed before it took it.
+  let fail!: (error: Error) => void
+  setup.start = async () => ({
+    url: `${UPSTREAM}/authorize?state=up-failing`,
+    done: new Promise<void>((_, reject) => (fail = reject)),
+  })
+  intercept(
+    setup,
+    'write',
+    (record, value) => record.kind === 'signin' && value!.answer !== undefined,
+    async (real) => {
+      const written = await real()
+      fail(new Error('gave up'))
+      return written
+    },
+  )
+  const failed = await setup.browser.request(await toServerAnswer(setup))
+  assert.equal(failed.status, 400)
+  // Gone (another process ended it) while the page waited.
+  setup.start = async () => ({
+    url: `${UPSTREAM}/authorize?state=up-gone`,
+    done: new Promise<void>(() => {}),
+  })
+  intercept(
+    setup,
+    'write',
+    (record, value) => record.kind === 'signin' && value!.answer !== undefined,
+    async (real, record) => {
+      const written = (await real()) as number
+      await storeOf(setup).remove(record, written)
+      return written
+    },
+  )
+  const gone = await setup.browser.request(await toServerAnswer(setup))
+  assert.equal(gone.status, 202)
+  // Twice, before any login took the first: the second finds it answered.
+  setup.start = async () => ({
+    url: `${UPSTREAM}/authorize?state=up-untaken`,
+    done: new Promise<void>(() => {}),
+  })
+  let written!: () => void
+  const kept = new Promise<void>((resolve) => (written = resolve))
+  intercept(
+    setup,
+    'write',
+    (record, value) => record.kind === 'signin' && value!.answer !== undefined,
+    async (real) => {
+      const generation = await real()
+      written()
+      return generation
+    },
+  )
+  const untaken = await toServerAnswer(setup)
+  const waiting = setup.browser.request(untaken)
+  await kept
+  assert.equal((await setup.browser.request(untaken)).status, 400)
+  assert.equal((await waiting).status, 202)
+})
+
+test('another tab’s sign-in that joined a login takes no answer once the login took one', async (t) => {
+  const setup = await setUp(t, { limits: { holdFor: 300 } })
+  const standIn = setup.start
+  // One login for both: the second sign-in joins the first's.
+  const joined = () => {
+    let started: Promise<Started> | undefined
+    setup.start = (...args) => (started ??= standIn(...args))
+  }
+  const other = new Browser(setup.rewrite)
+  const tab = (browser: Browser) =>
+    toServerAnswer({ ...setup, browser } as Setup)
+  joined()
+  const first = await tab(setup.browser)
+  const second = await tab(other)
+  assert.equal(setup.starts, 1)
+  // Marking the other as answered fails: it is left to the page, which
+  // finds the login ended.
+  intercept(
+    setup,
+    'write',
+    (record, value) => record.kind === 'signin' && value!.answered === true,
+    () => Promise.reject(new Error('disk failed')),
+  )
+  assert.equal((await setup.browser.request(first)).status, 200)
+  assert.equal((await other.request(second)).status, 400)
+  // Marked, while the login still runs: the other's answer is not taken.
+  setup.outcome = () => new Promise(() => {})
+  joined()
+  const third = await tab(setup.browser)
+  const fourth = await tab(other)
+  assert.equal(setup.starts, 2)
+  assert.equal((await setup.browser.request(third)).status, 202)
+  assert.equal((await other.request(fourth)).status, 400)
+  assert.equal(setup.answers.length, 2)
+})
+
+test('a sign-in gone while its login waits for the answer is skipped; the login gives up in time', async (t) => {
+  const setup = await setUp(t)
+  const given = new AbortController()
+  let answered!: Promise<string>
+  setup.start = async () => {
+    answered = setup.connect.answer('up-skipped', given.signal)
+    answered.catch(() => {})
+    return {
+      url: `${UPSTREAM}/authorize?state=up-skipped`,
+      done: answered.then(),
+    }
+  }
+  const proven = await setup.browser.request(await toIssuerAnswer(setup))
+  assert.equal(proven.status, 303)
+  const [, id] = [...setup.browser.cookies('gw.example')][0][0].split(
+    'sg-connect-',
+  )
+  const store = storeOf(setup)
+  const record = { kind: 'signin', key: { signin: id } } as const
+  // The login looks for it again, and finds it gone, before it gives up.
+  const read = store.read.bind(store)
+  let missed!: () => void
+  const looked = new Promise<void>((resolve) => (missed = resolve))
+  store.read = async (asked) => {
+    const stored = await read(asked)
+    if (asked.kind === 'signin' && asked.key.signin === id && !stored) missed()
+    return stored
+  }
+  await store.remove(record, (await read(record))!.generation)
+  await looked
+  given.abort(new Error('timed out'))
+  await assert.rejects(answered, /timed out/)
+})
+
+test('stopping while the last page waits for the login: it says the login is taking a while', async (t) => {
+  const setup = await setUp(t, { limits: { holdFor: 30_000 } })
+  setup.outcome = () => new Promise(() => {})
+  const answer = await toServerAnswer(setup)
+  const visit = setup.browser.request(answer)
+  for (let i = 0; i < 200 && setup.answers.length === 0; i++)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  const started = Date.now()
+  setup.page.close()
+  assert.equal((await visit).status, 202)
+  assert.ok(Date.now() - started < 5000)
+})
+
+test('the issuer forgetting a registered client, when the store can’t forget it too, still says so', async (t) => {
+  const setup = await setUp(t)
+  // Registered first.
+  await setup.browser.connect((await setup.connect.link(setup.login())).url)
+  setup.idp.options.tokenFailures = [
+    { status: 401, body: { error: 'invalid_client' } },
+  ]
+  intercept(
+    setup,
+    'remove',
+    (record) => record.kind === 'client',
+    () => Promise.reject(new Error('disk failed')),
+  )
+  const visit = await setup.browser.connect(
+    (await setup.connect.link(setup.login())).url,
+  )
+  assert.equal(visit.response.status, 502)
+  assert.match(visit.body, /Could not confirm who you are with/)
 })

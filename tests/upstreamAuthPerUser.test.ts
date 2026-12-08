@@ -718,3 +718,128 @@ test('each user’s view of a server is the same each time, and is no one else�
     users: { total: 1, authorized: 0, refreshing: 0, loginRequired: 0 },
   })
 })
+
+// `user`'s view of when a login of theirs, under way in another process,
+// stops waiting: as `until` says each time it is asked.
+const underWayElsewhere = (
+  setup: Setup,
+  user: User,
+  until: () => number | undefined,
+) => {
+  const options = user.auth['options'] as { connect: Connect }
+  options.connect = { ...setup.connect, underWay: async () => until() }
+}
+
+test('a login under way in another process that brings no grant before it stops waiting: the request is sent its link', async (t) => {
+  const setup = await setUp(t)
+  // loginWait as by default: the other's end comes first.
+  const alice = setup.userOf('alice')
+  const end = Date.now() + 1500
+  underWayElsewhere(setup, alice, () => end)
+  // A request that could be given up on, and is not.
+  const denial = await denialOf(
+    alice.fetch(BASE, { signal: new AbortController().signal }),
+  )
+  assert.equal(denial.reason, 'loginRequired')
+  assert.ok(Date.now() >= end)
+  assert.match(denial.url!, /\/\.supergateway\/login\//)
+})
+
+test('a login under way in another process that ends without a grant: the request is sent its link then', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice')
+  // A grant the server refused to refresh: not a sign-in.
+  await setup.storage.write(
+    alice.record,
+    {
+      clientId: 'gw',
+      tokenType: 'Bearer',
+      accessToken: 'old',
+      issuedAt: Date.now(),
+      loggedInAt: 1,
+      loginRequired: {
+        code: 'refreshTokenExpired',
+        reason: 'expired',
+        at: Date.now(),
+      },
+    },
+    0,
+  )
+  let asked = 0
+  underWayElsewhere(setup, alice, () =>
+    asked++ === 0 ? Date.now() + 20_000 : undefined,
+  )
+  const started = Date.now()
+  const denial = await denialOf(alice.fetch(BASE))
+  assert.equal(denial.reason, 'loginRequired')
+  assert.equal(asked, 2)
+  assert.ok(Date.now() - started < 5000)
+})
+
+test('a request given up on while it waits for a login in another process stops waiting', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice')
+  underWayElsewhere(setup, alice, () => Date.now() + 20_000)
+  const given = new AbortController()
+  const asked = alice.fetch(BASE, { signal: given.signal })
+  await waiting(alice)
+  given.abort(new Error('client went away'))
+  await assert.rejects(asked, /client went away/)
+  // Given up on before it waits.
+  await assert.rejects(
+    alice.fetch(BASE, { signal: AbortSignal.abort(new Error('gone')) }),
+    /gone/,
+  )
+})
+
+test('a link the token store can’t make: the request is told why', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice')
+  const options = alice.auth['options'] as { connect: Connect }
+  options.connect = {
+    ...setup.connect,
+    link: () => Promise.reject(new Error('disk failed')),
+  }
+  const denial = await denialOf(alice.fetch(BASE))
+  assert.equal(denial.reason, 'loginFailed')
+  assert.match(denial.message, /disk failed/)
+})
+
+test('what fails a user’s login for every user: the gateway’s own client refused, or none possible; not a server that failed once', async (t) => {
+  // The client set in the configuration, refused.
+  const refused = await setUp(t)
+  const alice = refused.userOf('alice')
+  refused.as.options.tokenFailures = [
+    { status: 401, body: { error: 'invalid_client' } },
+  ]
+  const link = (await denialOf(alice.fetch(BASE))).url!
+  assert.equal(
+    (await refused.browser('alice').connect(link)).response.status,
+    502,
+  )
+  const lasting = await denialOf(alice.fetch(BASE))
+  assert.equal(lasting.reason, 'loginFailed')
+  assert.match(
+    lasting.message,
+    /signing in fails for every user, as the gateway is configured: .*invalid_client/,
+  )
+  assert.equal(lasting.url, undefined)
+  // An answer with no error of the server's: this sign-in's alone.
+  const once = await setUp(t)
+  const bob = once.userOf('bob')
+  once.as.options.tokenFailures = [
+    { status: 500, body: 'unavailable', type: 'text/plain' },
+  ]
+  const his = (await denialOf(bob.fetch(BASE))).url!
+  assert.equal((await once.browser('bob').connect(his)).response.status, 502)
+  assert.equal((await denialOf(bob.fetch(BASE))).reason, 'loginRequired')
+  // No way to identify the gateway: no client set, and none registered.
+  const none = await setUp(t)
+  none.as.options.registration = false
+  const carol = none.userOf('carol', { clientId: undefined })
+  const hers = (await denialOf(carol.fetch(BASE))).url!
+  assert.equal((await none.browser('carol').connect(hers)).response.status, 502)
+  const told = await denialOf(carol.fetch(BASE))
+  assert.equal(told.reason, 'loginFailed')
+  assert.match(told.message, /signing in fails for every user/)
+})

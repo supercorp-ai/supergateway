@@ -33,9 +33,11 @@ export function remoteSpeaksModern(
   return (): Promise<boolean> => {
     if (last && now() - last.at < SPEAKS_FOR_MS) return last.speaks
     const asked = discovers(remote, logger)
-    const speaks: Promise<boolean> = asked.then((said) => {
+    const ask = { at: now(), speaks: Promise.resolve(true) }
+    ask.speaks = asked.then((said) => {
+      // Not known for this user yet: asked again next time.
       if (said === undefined) {
-        if (last?.speaks === speaks) last = undefined
+        ask.at = -Infinity
         return true
       }
       logger.info(
@@ -43,8 +45,8 @@ export function remoteSpeaksModern(
       )
       return said
     })
-    last = { at: now(), speaks }
-    return speaks
+    last = ask
+    return ask.speaks
   }
 }
 

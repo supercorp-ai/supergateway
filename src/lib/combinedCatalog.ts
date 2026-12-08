@@ -33,7 +33,7 @@ export class CombinedCatalog {
     /** The servers still there. */
     private readonly live: () => Backend[],
     /** Those left out until the session's user signs in to them. */
-    private readonly denied: () => Backend[] = () => [],
+    private readonly denied: () => Backend[],
   ) {}
 
   /** What the session knew is no longer so: the next call looks again. */

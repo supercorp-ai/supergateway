@@ -84,11 +84,16 @@ export class CombinedServers {
     return this.backends.filter((backend) => !backend.gone)
   }
 
-  // The servers that are there; without any, there is no session.
+  // The servers that are there; without any, there is no session. Where
+  // the user is to sign in to one first, they are told that.
   started() {
     const live = this.live()
-    if (live.length === 0)
-      throw new RpcError(INTERNAL_ERROR, `No server of "${this.entry}" started`)
+    if (live.length === 0) {
+      const denied = this.denied()[0]?.denied
+      throw denied
+        ? new RpcError(denied.code, denied.message, denied.data)
+        : new RpcError(INTERNAL_ERROR, `No server of "${this.entry}" started`)
+    }
     return live
   }
 

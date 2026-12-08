@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { WebSocket } from 'ws'
@@ -25,6 +25,7 @@ import {
   type GuardedMcpServer,
 } from './helpers/guarded-mcp-server.js'
 import { Browser } from './helpers/browser.js'
+import { launchGateway, unusedPort } from './helpers/gateway-process.js'
 // The library's own copy, which the gateway started here keeps its users'
 // views in.
 import { keepUserViews } from '../dist/lib/userViews.js'
@@ -454,11 +455,29 @@ test(
   },
 )
 
-// A 2026-07-28 request, as a client of that version sends it.
-const modern = async (
+// A 2026-07-28 tools/call, as a client of that version sends it.
+const modern = (
   setup: Setup,
   token: string | undefined,
   tool = 'whoami',
+  more: Record<string, string> = {},
+) =>
+  modernRequest(
+    setup,
+    token,
+    'tools/call',
+    { name: tool, arguments: {} },
+    tool,
+    more,
+  )
+
+// A 2026-07-28 request, named (`Mcp-Name`) as its method's are.
+const modernRequest = async (
+  setup: Setup,
+  token: string | undefined,
+  method: string,
+  params: Record<string, unknown>,
+  name: string,
   more: Record<string, string> = {},
 ) => {
   const res = await fetch(`${setup.local}/mcp`, {
@@ -468,14 +487,14 @@ const modern = async (
       'content-type': 'application/json',
       accept: 'application/json, text/event-stream',
       'mcp-protocol-version': '2026-07-28',
-      'mcp-method': 'tools/call',
-      'mcp-name': tool,
+      'mcp-method': method,
+      'mcp-name': name,
       ...more,
     },
     body: JSON.stringify({
       jsonrpc: '2.0',
       id: 7,
-      method: 'tools/call',
+      method,
       params: {
         _meta: {
           'io.modelcontextprotocol/protocolVersion': '2026-07-28',
@@ -485,8 +504,7 @@ const modern = async (
           },
           'io.modelcontextprotocol/clientCapabilities': {},
         },
-        name: tool,
-        arguments: {},
+        ...params,
       },
     }),
   })
@@ -615,6 +633,27 @@ test(
       /This link has expired, or was used already/,
     )
     assert.equal(page.headers.get('x-frame-options'), 'DENY')
+    // The command line's gateway, which has no hooks, serves it too.
+    const port = await unusedPort()
+    const file = join(setup.tokens, '..', 'cli.json')
+    writeFileSync(
+      file,
+      JSON.stringify({
+        host: '127.0.0.1',
+        port,
+        baseUrl: BASE,
+        tokenDir: join(setup.tokens, '..', 'cli-tokens'),
+        jwt: { issuer: setup.idp.issuer },
+        mcpServers: { remote: perUser('stateless')(setup.mcp) },
+      }),
+    )
+    const cli = launchGateway(t, ['--config', file])
+    await cli.ready()
+    const its = await fetch(
+      `http://127.0.0.1:${port}/.supergateway/login/${'x'.repeat(43)}`,
+    )
+    assert.equal(its.status, 404)
+    assert.match(await its.text(), /This link has expired, or was used already/)
     // Another gateway, with no such server: its paths are the servers'.
     const plain = await startSupergateway({
       config: {
@@ -1071,9 +1110,12 @@ test(
         (tool: { name: string }) => !tool.name.startsWith('up_'),
       ),
     )
-    // A prompt none of them has is the left-out server's too: it may be.
+    // A prompt or resource none of them has is the left-out server's too:
+    // it may be.
     const prompt = await ask('prompts/get', { name: 'nothing' })
     assert.equal(prompt.error.code, -32042, JSON.stringify(prompt))
+    const resource = await ask('resources/read', { uri: 'up://nothing' })
+    assert.equal(resource.error.code, -32042, JSON.stringify(resource))
     // Once she signs in, her next session has it.
     await setup.browser('alice').connect(link)
     const after = await session(setup, alice)
@@ -1192,10 +1234,24 @@ test(
 )
 
 test(
-  'a token a service got for itself is told a user’s is needed, and is never sent a link',
+  'a token a service got for itself is told a user’s is needed, and is never sent a link; a user is, where none of a combined server’s servers started for them',
   options,
   async (t) => {
-    const setup = await setUp(t, perUser('stateless'))
+    const setup = await setUp(t, perUser('stateless'), {
+      others: (mcp) => ({
+        both: {
+          path: '/both',
+          outputTransport: 'streamableHttp',
+          mcpServers: {
+            up: {
+              url: `${mcp.origin}/mcp`,
+              type: 'streamableHttp',
+              oauth: { tokenSharing: 'user' },
+            },
+          },
+        },
+      }),
+    })
     const service = await setup.idp.mint({
       sub: 'reporting-job',
       client_id: 'reporting-job',
@@ -1204,8 +1260,19 @@ test(
     for (const told of [
       await whoami(setup, 'stateless', service),
       (await modern(setup, service)).message,
+      await whoami(
+        setup,
+        'stateless',
+        await setup.idp.mint({
+          sub: 'reporting-job',
+          client_id: 'reporting-job',
+          aud: `${BASE}/both/mcp`,
+        }),
+        '/both',
+      ),
     ]) {
-      const denial = told.error!.data.supergateway
+      const denial = (told.error?.data ?? assert.fail(JSON.stringify(told)))
+        .supergateway
       assert.equal(denial.reason, 'userRequired', JSON.stringify(told))
       assert.match(
         denial.message,
@@ -1214,6 +1281,12 @@ test(
       assert.equal(denial.url, undefined)
     }
     assert.deepEqual(setup.logins, [])
+    // A user is sent their link, though no server of it started for them.
+    const alice = await setup.tokenOf('alice', `${BASE}/both/mcp`)
+    assert.equal(
+      linkOf(await whoami(setup, 'stateless', alice, '/both')),
+      setup.logins[0].url,
+    )
   },
 )
 
@@ -1222,14 +1295,22 @@ test(
   options,
   async (t) => {
     let blocked = false
+    // Steps refused once each, then let through.
+    const once = new Set<string>()
     const seen: string[] = []
     const setup = await setUp(t, perUser('stateless'), {
       hooks: {
-        onRequest: ({ server, path }) => {
+        onRequest: ({ server, method, path }) => {
           if (path.startsWith('/.supergateway')) {
             seen.push(`${server} ${path}`)
-            if (blocked)
-              return { refuse: { status: 451, message: 'Not from <here>' } }
+            // A status, or 403.
+            if (blocked || once.delete(path.replace(/\?.*/, '')))
+              return {
+                refuse: {
+                  message: 'Not from <here>',
+                  ...(method === 'POST' && { status: 451 }),
+                },
+              }
           }
         },
       },
@@ -1238,15 +1319,28 @@ test(
     const link = linkOf(await whoami(setup, 'stateless', alice))
     blocked = true
     const browser = setup.browser('alice')
-    for (const init of [{}, { method: 'POST', headers: { origin: BASE } }]) {
+    for (const [init, status] of [
+      [{}, 403],
+      [{ method: 'POST', headers: { origin: BASE } }, 451],
+    ] as const) {
       const refused = await browser.request(link, init)
-      assert.equal(refused.status, 451)
+      assert.equal(refused.status, status)
       const body = await refused.text()
       assert.match(body, /Not from &lt;here&gt;/)
     }
-    // Refused, the link was left for when the hook lets it through.
+    // Refused, the link was left for when the hook lets it through; and so
+    // is each sign-in's step back from the issuer and from the server.
     blocked = false
-    const visit = await browser.connect(link)
+    once.add('/.supergateway/oidc/callback')
+    once.add('/.supergateway/oauth/callback')
+    const proving = await browser.connect(link)
+    assert.equal(proving.response.status, 403)
+    assert.match(proving.body, /Not from &lt;here&gt;/)
+    assert.equal(new URL(proving.url).pathname, '/.supergateway/oidc/callback')
+    const back = await browser.follow(proving.url)
+    assert.equal(back.response.status, 403)
+    assert.equal(new URL(back.url).pathname, '/.supergateway/oauth/callback')
+    const visit = await browser.follow(back.url)
     assert.equal(visit.response.status, 200, visit.body)
     const id = new URL(link).pathname
     assert.deepEqual(
@@ -1257,11 +1351,71 @@ test(
         `remote ${id}`,
         `remote ${id}`,
         'remote /.supergateway/oidc/callback',
+        'remote /.supergateway/oidc/callback',
+        'remote /.supergateway/oauth/callback',
         'remote /.supergateway/oauth/callback',
       ],
     )
     assert.deepEqual(await whoami(setup, 'stateless', alice), {
       text: 'alice@up',
     })
+  },
+)
+
+test(
+  '2026-07-28, servers combined: a server left out until the user signs in answers what none has, with their link; its own by its prefix',
+  options,
+  async (t) => {
+    const setup = await setUp(t, (mcp) => ({
+      path: '/',
+      outputTransport: 'streamableHttp',
+      mcpServers: {
+        up: {
+          url: `${mcp.origin}/modern`,
+          type: 'streamableHttp',
+          oauth: { tokenSharing: 'user' },
+          toolPrefix: 'up_',
+        },
+        plain: {
+          url: `${mcp.origin}/modern`,
+          type: 'streamableHttp',
+          oauth: { tokenSharing: 'user' },
+        },
+      },
+    }))
+    const alice = await setup.tokenOf('alice')
+    const serverOf = (answer: { message: Record<string, any> }) => {
+      assert.equal(answer.message.error?.code, -31401, JSON.stringify(answer))
+      return answer.message.error.data.supergateway.server
+    }
+    // By its prefix, the server with it; else the one without a prefix.
+    assert.equal(serverOf(await modern(setup, alice, 'up_whoami')), 'remote/up')
+    assert.equal(serverOf(await modern(setup, alice, 'whoami')), 'remote/plain')
+    // A prompt or resource: the first left out.
+    const prompt = await modernRequest(
+      setup,
+      alice,
+      'prompts/get',
+      { name: 'nothing' },
+      'nothing',
+    )
+    assert.equal(serverOf(prompt), 'remote/up')
+    const read = () =>
+      modernRequest(
+        setup,
+        alice,
+        'resources/read',
+        { uri: 'up://nothing' },
+        'up://nothing',
+      )
+    assert.equal(serverOf(await read()), 'remote/up')
+    // One sign-in, at the one resource both are, and they are hers.
+    await setup.browser('alice').connect(setup.logins[0].url)
+    const hers = await modern(setup, alice, 'up_whoami')
+    assert.deepEqual(hers.message.result, {
+      content: [{ type: 'text', text: 'alice@up' }],
+    })
+    const after = await read()
+    assert.equal(after.message.error?.code, -32002, JSON.stringify(after))
   },
 )

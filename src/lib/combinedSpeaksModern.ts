@@ -75,9 +75,11 @@ export function combinedSpeaksModern(
     const asked = probing.run(true, () =>
       Promise.all(entry.members.map(speaksIt)),
     )
-    const speaks: Promise<boolean> = asked.then((each) => {
+    const ask = { at: now(), speaks: Promise.resolve(true) }
+    ask.speaks = asked.then((each) => {
+      // Not known for this user yet: asked again next time.
       if (!each.includes(false) && each.includes(undefined)) {
-        if (last?.speaks === speaks) last = undefined
+        ask.at = -Infinity
         return true
       }
       const all = each.every(Boolean)
@@ -93,7 +95,7 @@ export function combinedSpeaksModern(
       )
       return all
     })
-    last = { at: now(), speaks }
-    return speaks
+    last = ask
+    return ask.speaks
   }
 }

@@ -683,6 +683,9 @@ test('--printConfig prints each "oauth" as written: the top level’s not merged
       inherits: { ...remote },
       off: { ...remote, oauth: false },
       on: { ...remote, oauth: true },
+      // Not what an oauth is (a problem when signing in), but as written.
+      nothing: { ...remote, oauth: null },
+      list: { ...remote, oauth: ['clientSecret'] },
       // A field this version does not know may be a secret: redacted.
       unknown: {
         ...remote,
@@ -708,6 +711,8 @@ test('--printConfig prints each "oauth" as written: the top level’s not merged
   assert.ok(!('oauth' in printed.mcpServers.inherits))
   assert.equal(printed.mcpServers.off.oauth, false)
   assert.equal(printed.mcpServers.on.oauth, true)
+  assert.equal(printed.mcpServers.nothing.oauth, null)
+  assert.deepEqual(printed.mcpServers.list.oauth, ['clientSecret'])
   assert.deepEqual(printed.mcpServers.unknown.oauth, {
     client_secret: '<redacted>',
     registrationToken: '<redacted>',

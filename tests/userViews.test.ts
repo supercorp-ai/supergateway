@@ -7,6 +7,8 @@ import {
   UserViews,
   userViews,
 } from '../src/lib/userViews.js'
+import { remoteFetch, remoteFor } from '../src/lib/redirects.js'
+import type { RemoteServer } from '../src/lib/upstreamPeer.js'
 
 // What the gateway keeps for each user of a server that signs in each
 // user: kept while they are active, gone after USER_IDLE or past
@@ -123,4 +125,30 @@ test('the process’s views can be kept with other limits, then put back', () =>
   restore()
   assert.notEqual(userViews(), kept)
   assert.equal(userViews().size, 0)
+})
+
+test('a remote server’s user view goes past the cap unless its login runs, whether or not it was ever used', (t) => {
+  t.after(keepUserViews({ idle: 60_000, kept: 1 }))
+  const logger = { info: () => {}, error: () => {} }
+  const remote: RemoteServer = {
+    url: new URL('https://r.example/mcp'),
+    type: 'streamableHttp',
+    headers: {},
+    oauth: {
+      settings: { tokenSharing: 'user' },
+      problems: [],
+      server: 'remote',
+    },
+  }
+  const user = (name: string) => ({ id: name, issuer: 'https://i.example' })
+  // Never sent anything: nothing runs for it.
+  const alice = remoteFor(remote, user('alice'))
+  assert.notEqual(alice, remote)
+  remoteFor(remote, user('bob'))
+  assert.notEqual(remoteFor(remote, user('alice')), alice)
+  // Ready to send, before its first request: asked, it has no login.
+  const carol = remoteFor(remote, user('carol'))
+  remoteFetch(carol, logger)
+  remoteFor(remote, user('dan'))
+  assert.notEqual(remoteFor(remote, user('carol')), carol)
 })

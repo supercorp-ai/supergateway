@@ -164,7 +164,7 @@ export function remoteFor(
       user: { id: principal.id, issuer: principal.issuer },
     }),
     // A login of theirs running here keeps it.
-    (view) => byRemote.get(view)?.busy?.() ?? false,
+    (view) => byRemote.get(view)?.busy!() ?? false,
   )
 }
 

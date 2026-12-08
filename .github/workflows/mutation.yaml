@@ -1,0 +1,186 @@
+name: Mutation testing
+
+# Changes the code on every line changed since `base`, one small change at a
+# time, and runs the tests that execute that line: a change no test notices
+# (a survivor) is code that could be rewritten wrongly without anyone knowing.
+# The tools are in scripts/mutation/; each file says what it does.
+#
+# Run by hand only. It takes hours of runner time, so it is never part of a
+# push or a pull request, and never a required check.
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Mutate only lines changed since this git ref
+        default: v4.4.0
+        required: true
+      files:
+        description: Only these files (git pathspec globs, separated by spaces or commas); empty for all of src/
+        default: ''
+        required: false
+      shards:
+        description: How many runners to split the mutants across (at most 256)
+        default: '90'
+        required: true
+      budget:
+        description: Most seconds one mutant may take before it is left undecided
+        default: '900'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  # One run of every test file, unmutated, under coverage: which tests execute
+  # each mutated line, and how long each test takes. It is also the baseline:
+  # a test that fails here is used for no mutant, since it would "kill" every
+  # one of them.
+  setup:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The base is usually a tag, and the diff needs its history.
+          fetch-depth: 0
+      # 24: Node 20's mocked timers misbehave in tests that rely on them.
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      # With source maps, so coverage of the gateways the tests start (which
+      # run dist/) maps back to src/ lines. The shards build without them.
+      - name: Build
+        run: rm -rf dist && npx tsc -p tsconfig.build.json --sourceMap
+      - name: List the mutants
+        env:
+          BASE: ${{ inputs.base }}
+          FILES: ${{ inputs.files }}
+        run: |
+          mkdir -p mutation
+          node scripts/mutation/list.mjs "$BASE" "$FILES" > mutation/mutants.json
+      - name: Map tests to lines
+        timeout-minutes: 100
+        run: node scripts/mutation/map-tests.mjs mutation/mutants.json --jobs 3 > mutation/map.json
+      - name: Split into shards
+        id: plan
+        env:
+          BASE: ${{ inputs.base }}
+          SHARDS: ${{ inputs.shards }}
+          BUDGET: ${{ inputs.budget }}
+        run: |
+          node scripts/mutation/plan.mjs mutation/mutants.json mutation/map.json "$SHARDS" "$BUDGET" > mutation/plan.json 2> mutation/plan.txt
+          cat mutation/plan.txt
+          echo "shards=$(jq -c .shards mutation/plan.json)" >> "$GITHUB_OUTPUT"
+          {
+            echo '## Plan'
+            echo
+            echo "Base \`$BASE\`: $(cat mutation/plan.txt)."
+            echo
+            failed=$(jq -r '.tests | to_entries[] | select(.value.passed | not) | .key' mutation/plan.json)
+            if [ -n "$failed" ]; then
+              echo 'Test files that failed unmutated, used for no mutant:'
+              echo
+              echo "$failed" | sed 's/^/- /'
+            else
+              echo "All $(jq '.tests | length' mutation/plan.json) test files passed unmutated."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the plan
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mutation-plan
+          path: mutation/
+          retention-days: 14
+
+  shard:
+    name: Shard ${{ matrix.shard }}
+    needs: setup
+    if: needs.setup.outputs.shards != '[]'
+    runs-on: ubuntu-latest
+    # The shard stops starting mutants after 5.5 hours (MUTATION_DEADLINE_S),
+    # so its results are uploaded before this.
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      # The organization runs 120 jobs at once; this leaves the rest to the
+      # regular CI.
+      max-parallel: 100
+      matrix:
+        shard: ${{ fromJSON(needs.setup.outputs.shards) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Build
+        run: npm run build
+      - name: The plan
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mutation-plan
+          path: mutation
+      - name: Run the shard's mutants
+        env:
+          BUDGET: ${{ inputs.budget }}
+        run: MUTATION_BUDGET_S="$BUDGET" node scripts/mutation/run-shard.mjs mutation/plan.json ${{ matrix.shard }} mutation/results-${{ matrix.shard }}.jsonl
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mutation-results-${{ matrix.shard }}
+          path: mutation/results-${{ matrix.shard }}.jsonl
+          if-no-files-found: ignore
+          retention-days: 3
+
+  report:
+    name: Report
+    needs: [setup, shard]
+    if: always() && needs.setup.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: The plan
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mutation-plan
+          path: mutation
+      - name: The shards' results
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: mutation-results-*
+          merge-multiple: true
+          path: mutation/results
+      # The plan goes in too: a mutant no shard reported (a shard that failed
+      # or was cancelled) is listed as undecided rather than missing.
+      - name: Merge and summarize
+        run: |
+          shopt -s nullglob
+          node scripts/mutation/report.mjs mutation/mutation.jsonl mutation/plan.json mutation/results/*.jsonl > mutation/summary.md
+          cat mutation/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the merged results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mutation-report
+          path: |
+            mutation/mutation.jsonl
+            mutation/summary.md
+          retention-days: 30

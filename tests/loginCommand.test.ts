@@ -548,9 +548,21 @@ test('what the command line gets wrong is said with how to use it', async (t) =>
       ['logout', 'a', '--user', 'i', ''],
       "--user takes the issuer of the user's access tokens, then their subject",
     ],
-    [['logout', 'a', '--principal', ''], "--principal takes the user's id"],
+    ...[
+      '',
+      'local',
+      'user:5f1d',
+      `user:${'A'.repeat(64)}`,
+      `x${userId('i', 's')}`,
+    ].map(
+      (principal) =>
+        [
+          ['logout', '--all', '--principal', principal],
+          '--principal takes a user\'s id, as hooks are given it ("user:" and 64 hex digits); without --user or --principal, logout removes the gateway\'s own logins',
+        ] as const,
+    ),
     [
-      ['logout', '--prune', '--config', 'f', '--principal', 'p'],
+      ['logout', '--prune', '--config', 'f', '--principal', userId('i', 's')],
       "--prune is for the gateway's own logins: not with --user or --principal",
     ],
     [
@@ -558,11 +570,11 @@ test('what the command line gets wrong is said with how to use it', async (t) =>
       "--all is for one user's logins: with --user or --principal",
     ],
     [
-      ['logout', 'a', '--all', '--principal', 'p'],
+      ['logout', 'a', '--all', '--principal', userId('i', 's')],
       "--all removes the user's logins of every server: name none",
     ],
     [
-      ['logout', '--principal', 'p'],
+      ['logout', '--principal', userId('i', 's')],
       'logout takes one server: its name in --config, or its URL',
     ],
   ]

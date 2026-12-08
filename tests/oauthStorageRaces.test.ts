@@ -275,18 +275,68 @@ test('once a write is in place, failing to clear what it superseded does not fai
   )
 })
 
-test('a file that cannot be looked at, as a write checks it followed the newest, fails the write', async (t) => {
+test('a file that cannot be looked at, as a write checks it followed the newest, is taken as there: the write in place stands', async (t) => {
+  onWindows(t)
   let refuse = false
+  let looks = 0
   const { FileOAuthStorage } = await storageWith(t, 'lstat-fails', {
     lstat: (async (...args: Parameters<typeof fs.lstat>) => {
-      if (refuse) throw failure('EACCES')
+      if (refuse) {
+        looks++
+        throw failure('EPERM')
+      }
       return fs.lstat(...args)
     }) as typeof fs.lstat,
   })
-  const storage = new FileOAuthStorage(directory(t))
+  const storage = new FileOAuthStorage(directory(t), { busyFor: 50 })
   await storage.write(grant, tokens, 0)
   refuse = true
-  await assert.rejects(storage.write(grant, rotated, 1), /refused: EACCES/)
+  assert.equal(await storage.write(grant, rotated, 1), 2)
+  // Looked at again while it might be let go, then taken as there.
+  assert.ok(looks > 2, String(looks))
+  refuse = false
+  assert.deepEqual(await storage.read(grant), { value: rotated, generation: 2 })
+  // A file that is not there is not, whatever else is.
+  assert.equal(
+    await new FileOAuthStorage(storage.dir).read({
+      ...grant,
+      key: { ...grant.key, principal: 'other' },
+    }),
+    undefined,
+  )
+})
+
+test('a superseded generation that cannot be cleared stops the clearing there: the generations left are one run, and a reader by name finds the newest', async (t) => {
+  let stuck = ''
+  const { FileOAuthStorage } = await storageWith(t, 'clear-stuck', {
+    rm: (async (...args: Parameters<typeof fs.rm>) => {
+      if (stuck && String(args[0]).endsWith(stuck)) throw failure('EPERM')
+      return fs.rm(...args)
+    }) as typeof fs.rm,
+  })
+  const dir = directory(t)
+  const writer = new FileOAuthStorage(dir)
+  const reader = new FileOAuthStorage(dir)
+  await writer.write(grant, tokens, 0)
+  // The reader remembers generation 1.
+  assert.equal((await reader.read(grant))!.generation, 1)
+  stuck = '.1.json'
+  await writer.write(grant, rotated, 1)
+  await writer.write(grant, { access_token: 'a3' }, 2)
+  const generations = () =>
+    readdirSync(dir)
+      .filter((one) => /\.json$/.test(one))
+      .map((one) => Number(one.split('.')[1]))
+      .sort()
+  assert.deepEqual(generations(), [1, 2, 3])
+  assert.deepEqual(await reader.read(grant), {
+    value: { access_token: 'a3' },
+    generation: 3,
+  })
+  // Its write follows the newest; once the file can go, the next clears all.
+  stuck = ''
+  assert.equal(await reader.write(grant, tokens, 3), 4)
+  assert.deepEqual(generations(), [4])
 })
 
 test('a generation cleared between listing and reading it is read again from the newer one', async (t) => {

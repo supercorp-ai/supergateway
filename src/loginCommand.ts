@@ -43,6 +43,9 @@ import type { Logger } from './types.js'
  * authorization server refused (the user, or the request); 75 the server
  * could not be reached or answer, so try again later; 1 anything else.
  */
+// A user's id (see userId): never `local`, the gateway's own logins.
+const USER_ID = /^user:[0-9a-f]{64}$/
+
 export const EXIT = {
   done: 0,
   failed: 1,
@@ -126,8 +129,9 @@ export async function runLoginCommand(
           : user !== undefined &&
               (user.length !== 2 || user.some((one) => one === ''))
             ? "--user takes the issuer of the user's access tokens, then their subject"
-            : parsed.principal === ''
-              ? "--principal takes the user's id"
+            : parsed.principal !== undefined &&
+                !USER_ID.test(parsed.principal as string)
+              ? '--principal takes a user\'s id, as hooks are given it ("user:" and 64 hex digits); without --user or --principal, logout removes the gateway\'s own logins'
               : someone && parsed.prune
                 ? "--prune is for the gateway's own logins: not with --user or --principal"
                 : parsed.all && !someone

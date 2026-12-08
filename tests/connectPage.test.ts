@@ -17,6 +17,8 @@ import {
   LIMITS,
   claimFor,
   forgetUser,
+  RACES,
+  racing,
   hostedClientUrl,
   type Connect,
   type ConnectLimits,
@@ -2147,6 +2149,46 @@ test('a sign-in left part way holds the user’s place only until it expires', a
   assert.equal((await press(setup, next.url)).status, 303)
 })
 
+test('a step lost to another process is tried again, after a pause that grows, at most RACES times; any other failure is not', async () => {
+  const conflict = new OAuthConflictError(
+    { kind: 'user', key: { user: 'user:a' } },
+    1,
+  )
+  // Lost twice, then done: the pauses between grow.
+  const at: number[] = []
+  const done = await racing(async () => {
+    at.push(performance.now())
+    if (at.length < 4) throw conflict
+    return 'done'
+  })
+  assert.equal(done, 'done')
+  const pauses = at.slice(1).map((one, index) => one - at[index])
+  // 5 * 2 ** attempt ms, from half to one and a half times that.
+  for (const [index, pause] of pauses.entries())
+    assert.ok(pause >= 5 * 2 ** (index + 1) * 0.5 - 1, String(pauses))
+  // Lost every time: given up on after RACES tries, the conflict said.
+  let tries = 0
+  await assert.rejects(
+    racing(async () => {
+      tries++
+      throw conflict
+    }),
+    (error) => error === conflict,
+  )
+  assert.equal(tries, RACES)
+  // Any other failure is said at once.
+  tries = 0
+  const broken = new Error('disk')
+  await assert.rejects(
+    racing(async () => {
+      tries++
+      throw broken
+    }),
+    (error) => error === broken,
+  )
+  assert.equal(tries, 1)
+})
+
 test('a user forgotten for one server: their record changed as it is now, however often another process changes it; one that cannot be read is left', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'connect-page-forget-'))
   t.after(() => {
@@ -2204,7 +2246,7 @@ test('a user forgotten for one server: their record changed as it is now, howeve
     forgetUser(racing(Infinity), 'user:a', 'third1'),
     OAuthConflictError,
   )
-  assert.equal(races, 5)
+  assert.equal(races, RACES)
   // A record that cannot be read: left for a logout of one server, gone
   // with one of every server.
   const [file] = readdirSync(dir).filter((one) => one.endsWith('.json'))

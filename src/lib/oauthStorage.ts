@@ -339,12 +339,26 @@ export class FileOAuthStorage implements OAuthStorage {
   ) {
     const base = this.base(record)
     await this.made()
-    const latest = await this.latest(base, record)
-    if (live(latest) !== expected)
-      throw new OAuthConflictError(record, expected)
-    // Removing what is not there: nothing to say.
-    if (content.removed && !live(latest)) return 0
-    return this.commit(record, base, expected, latest?.generation ?? 0, content)
+    try {
+      const latest = await this.latest(base, record)
+      if (live(latest) !== expected)
+        throw new OAuthConflictError(record, expected)
+      // Removing what is not there: nothing to say.
+      if (content.removed && !live(latest)) return 0
+      return await this.commit(
+        record,
+        base,
+        expected,
+        latest?.generation ?? 0,
+        content,
+      )
+    } catch (error) {
+      // What this process remembers of the record may be what lost (a
+      // record remembered absent that another process has written since):
+      // the next read looks at the directory.
+      if (error instanceof OAuthConflictError) this.known.delete(base)
+      throw error
+    }
   }
 
   // Writes the generation after `after`, if no one else has: one winner.
@@ -377,13 +391,20 @@ export class FileOAuthStorage implements OAuthStorage {
     }
     this.remember(base, generation)
     await this.synced()
-    // What this write supersedes, oldest first: what is left is always that
-    // run. Nothing after the write is in place may fail it: another writer
-    // may be clearing the same files.
+    // What this write supersedes, oldest first, stopping at the first that
+    // cannot be cleared (held open on Windows, say): so what is left is
+    // always one unbroken run of generations up to the newest, which is
+    // what a reader by name, and `newest`, rely on. The next write clears
+    // the rest. Nothing after the write is in place may fail it: another
+    // writer may be clearing the same files.
     let oldest = generation - 1
     while (oldest > 1 && (await this.there(base, oldest - 1))) oldest--
-    for (let one = oldest; one < generation; one++)
-      await this.clear(base, one).catch(ignore)
+    try {
+      for (let one = oldest; one < generation; one++)
+        await this.clear(base, one)
+    } catch {
+      // Left for the next write.
+    }
     return generation
   }
 
@@ -401,7 +422,8 @@ export class FileOAuthStorage implements OAuthStorage {
   // Whether a generation's file is there, written or kept.
   private async there(base: string, generation: number) {
     for (const ending of ['json', 'unsaved'])
-      if (await present(`${base}.${generation}.${ending}`)) return true
+      if (await present(`${base}.${generation}.${ending}`, this.busyFor))
+        return true
     return false
   }
 
@@ -790,11 +812,15 @@ async function clearIfOlder(path: string, before: number) {
 }
 
 // Whether a file is there (a link planted there counts: it is in the way).
-const present = (path: string) =>
-  lstat(path).then(yes, (error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return false
-    throw error
-  })
+// One that cannot be looked at, once a busy file has had `busyFor` ms to be
+// let go (Windows: held open, or being deleted), is taken as there: then a
+// write already in place is never said to have failed for it, and a run of
+// generations is never cut short.
+const present = (path: string, busyFor: number) =>
+  untilFree(() => lstat(path), busyFor).then(
+    yes,
+    (error: NodeJS.ErrnoException) => error.code !== 'ENOENT',
+  )
 
 // Writes a new file, readable by its user only, and syncs it to disk.
 async function writeSynced(path: string, text: string) {

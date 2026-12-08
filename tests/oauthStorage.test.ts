@@ -945,3 +945,20 @@ test('a store that fails while discarding says so, rather than trying again', as
   await assert.rejects(storage.discard(grant), /write failed/)
   assert.equal(commits, 1)
 })
+
+test('a record remembered absent that another process has since written twice: the write that conflicts looks again, and the next succeeds', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'oauth-storage-absent-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const record: OAuthRecord = { kind: 'user', key: { user: 'u1' } }
+  const mine = new FileOAuthStorage(dir)
+  const theirs = new FileOAuthStorage(dir)
+  assert.equal(await mine.read(record), undefined)
+  let generation = 0
+  for (const n of [1, 2, 3])
+    generation = await theirs.write(record, { n }, generation)
+  // Still remembered absent: the write conflicts, and forgets that.
+  assert.equal(await mine.read(record), undefined)
+  await assert.rejects(mine.write(record, { n: 'mine' }, 0), OAuthConflictError)
+  assert.deepEqual(await mine.read(record), { value: { n: 3 }, generation: 3 })
+  assert.equal(await mine.write(record, { n: 'mine' }, 3), 4)
+})

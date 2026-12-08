@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { OidcSettings, PrincipalClaims } from '../config/jwtSettings.js'
 import type { InboundJwt } from './inboundAuth.js'
 import type { Logger } from '../types.js'
@@ -828,37 +829,26 @@ export class ConnectPage {
     flow: string,
     change: (value: SigninValue) => SigninValue,
   ) {
-    for (;;) {
+    await racing(async () => {
       const found = await this.found<SigninValue>(site.storage, 'signin', flow)
       if (!found) return
-      try {
-        await site.storage.write(
-          signinRecord(flow),
-          change(found.value),
-          found.generation,
-        )
-        this.wake(`outcome:${flow}`)
-        return
-      } catch (error) {
-        lostRace(error)
-      }
-    }
+      await site.storage.write(
+        signinRecord(flow),
+        change(found.value),
+        found.generation,
+      )
+      this.wake(`outcome:${flow}`)
+    })
   }
 
   // The sign-in ends, as it is now: whatever another process wrote to it
   // meanwhile (how its login ended) goes with it.
   private async end({ site, id, value }: Found<SigninValue>) {
     const record = signinRecord(id)
-    for (;;) {
+    await racing(async () => {
       const now = await site.storage.read(record)
-      if (!now) break
-      try {
-        await site.storage.remove(record, now.generation)
-        break
-      } catch (error) {
-        lostRace(error)
-      }
-    }
+      if (now) await site.storage.remove(record, now.generation)
+    })
     this.uncount(site.storage, 'signin', id)
     await this.unplace(site.storage, value.principal.id, id)
   }
@@ -967,22 +957,18 @@ export class ConnectPage {
     change: (now: UserValue) => UserValue | undefined,
   ) {
     const record = userRecord(principal)
-    for (;;) {
+    return racing(async () => {
       const stored = await storage.read(record)
       const next = change(
         unexpired(stored?.value as UserValue | undefined, this.now()),
       )
       if (!next) return false
       const generation = stored?.generation ?? 0
-      try {
-        if (next.signins.length || Object.keys(next.links).length)
-          await storage.write(record, next, generation)
-        else await storage.remove(record, generation)
-        return true
-      } catch (error) {
-        lostRace(error)
-      }
-    }
+      if (next.signins.length || Object.keys(next.links).length)
+        await storage.write(record, next, generation)
+      else await storage.remove(record, generation)
+      return true
+    })
   }
 
   // A sign-in no longer holds one of the user's places.
@@ -1238,13 +1224,13 @@ export async function forgetUser(
   ])
     if (theirs(value) && (await storage.discard({ kind, key }))) removed++
   const record = userRecord(principal)
-  for (let attempt = 0; ; attempt++) {
+  await racing(async () => {
     // One that cannot be read goes, if all of theirs is to.
     const stored = await storage.read(record).catch((error: unknown) => {
       if (error instanceof OAuthStorageError) return undefined
       throw error
     })
-    if (!stored && server !== undefined) return removed
+    if (!stored && server !== undefined) return
     const value = Object(stored?.value) as Partial<UserValue>
     const links = Object.fromEntries(
       Object.entries(value.links ?? {}).filter(
@@ -1254,13 +1240,30 @@ export async function forgetUser(
     const signins = (value.signins ?? []).filter(
       (one) => server !== undefined && one.server !== server,
     )
+    if (signins.length || Object.keys(links).length)
+      await storage.write(record, { links, signins }, stored!.generation)
+    else await storage.discard(record)
+  })
+  return removed
+}
+
+/** How many times a step that loses to another process is run, at most. */
+export const RACES = 8
+
+/**
+ * Runs `step`, which reads a record and writes what follows from it, again
+ * while another process wrote it first (a conflict): a little later each
+ * time, at random, so that two that keep meeting stop meeting. Past RACES
+ * the conflict is the caller's, as a failure of the store would be.
+ */
+export async function racing<T>(step: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
     try {
-      if (signins.length || Object.keys(links).length)
-        await storage.write(record, { links, signins }, stored!.generation)
-      else await storage.discard(record)
-      return removed
+      return await step()
     } catch (error) {
-      if (!(error instanceof OAuthConflictError) || attempt === 4) throw error
+      if (!(error instanceof OAuthConflictError) || attempt === RACES)
+        throw error
+      await delay(Math.min(5 * 2 ** attempt, 200) * (0.5 + Math.random()))
     }
   }
 }

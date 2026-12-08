@@ -78,7 +78,7 @@ interface Setup {
    * Another gateway with the same configuration and token store, as a
    * replica behind a load balancer.
    */
-  another(): Promise<Setup>
+  another(change?: Record<string, unknown>): Promise<Setup>
   /**
    * The same, as another process: the command line's gateway, where it
    * listens. Stopped by its own process id when the test ends.
@@ -174,7 +174,8 @@ const start = async (
   t.after(() => gateway.close())
   const local = `http://127.0.0.1:${gateway.port}`
   return {
-    another: () => start(t, shared),
+    another: (change = {}) =>
+      start(t, { ...shared, config: { ...config, ...change } }),
     process: async () => {
       const port = await unusedPort()
       const file = join(tokens, '..', `replica-${port}.json`)
@@ -534,6 +535,70 @@ test(
     // sent a link, as one who never signed in; Bob's goes on.
     linkOf(await whoami(setup, 'stateless', alice))
     assert.deepEqual(await whoami(setup, 'stateless', bob), { text: 'bob@up' })
+  },
+)
+
+test(
+  'an issuer configured with or without its trailing slash is one issuer: each user keeps their grant, and logout --user finds them by either spelling',
+  { ...options, todo: 'passes once feat/oauth-hardening is merged' },
+  async (t) => {
+    // As Auth0 names itself, with the slash, beside a gateway configured
+    // without it; the same tokens reach both, on one token store.
+    const slashed = await setUp(t, perUser('stateless'), {
+      top: (idp) => ({ jwt: { issuer: `${idp.issuer}/` } }),
+    })
+    const { issuer } = slashed.idp
+    const plain = await slashed.another({ jwt: { issuer } })
+    const alice = await slashed.tokenOf('alice')
+    const bob = await slashed.tokenOf('bob')
+    // Alice signs in through one, Bob through the other: each is sent their
+    // grant by both.
+    for (const [setup, name, token] of [
+      [slashed, 'alice', alice],
+      [plain, 'bob', bob],
+    ] as const) {
+      const visit = await setup
+        .browser(name)
+        .connect(linkOf(await whoami(setup, 'stateless', token)))
+      assert.equal(visit.response.status, 200, visit.body)
+    }
+    for (const setup of [slashed, plain]) {
+      assert.deepEqual(await whoami(setup, 'stateless', alice), {
+        text: 'alice@up',
+      })
+      assert.deepEqual(await whoami(setup, 'stateless', bob), {
+        text: 'bob@up',
+      })
+    }
+    // Each logged out by the spelling their gateway wasn't configured with.
+    for (const [spelling, name] of [
+      [issuer, 'alice'],
+      [`${issuer}/`, 'bob'],
+    ]) {
+      let said = ''
+      const code = await runLoginCommand(
+        [
+          'logout',
+          '--all',
+          '--user',
+          spelling,
+          name,
+          '--tokenDir',
+          slashed.tokens,
+        ],
+        {
+          env: {},
+          stdin: new PassThrough(),
+          stderr: { write: (text: string) => (said += text) },
+          readFile: (path: string) => readFileSync(path, 'utf8'),
+        },
+      )
+      assert.equal(code, 0, said)
+      assert.match(said, /Removed the login for /)
+    }
+    for (const setup of [slashed, plain])
+      for (const token of [alice, bob])
+        linkOf(await whoami(setup, 'stateless', token))
   },
 )
 

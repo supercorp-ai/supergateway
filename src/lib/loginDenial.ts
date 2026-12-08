@@ -154,7 +154,7 @@ export const isLoginDenial = (error: unknown) =>
  */
 export interface LoginStatus {
   /**
-   * - `none`: the server has not asked for a token (no `reason`);
+   * - `none`: the server has not asked for a token (no `code`);
    * - `authorized`: a token is in use;
    * - `refreshing`: the token is being refreshed;
    * - `paused`: getting a token failed for now (the server could not be

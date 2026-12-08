@@ -13,7 +13,6 @@ import { readOAuth } from '../src/config/oauthSettings.js'
 import { isLoopback } from '../src/lib/oauthHttp.js'
 import {
   DEFAULT_CLIENT,
-  adopted,
   clientFor,
   forgetClient,
   grantClient,
@@ -27,8 +26,6 @@ import {
   FileOAuthStorage,
   OAuthConflictError,
   OAuthStorageError,
-  recordId,
-  type OAuthRecord,
   type OAuthStorage,
 } from '../src/lib/oauthStorage.js'
 import {
@@ -53,24 +50,6 @@ const setUp = async (t: TestContext, options: OAuthServerOptions = {}) => {
   const { authServer } = await discover(new URL(as.resource))
   as.requests.length = 0
   return { as, authServer, storage: new FileOAuthStorage(join(dir, 'oauth')) }
-}
-// Rewrites the record as a later version would write it: a format this one
-// can't read.
-const newer = (storage: FileOAuthStorage, record: OAuthRecord) => {
-  const base = `${record.kind}-${recordId(record).slice(0, 32)}`
-  for (const name of readdirSync(storage.dir).filter((one) =>
-    one.startsWith(base),
-  )) {
-    const path = join(storage.dir, name)
-    writeFileSync(
-      path,
-      JSON.stringify({
-        ...JSON.parse(readFileSync(path, 'utf8')),
-        format: 2,
-        requires: ['somethingNew'],
-      }),
-    )
-  }
 }
 const registrations = (as: { requests: Array<{ path: string }> }) =>
   as.requests.filter((one) => one.path === '/register')
@@ -901,91 +880,35 @@ test('supergateway’s own document is the client where the server takes one and
   assert.equal(registeredBy({}, plain.clientId), 'dcr')
 })
 
-test('a registration is kept under its issuer without a trailing slash, and one kept with it, as before, is found and moved', async (t) => {
+test('a registration is kept under its issuer without a trailing slash, so either spelling of it is one issuer', async (t) => {
   const { as, authServer, storage } = await setUp(t, { issuerSlash: true })
   assert.match(authServer.issuer, /\/$/)
-  assert.equal(issuerKey(authServer.issuer), authServer.issuer.slice(0, -1))
+  const bare = { ...authServer, issuer: authServer.issuer.slice(0, -1) }
+  // One slash, as sameIssuer takes it; never more.
+  assert.equal(issuerKey(authServer.issuer), bare.issuer)
+  assert.equal(issuerKey(bare.issuer), bare.issuer)
   assert.equal(issuerKey(`${authServer.issuer}/`), authServer.issuer)
-  const record = (issuer: string, redirectUri = needs.redirectUri!) => ({
+  const record = {
     kind: 'client' as const,
-    key: { issuer, redirectUri },
-  })
-  const now = record(issuerKey(authServer.issuer))
-  const earlier = record(authServer.issuer)
-  // Registered now: under the key without the slash.
+    key: { issuer: bare.issuer, redirectUri: needs.redirectUri! },
+  }
   const made = await clientFor(authServer, {}, needs, storage)
   assert.equal(
-    ((await storage.read(now))?.value as Registration).clientId,
+    ((await storage.read(record))?.value as Registration).clientId,
     made.clientId,
   )
-  assert.equal(await storage.read(earlier), undefined)
-  // Kept as an earlier build kept it: used, not registered again, and
-  // moved.
-  const kept = (await storage.read(now))!
-  await storage.write(earlier, kept.value, 0)
-  await storage.remove(now, kept.generation)
-  assert.deepEqual(await clientFor(authServer, {}, needs, storage), made)
+  // The server spelled either way: the same registration, made once.
+  assert.deepEqual(await clientFor(bare, {}, needs, storage), made)
   assert.equal(registrations(as).length, 1)
-  assert.deepEqual((await storage.read(now))?.value, kept.value)
-  assert.equal(await storage.read(earlier), undefined)
-  // One kept under both: the one under the key is the one used, and the
-  // other left as it is.
-  const other = { ...(kept.value as Registration), clientId: 'other' }
-  await storage.write(earlier, other, 0)
-  assert.deepEqual(await clientFor(authServer, {}, needs, storage), made)
-  assert.deepEqual((await storage.read(earlier))?.value, other)
-  // A grant's client is found under either spelling, not yet moved, and
-  // its server spelled either way; forgetting it moves it, then removes it.
-  const elsewhere = record(authServer.issuer, 'http://localhost:9/callback')
-  await storage.write(
-    elsewhere,
-    { ...(kept.value as Registration), clientId: 'there' },
-    0,
-  )
-  const bare = { ...authServer, issuer: issuerKey(authServer.issuer) }
   for (const server of [authServer, bare]) {
-    const found = await grantClient(server, {}, 'there', storage)
-    assert.equal(found.client.clientId, 'there')
+    const found = await grantClient(server, {}, made.clientId, storage)
+    assert.deepEqual(found.client, made)
     assert.ok(found.forget)
   }
-  const { forget } = await grantClient(authServer, {}, 'there', storage)
+  const { forget } = await grantClient(bare, {}, made.clientId, storage)
   await forget!()
-  assert.equal(await storage.read(elsewhere), undefined)
-  assert.equal(
-    await storage.read(record(bare.issuer, 'http://localhost:9/callback')),
-    undefined,
-  )
-  // Nothing taken to look for one kept as before: no lock where there is
-  // none, nor where the issuer has no slash.
-  const locked: string[] = []
-  const spied = new Proxy(storage, {
-    get: (target, name, receiver) =>
-      name === 'lock'
-        ? (one: { key: { issuer: string } }, ...rest: unknown[]) => {
-            locked.push(one.key.issuer)
-            return (target.lock as (...args: unknown[]) => unknown)(
-              one,
-              ...rest,
-            )
-          }
-        : Reflect.get(target, name, receiver),
-  }) as OAuthStorage
-  const fresh = { ...needs, redirectUri: 'http://localhost:7/callback' }
-  await clientFor(authServer, {}, fresh, spied)
-  const plain = { ...authServer, issuer: issuerKey(authServer.issuer) }
-  await clientFor(plain, {}, fresh, spied)
-  assert.deepEqual(locked, [])
-  // Where one is kept as before, its lock is taken to move it.
-  await clientFor(authServer, {}, needs, spied)
-  assert.deepEqual(locked, [authServer.issuer])
-  // One kept as before that this version can't read is left as it is: a
-  // login uses the one under the key, and forgetting that one leaves it.
-  newer(storage, earlier)
-  assert.deepEqual(await clientFor(authServer, {}, needs, storage), made)
-  await forgetClient(authServer, needs, storage, made.clientId)
-  assert.equal(await storage.read(now), undefined)
-  await assert.rejects(storage.read(earlier), /newer supergateway/)
-  // One kept in memory is found by the key without the slash too.
+  assert.equal(await storage.read(record), undefined)
+  // One kept in memory is found by either spelling too.
   const store = {
     read: async () => {
       throw new OAuthStorageError('newer', { unreadable: 'newer' })
@@ -993,27 +916,11 @@ test('a registration is kept under its issuer without a trailing slash, and one 
     list: async () => [],
   } as unknown as OAuthStorage
   const memory = await clientFor(authServer, {}, needs, store)
-  const found = await grantClient(authServer, {}, memory.clientId, store)
-  assert.deepEqual(found.client, memory)
-  assert.ok(found.forget)
-})
-
-test('a record kept as before that is gone once its lock is held is left gone, and nothing written', async () => {
-  const reads = [{ value: {}, generation: 1 }, undefined]
-  const written: unknown[] = []
-  const store = {
-    read: async () => reads.shift(),
-    lock: async (_record: unknown, fn: () => Promise<unknown>) => fn(),
-    write: async (...args: unknown[]) => written.push(args),
-    remove: async (...args: unknown[]) => written.push(args),
-  } as unknown as OAuthStorage
-  await adopted(
-    store,
-    { kind: 'client', key: { issuer: 'https://as', redirectUri: '' } },
-    'https://as/',
-  )
-  assert.deepEqual(reads, [])
-  assert.deepEqual(written, [])
+  for (const server of [authServer, bare]) {
+    const found = await grantClient(server, {}, memory.clientId, store)
+    assert.deepEqual(found.client, memory)
+    assert.ok(found.forget)
+  }
 })
 
 test('the published client metadata document is the client the code signs in as', () => {

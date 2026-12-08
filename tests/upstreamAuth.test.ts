@@ -22,7 +22,6 @@ import {
   defaultOAuthDir,
   FileOAuthStorage,
   OAuthConflictError,
-  recordId,
   type OAuthRecord,
 } from '../src/lib/oauthStorage.js'
 import {
@@ -144,25 +143,6 @@ const setUp = async (t: TestContext, o: Options = {}): Promise<SetUp> => {
     opened,
     logs,
     dir,
-  }
-}
-
-// Rewrites the record as a later version would write it: a format this one
-// can't read.
-const newer = (storage: FileOAuthStorage, record: OAuthRecord) => {
-  const base = `${record.kind}-${recordId(record).slice(0, 32)}`
-  for (const name of readdirSync(storage.dir).filter((one) =>
-    one.startsWith(base),
-  )) {
-    const path = join(storage.dir, name)
-    writeFileSync(
-      path,
-      JSON.stringify({
-        ...JSON.parse(readFileSync(path, 'utf8')),
-        format: 2,
-        requires: ['somethingNew'],
-      }),
-    )
   }
 }
 
@@ -760,36 +740,23 @@ test('a registration written by a newer version is left as it is, and signing in
   )
 })
 
-test('a grant kept under the issuer spelled with its trailing slash, as before, is the one used, moved to the key without it', async (t) => {
+test('a grant is kept under its issuer without a trailing slash, and signed in, refreshed and said at the server that spells it with one', async (t) => {
   // Its metadata says its issuer ends in a slash, as Auth0's does.
   const setup = await setUp(t, { as: { issuerSlash: true } })
   assert.match(setup.as.issuer, /\/$/)
-  await setup.fetch(setup.as.resource)
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
   const record = {
     kind: 'grant' as const,
-    key: { ...setup.record.key, issuer: setup.as.issuer.replace(/\/$/, '') },
+    key: { ...setup.record.key, issuer: setup.as.issuer.slice(0, -1) },
   }
-  const kept = (await setup.storage.read(record)) as {
-    value: GrantValue
-    generation: number
-  }
+  const kept = (await setup.storage.read(record))?.value as GrantValue
   assert.ok(kept, 'kept under the issuer without its slash')
-  // As an earlier build kept it.
-  const earlier = { ...record, key: { ...record.key, issuer: setup.as.issuer } }
-  await setup.storage.write(earlier, kept.value, 0)
-  await setup.storage.remove(record, kept.generation)
-  // A gateway started again: the server found afresh.
-  setup.auth['found'] = undefined
-  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
-  assert.equal(setup.opened.length, 1)
-  assert.equal(setup.seen.at(-1), `Bearer ${kept.value.accessToken}`)
-  assert.deepEqual((await setup.storage.read(record))?.value, kept.value)
-  assert.equal(await setup.storage.read(earlier), undefined)
-  // And refreshed under that key, at the server that spells it with one.
+  assert.equal(await setup.storage.read(setup.record), undefined)
+  // Refreshed under that key.
   setup.as.valid.clear()
   assert.equal((await setup.fetch(setup.as.resource)).status, 200)
   assert.equal(setup.opened.length, 1)
-  assert.notDeepEqual((await setup.storage.read(record))?.value, kept.value)
+  assert.notDeepEqual((await setup.storage.read(record))?.value, kept)
   // `supergateway login` says the issuer as the server spells it.
   const got = await setup.auth.loginNow({
     method: 'browser',
@@ -801,15 +768,6 @@ test('a grant kept under the issuer spelled with its trailing slash, as before, 
       }),
   })
   assert.equal(got.issuer, setup.as.issuer)
-  // One kept as before that this version can't read stays as it is, and
-  // the one under the key is used.
-  await setup.storage.write(earlier, kept.value, 0)
-  newer(setup.storage, earlier)
-  setup.auth['found'] = undefined
-  const opened = setup.opened.length
-  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
-  assert.equal(setup.opened.length, opened)
-  await assert.rejects(setup.storage.read(earlier), /newer supergateway/)
 })
 
 test('a challenge is read as RFC 6750 writes it', () => {

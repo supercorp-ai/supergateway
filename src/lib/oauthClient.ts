@@ -125,33 +125,10 @@ const clientRecord = (server: AuthServer, needs: ClientNeeds): OAuthRecord => ({
 /**
  * An issuer as the key of what is kept for it: one trailing slash left
  * out, as `sameIssuer` and the principal take it, so its grants and clients
- * are one however its metadata or configuration spells it.
+ * are one however its metadata or configuration spells it. So from the
+ * first release that keeps them: none was kept under another spelling.
  */
 export const issuerKey = (issuer: string) => issuer.replace(/\/$/, '')
-
-/**
- * Moves a record kept under the issuer as earlier builds spelled it in
- * keys (`spelled`, its trailing slash and all) to `record`'s key, under its
- * lock. One kept under the key already is the one kept: the write fails
- * (OAuthConflictError), and the earlier one is left. Nothing to do, and no
- * lock taken, where the two are one or nothing is kept that way, as for
- * nearly every login.
- */
-export async function adopted(
-  storage: OAuthStorage,
-  record: OAuthRecord,
-  spelled: string,
-) {
-  if (record.key.issuer === spelled) return
-  const earlier = { ...record, key: { ...record.key, issuer: spelled } }
-  if (!(await storage.read(earlier))) return
-  await storage.lock(earlier, async () => {
-    const kept = await storage.read(earlier)
-    if (!kept) return
-    await storage.write(record, kept.value, 0)
-    await storage.remove(earlier, kept.generation)
-  })
-}
 
 /**
  * The client to use with `server`, in the order the MCP spec gives:
@@ -192,8 +169,6 @@ export async function clientFor(
       `The authorization server ${server.issuer} does not let clients register themselves. Register supergateway with it, and set clientId (and clientSecret, if it gives one)`,
     )
   const record = clientRecord(server, needs)
-  // What could not be moved is read, and said, just below.
-  await adopted(storage, record, server.issuer).catch(() => {})
   const instead = (why: string) =>
     unkept(storage, record, () => {
       settings.warn?.(
@@ -304,7 +279,6 @@ export async function forgetClient(
     mine.delete(id)
     return
   }
-  await adopted(storage, record, server.issuer).catch(() => {})
   const kept = await storage.read(record)
   if (!kept || (kept.value as Registration).clientId !== clientId) return
   await storage.remove(record, kept.generation).catch((error) => {
@@ -386,11 +360,8 @@ export async function grantClient(
         one.key.issuer === issuerKey(server.issuer) &&
         one.registration?.clientId === clientId,
     ) ??
-    // Under the issuer as earlier builds spelled it in keys, too.
-    (await storage.list('client')).find(
-      (one) =>
-        issuerKey(one.key.issuer) === issuerKey(server.issuer) &&
-        (one.value as Registration).clientId === clientId,
+    (await storage.list('client', { issuer: issuerKey(server.issuer) })).find(
+      (one) => (one.value as Registration).clientId === clientId,
     )
   // Forgotten already: refreshing as a public client is all that is left.
   if (!kept) return { client: { clientId, authMethod: 'none' } }

@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
   LockLostError,
+  MAX_LEASE,
   releaseHeld,
   withFileLock,
 } from '../src/lib/fileLock.js'
@@ -193,6 +194,91 @@ test('a lock whose count is garbled is taken over after a lease too', async (t) 
   assert.equal(existsSync(lock), false)
 })
 
+test('a holder’s longer lease, in its owner file, is waited out before its lock is taken over, however short the wait', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  foreign(lock, { id: 'later', lease: 600, beat: 200 })
+  const started = Date.now()
+  assert.equal(
+    // Waiting less than the holder's lease, and its own lease shorter:
+    // taken over still, once the holder's lease is out, never before.
+    await withFileLock(lock, async () => 'taken', {
+      lease: 150,
+      wait: 200,
+      poll: 10,
+    }),
+    'taken',
+  )
+  const waited = Date.now() - started
+  assert.ok(waited >= 600, `taken after only ${waited} ms`)
+  // Live, and beating more slowly than this waiter's lease: refused at the
+  // longer wait, never taken.
+  foreign(lock, { id: 'later', lease: 400, beat: 100 })
+  let count = 0
+  const beating = setInterval(
+    () => writeFileSync(join(lock, 'beat.later'), String(++count)),
+    100,
+  )
+  t.after(() => clearInterval(beating))
+  const begun = Date.now()
+  await assert.rejects(
+    withFileLock(lock, async () => {}, { lease: 50, wait: 100, poll: 10 }),
+    /Waited 100 ms/,
+  )
+  clearInterval(beating)
+  assert.ok(Date.now() - begun >= 100 + 2 * (400 - 50))
+  assert.equal(ownerOf(lock).id, 'later')
+})
+
+test('an owner file without a lease longer than the waiter’s own (as 4.5.0’s pre-releases write it) is given the waiter’s own', async (t) => {
+  const dir = directory(t)
+  // None; shorter; not a number, though it reads as a longer one.
+  for (const [index, owner] of [
+    { id: 'older' },
+    { id: 'shorter', lease: 50 },
+    { id: 'garbled', lease: '600000' },
+  ].entries()) {
+    const lock = join(dir, `grant-${index}.lock`)
+    foreign(lock, owner)
+    const started = Date.now()
+    await withFileLock(lock, async () => {}, {
+      lease: 200,
+      poll: 10,
+      signal: AbortSignal.timeout(20000),
+    })
+    assert.ok(Date.now() - started >= 200, JSON.stringify(owner))
+  }
+})
+
+test('a lease past MAX_LEASE in an owner file is given MAX_LEASE, no more', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  foreign(lock, { id: 'garbled', lease: 1e12 })
+  // A clock that runs 2.4 s a reading, two a look: never away (half its own
+  // lease), and past MAX_LEASE in some hundred looks.
+  let now = 0
+  await withFileLock(lock, async () => {}, {
+    lease: 10000,
+    wait: 10000,
+    poll: 0,
+    clock: () => (now += 2400),
+    signal: AbortSignal.timeout(60000),
+  })
+  assert.ok(now >= MAX_LEASE, `taken at ${now}`)
+  assert.ok(now < MAX_LEASE + 20000, `taken at ${now}`)
+})
+
+test('a live holder in another process with a longer lease than the waiter’s keeps its lock', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  // It beats every 500 ms; this waiter's own lease is 200.
+  const holder = worker(t, 'hold', lock, '2500', '1500')
+  await holder.says('in')
+  const entered = await withFileLock(lock, async () => holder.said(), {
+    lease: 200,
+    poll: 10,
+  })
+  assert.deepEqual(entered.trim().split('\n'), ['in', 'out'])
+  assert.equal(await holder.exited, 0)
+})
+
 test('a waiter that was itself away starts watching again, so it never takes a lock it did not watch', async (t) => {
   const lock = join(directory(t), 'grant.lock')
   foreign(lock)
@@ -364,6 +450,9 @@ test('a holder renews by counting up in the file named for it, and never rewrite
     async () => {
       const owner = readFileSync(join(lock, 'owner'), 'utf8')
       const { id } = JSON.parse(owner)
+      // Its id, lease and how often it beats, for every version's waiters.
+      assert.deepEqual(JSON.parse(owner), { id, lease: 60, beat: 20 })
+      assert.match(id, /^[0-9a-f-]{36}$/)
       const first = beatOf(id)
       await delay(250)
       return {

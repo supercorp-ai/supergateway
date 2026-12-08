@@ -34,13 +34,22 @@ export function unknownLoginOptions(
 
 /**
  * Whether a command line is `supergateway login …` or `logout …`: the word
- * first, and nothing after it but their own options and at most one name or
- * URL. Anything else (`login --stdio …`, `login --port 0`, two names) is the
- * gateway's command line as it always was, the word a stray argument it
- * warns about and ignores, so a deployment that starts today still does.
+ * first, nothing after it but their own options, and what they act on: one
+ * name or URL, or for `logout` `--prune`; or asking how to use them (-h).
+ * Anything else (`login --stdio …`, `login --port 0`, `login --config f`
+ * with no name, two names) is the gateway's command line as it always was,
+ * the word a stray argument it warns about and ignores, so a deployment
+ * that starts today still does.
  */
 export function isLoginCommand(args: string[]): boolean {
-  if (args[0] !== 'login' && args[0] !== 'logout') return false
-  const parsed = parseLoginArguments(args.slice(1))
-  return unknownLoginOptions(parsed).length === 0 && parsed._.length <= 1
+  const [command, ...rest] = args
+  if (command !== 'login' && command !== 'logout') return false
+  const parsed = parseLoginArguments(rest)
+  if (unknownLoginOptions(parsed).length) return false
+  const names = parsed._.length
+  return (
+    names === 1 ||
+    (names === 0 &&
+      (parsed.help === true || (command === 'logout' && parsed.prune === true)))
+  )
 }

@@ -4,9 +4,8 @@ import { isLoginCommand } from '../src/loginArguments.js'
 
 test('login or logout is the command only first, and with nothing after it the command does not take', () => {
   const command = [
-    ['login'],
-    ['logout'],
     ['login', 'remote'],
+    ['login', 'myname', '--config', 'c.json'],
     ['login', 'https://r.example/mcp', '--config', 'f.json'],
     ['login', 'x', '--config', 'f'],
     ['login', 'x', '--noBrowser', '--deviceCode', '--tokenDir', 'd'],
@@ -14,12 +13,24 @@ test('login or logout is the command only first, and with nothing after it the c
     ['logout', '--prune', '--config', 'f'],
     ['login', '-h'],
     ['login', '--help'],
+    ['logout', '-h'],
+    ['logout', '--prune', '--config=f', '--tokenDir', 'd'],
     // Taken by the command, which says what is wrong with it.
     ['logout', 'x', '--noBrowser'],
-    ['login', '--prune'],
+    ['login', 'x', '--prune'],
+    ['logout', '--prune'],
   ]
   const gateway = [
     [],
+    // Nothing named: as it ran before there was a login command.
+    ['login'],
+    ['logout'],
+    ['login', '--config', 'c.json'],
+    ['login', '--config=c.json'],
+    ['logout', '--config', 'c.json', '--tokenDir', 'd'],
+    ['login', '--noBrowser'],
+    // --prune is logout's.
+    ['login', '--prune', '--config', 'c.json'],
     ['--stdio', 'node x.js', 'login'],
     ['remote', 'login'],
     ['Login', 'x'],

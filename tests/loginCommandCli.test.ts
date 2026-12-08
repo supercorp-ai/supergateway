@@ -347,7 +347,7 @@ test('login or logout first, with an option only the gateway takes, is the gatew
       )
       assert.ok(first.stdout.startsWith('{'), first.stderr)
     }
-  // Only its own options (and at most one name): the command.
+  // Only its own options, and one name or logout --prune: the command.
   const command = await ran([
     'logout',
     '--config',
@@ -361,7 +361,17 @@ test('login or logout first, with an option only the gateway takes, is the gatew
   const help = await ran(['login', '-h'])
   assert.equal(help.code, 0)
   assert.match(help.stderr, /^Usage:\n {2}supergateway login /)
-  const usage = await ran(['login', '--no-browser', '--config', setup.config])
-  assert.equal(usage.code, 1)
-  assert.match(usage.stderr, /^Error: login takes one server: /)
+  // Nothing named: the gateway, as before there was a login command. It
+  // runs until stopped; the word was warned about, as a stray one is.
+  for (const args of [
+    ['login', '--config', setup.config],
+    ['login', `--config=${setup.config}`],
+    ['logout', '--no-browser', '--config', setup.config],
+  ]) {
+    const gateway = cli(t, args)
+    await said(gateway, /Ignored unexpected argument (login|logout) /)
+    assert.doesNotMatch(gateway.stderr(), /Usage:|Error: /)
+    gateway.kill('SIGKILL')
+    await gateway.exited
+  }
 })

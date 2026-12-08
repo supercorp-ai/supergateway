@@ -254,6 +254,19 @@ test('a process that exits holding a lock releases it on the way out', async (t)
   assert.equal(existsSync(lock), false)
 })
 
+test('a process that exits while letting a lock go still lets it go: the next one takes it at once', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  const leaving = worker(t, 'exit-releasing', lock)
+  await leaving.says('in')
+  assert.equal(await leaving.exited, 0)
+  assert.equal(existsSync(lock), false)
+  // Not a lease (30 s) later: now.
+  assert.equal(
+    await withFileLock(lock, async () => 'mine', { wait: 1000, poll: 10 }),
+    'mine',
+  )
+})
+
 test('what a process does on its way out: release the locks it still owns, and only those', async (t) => {
   const dir = directory(t)
   // Holding none, there is nothing to do.

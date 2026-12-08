@@ -9,6 +9,7 @@
 //   exit <lock>                      exits while holding it
 //   exit-lost <lock>                 exits after another took it over
 //   exit-gone <lock>                 exits after it was removed
+//   exit-releasing <lock>            exits while letting it go
 import { readFile, writeFile, appendFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -75,5 +76,12 @@ if (mode === 'count') {
     await rm(lock, { recursive: true })
     say('in')
     process.exit(0)
+  })
+} else if (mode === 'exit-releasing') {
+  await withFileLock(lock, async () => {
+    say('in')
+    // Exits once letting go has begun: its first step waits on the disk,
+    // and this runs before the disk answers.
+    setImmediate(() => process.exit(0))
   })
 }

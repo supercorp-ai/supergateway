@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { JWK } from 'jose'
 import type { OAuthSettings } from '../src/config/oauthSettings.js'
+import { LockBusyError } from '../src/lib/fileLock.js'
 import { LoginDenialError } from '../src/lib/loginDenial.js'
 import type { GrantValue } from '../src/lib/oauthGrant.js'
 import { FileOAuthStorage, type OAuthRecord } from '../src/lib/oauthStorage.js'
@@ -937,4 +938,47 @@ test('a key that cannot sign is a lasting configuration failure when inline; a k
   await assert.rejects(fromFile.fetch(fromFile.as.resource), cannot)
   writeFileSync(file, good.privateKey.export({ type: 'pkcs8', format: 'pem' }))
   assert.equal((await fromFile.fetch(fromFile.as.resource)).status, 200)
+})
+
+test('a failure that may pass never says someone must sign in: a working token stays authorized, or paused while asking waits', async (t) => {
+  const setup = await setUp(t, { as: { tokenFailures: [] } })
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  assert.equal(setup.auth.status().state, 'authorized')
+  const auth = setup.auth as unknown as { retryAt: number }
+  // The server cannot give a new one now: paused, with when.
+  setup.as.options.tokenFailures!.push({
+    status: 503,
+    body: { error: 'temporarily_unavailable' },
+  })
+  setup.as.valid.clear()
+  await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
+  const paused = setup.auth.status()
+  assert.equal(paused.state, 'paused')
+  assert.equal(paused.reason, 'tokenRequestFailed')
+  assert.ok(paused.retryAt)
+  // Once the pause is over, before anything is asked: what it was, never
+  // loginRequired.
+  auth.retryAt = Date.now() - 1
+  assert.equal(setup.auth.status().state, 'authorized')
+  // The store held up by another holder: the same.
+  const lock = setup.storage.lock.bind(setup.storage)
+  setup.storage.lock = () =>
+    Promise.reject(new LockBusyError(String(setup.record.key.resource), 1))
+  await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
+  const held = setup.auth.status()
+  assert.equal(held.state, 'authorized', JSON.stringify(held))
+  assert.equal('reason' in held, false)
+  setup.storage.lock = lock
+  // A refusal is not one that may pass: someone must mend it.
+  setup.as.options.tokenFailures!.push({
+    status: 401,
+    body: { error: 'invalid_client' },
+  })
+  auth.retryAt = Date.now() - 1
+  await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
+  auth.retryAt = Date.now() - 1
+  assert.deepEqual(
+    [setup.auth.status().state, setup.auth.status().reason],
+    ['loginRequired', 'loginFailed'],
+  )
 })

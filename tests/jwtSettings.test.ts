@@ -178,6 +178,7 @@ test('"principalClaim" is a claim name, or one for each kind of token', () => {
       /jwt\.principalClaim: Add "idToken": the claim that names a user/,
     ],
     [{ idToken: 'sub' }, /jwt\.principalClaim: Add "accessToken"/],
+    [{}, /jwt\.principalClaim: Add "accessToken"/],
     [
       { accessToken: 'uid', idToken: '' },
       /jwt\.principalClaim\.idToken: Expected a non-empty string/,

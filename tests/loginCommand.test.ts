@@ -1201,6 +1201,76 @@ test('logout of one server --principal removes that user’s logins and links fo
   assert.equal(none.said(), 'Nothing kept for that user to remove\n')
 })
 
+test('a user’s logout warns of a login it could not revoke, and does not count one logged out meanwhile', async (t) => {
+  const setup = await setUp(t)
+  const alice = userId(setup.as.issuer, 'alice')
+  const value = {
+    accessToken: 'at',
+    tokenType: 'Bearer',
+    clientId: 'gw',
+    issuedAt: Date.now(),
+  }
+  const noRevoke = await startOAuthServer({
+    metadataChange: (metadata) => {
+      delete metadata.revocation_endpoint
+      return metadata
+    },
+  })
+  t.after(() => noRevoke.close())
+  const unrevoked: OAuthRecord = {
+    kind: 'grant',
+    key: {
+      principal: alice,
+      issuer: noRevoke.issuer,
+      resource: 'https://a.example/mcp',
+    },
+  }
+  await setup.storage.write(unrevoked, value, 0)
+  const held: OAuthRecord = {
+    kind: 'grant',
+    key: {
+      principal: alice,
+      issuer: setup.as.issuer,
+      resource: 'https://b.example/mcp',
+    },
+  }
+  await setup.storage.write(held, value, 0)
+  // Another gateway holds one, and logs it out before letting go.
+  const other = new FileOAuthStorage(setup.tokens)
+  let release!: () => void
+  const letGo = new Promise<void>((resolve) => (release = resolve))
+  let holding!: () => void
+  const taken = new Promise<void>((resolve) => (holding = resolve))
+  const elsewhere = other.lock(held, async () => {
+    holding()
+    await letGo
+    await other.discard(held)
+  })
+  await taken
+  const out = run([
+    'logout',
+    '--all',
+    '--principal',
+    alice,
+    '--tokenDir',
+    setup.tokens,
+  ])
+  await delay(300)
+  release()
+  await elsewhere
+  assert.equal(await out.code, EXIT.done, out.said())
+  const said = out.said()
+  assert.match(said, /^Warning: .*revo/m)
+  assert.match(
+    said,
+    new RegExp(`^Removed the login for https://a\\.example/mcp at `, 'm'),
+  )
+  assert.ok(!said.includes('https://b.example/mcp at'), said)
+  assert.match(said, /\nRemoved 1\n$/)
+  assert.equal(await setup.storage.read(unrevoked), undefined)
+  assert.equal(await setup.storage.read(held), undefined)
+})
+
 test('a user’s logout the store cannot carry out exits 1, saying why', async (t) => {
   const setup = await setUp(t)
   const { alice } = await users(setup)

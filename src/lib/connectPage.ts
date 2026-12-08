@@ -1229,11 +1229,14 @@ export async function forgetUser(
       (server === undefined || kept.server === server)
     )
   }
+  const listed = async (kind: 'link' | 'signin') =>
+    (await storage.list(kind)).map(({ key, value }) => ({ kind, key, value }))
   let removed = 0
-  for (const kind of ['link', 'signin'] as const)
-    for (const one of await storage.list(kind))
-      if (theirs(one.value) && (await storage.discard({ kind, key: one.key })))
-        removed++
+  for (const { kind, key, value } of [
+    ...(await listed('link')),
+    ...(await listed('signin')),
+  ])
+    if (theirs(value) && (await storage.discard({ kind, key }))) removed++
   const record = userRecord(principal)
   for (let attempt = 0; ; attempt++) {
     // One that cannot be read goes, if all of theirs is to.

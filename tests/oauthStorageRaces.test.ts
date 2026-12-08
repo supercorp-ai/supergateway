@@ -275,6 +275,20 @@ test('once a write is in place, failing to clear what it superseded does not fai
   )
 })
 
+test('a file that cannot be looked at, as a write checks it followed the newest, fails the write', async (t) => {
+  let refuse = false
+  const { FileOAuthStorage } = await storageWith(t, 'lstat-fails', {
+    lstat: (async (...args: Parameters<typeof fs.lstat>) => {
+      if (refuse) throw failure('EACCES')
+      return fs.lstat(...args)
+    }) as typeof fs.lstat,
+  })
+  const storage = new FileOAuthStorage(directory(t))
+  await storage.write(grant, tokens, 0)
+  refuse = true
+  await assert.rejects(storage.write(grant, rotated, 1), /refused: EACCES/)
+})
+
 test('a generation cleared between listing and reading it is read again from the newer one', async (t) => {
   let race = false
   const dir = directory(t)

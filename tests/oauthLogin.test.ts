@@ -1267,6 +1267,21 @@ test('a device login turned down, expired or refused says so, and is not kept', 
     })
     assert.equal(await pendingOf(setup), undefined)
   }
+  // An answer with no device code in it: refused, with no error to go by.
+  const none = await setUp(
+    t,
+    { failing: { '/device': 200 } },
+    { method: 'device' },
+  )
+  await assert.rejects(login(none.context), (error: unknown) => {
+    assert.ok(error instanceof OAuthLoginError, String(error))
+    assert.equal(error.failure, 'refused')
+    assert.match(
+      error.message,
+      /is missing device_code, user_code or verification_uri$/,
+    )
+    return true
+  })
 })
 
 test('a device code that runs out while waiting ends the login', async (t) => {

@@ -17,16 +17,13 @@ import {
   type LoginPrompt,
 } from './lib/oauthLogin.js'
 import { forgetUser } from './lib/connectPage.js'
-import {
-  defaultOAuthDir,
-  FileOAuthStorage,
-  type OAuthRecord,
-} from './lib/oauthStorage.js'
+import { defaultOAuthDir, FileOAuthStorage } from './lib/oauthStorage.js'
 import { OAuthTokenError } from './lib/oauthTokens.js'
 import { openBrowser } from './lib/openBrowser.js'
 import { redirectSafeFetch } from './lib/redirects.js'
 import {
   localLogins,
+  loginsOf,
   mayPass,
   revokeGrant,
   signOut,
@@ -569,23 +566,21 @@ async function logoutUser(
 ) {
   try {
     let removed = 0
-    for (const kind of ['grant', 'pending'] as const)
-      for (const one of await storage.list(kind, { principal })) {
-        if (only && !covers(one.key.resource, only.url)) continue
-        const record: OAuthRecord = { kind, key: one.key }
-        const out = await signOut(
-          storage,
-          record,
-          (grant) => revokeKept(one.key.issuer, grant, storage),
-          signal,
-        )
-        for (const warning of out.warnings) say(`Warning: ${warning}`)
-        if (!out.removed) continue
-        removed++
-        say(
-          `Removed the ${kind === 'grant' ? 'login' : 'login under way'} for ${one.key.resource} at ${one.key.issuer}`,
-        )
-      }
+    for (const one of await loginsOf(storage, principal)) {
+      if (only && !covers(one.key.resource, only.url)) continue
+      const out = await signOut(
+        storage,
+        { kind: one.kind, key: one.key },
+        (grant) => revokeKept(one.key.issuer, grant, storage),
+        signal,
+      )
+      for (const warning of out.warnings) say(`Warning: ${warning}`)
+      if (!out.removed) continue
+      removed++
+      say(
+        `Removed the ${one.kind === 'grant' ? 'login' : 'login under way'} for ${one.key.resource} at ${one.key.issuer}`,
+      )
+    }
     const page = await forgetUser(storage, principal, only?.server)
     if (page) say(`Removed ${page} of their links and sign-ins`)
     say(

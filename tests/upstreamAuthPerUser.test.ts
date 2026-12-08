@@ -366,6 +366,30 @@ test('a user with no grant is sent their link; once they connect, their requests
   )
 })
 
+test('a refresh that hands back the very token the server refused: a sign-in, said as refreshRefused', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice')
+  await setup.browser('alice').connect((await denialOf(alice.fetch(BASE))).url!)
+  assert.equal(await whoami(alice), 'alice@up')
+  const { accessToken } = (await grantOf(setup, alice))!
+  setup.as.valid.delete(accessToken)
+  setup.as.options.tokenFailures = [
+    {
+      status: 200,
+      body: {
+        access_token: accessToken,
+        token_type: 'Bearer',
+        expires_in: 3600,
+      },
+    },
+  ]
+  const denial = await denialOf(alice.fetch(BASE))
+  assert.equal(denial.reason, 'loginRequired')
+  assert.equal(denial.code, 'refreshRefused')
+  assert.ok(denial.url)
+  assert.equal(alice.auth.status().code, 'refreshRefused')
+})
+
 test('each user’s token is refreshed with their own grant', async (t) => {
   const setup = await setUp(t)
   const alice = setup.userOf('alice')

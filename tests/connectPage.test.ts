@@ -2245,3 +2245,65 @@ test('a link whose issuer the server no longer takes proves nobody', async (t) =
   )
   assert.equal(setup.starts, 0)
 })
+
+test('forgetting a user: what is not theirs, or gone meanwhile, is not counted; the store failing otherwise is said', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'connect-page-forget-'))
+  t.after(() => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+    } catch {}
+  })
+  const store = new FileOAuthStorage(dir)
+  const later = Date.now() + 60_000
+  const mine = {
+    server: 'remote',
+    principal: { id: 'user:a' },
+    expiresAt: later,
+  }
+  // A link of theirs, one another process removes as this one would, and
+  // one written by something else, naming no one.
+  await store.write({ kind: 'link', key: { link: 'l1' } }, mine, 0)
+  await store.write({ kind: 'signin', key: { signin: 's1' } }, mine, 0)
+  await store.write(
+    { kind: 'link', key: { link: 'l2' } },
+    { expiresAt: later },
+    0,
+  )
+  const record: OAuthRecord = { kind: 'user', key: { user: 'user:a' } }
+  const links = {
+    remote: { id: 'l1', expiresAt: later },
+    other: { id: 'l3', expiresAt: later },
+  }
+  await store.write(record, { links, signins: [] }, 0)
+  const meanwhile: OAuthStorage = Object.assign(Object.create(store), {
+    discard: async (one: OAuthRecord) => {
+      if (one.kind === 'signin') {
+        await store.discard(one)
+        return store.discard(one)
+      }
+      return store.discard(one)
+    },
+  })
+  assert.equal(await forgetUser(meanwhile, 'user:a', 'remote'), 1)
+  assert.deepEqual((await store.read(record))!.value, {
+    links: { other: links.other },
+    signins: [],
+  })
+  assert.ok(await store.read({ kind: 'link', key: { link: 'l2' } }))
+  // The store failing to read or write the user's record: said, as it is.
+  const failing = (method: 'read' | 'write'): OAuthStorage =>
+    Object.assign(Object.create(store), {
+      [method]: async (one: OAuthRecord, ...rest: unknown[]) => {
+        if (one.kind === 'user') throw new Error(`no ${method}`)
+        return (store[method] as Function).call(store, one, ...rest)
+      },
+    })
+  await assert.rejects(
+    forgetUser(failing('read'), 'user:a', 'other'),
+    /no read/,
+  )
+  await assert.rejects(
+    forgetUser(failing('write'), 'user:a', 'third'),
+    /no write/,
+  )
+})

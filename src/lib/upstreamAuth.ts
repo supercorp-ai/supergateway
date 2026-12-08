@@ -301,6 +301,9 @@ export class UpstreamAuth {
     )
     this.challenge = challenge
     if (this.isClient) return this.clientNext(found, challenge, sent)
+    // Why a login is needed: said by this request's denial, and by status()
+    // until a token is given.
+    let code: LoginCode = 'scopeRequired'
     if (challenge.status === 401) {
       const grant = await this.grant(found)
       if (sent !== undefined && loginOf(grant) === this.rejected)
@@ -309,17 +312,20 @@ export class UpstreamAuth {
       try {
         const token = await accessToken(await this.context(), sent)
         if (token !== sent) return await this.using(token)
+        // Refreshed, the very token the server refused: refused to refresh.
+        code = 'refreshRefused'
       } catch (error) {
         if (!(error instanceof LoginRequiredError)) throw this.failed(error)
-        this.code = error.code
+        code = error.code
       } finally {
         this.refreshing--
       }
-    } else this.code = 'scopeRequired'
+    }
+    this.code = code
     // A health check is told, and starts nothing.
     if (probing.getStore())
-      throw this.loginRequired(found, this.running?.prompt)
-    return this.afterLogin(found, challenge, signal)
+      throw this.loginRequired(found, code, this.running?.prompt)
+    return this.afterLogin(found, challenge, code, signal)
   }
 
   // A client that is its own account asks for a new token, unless asking
@@ -438,16 +444,14 @@ export class UpstreamAuth {
     return this.hosted(found)
   }
 
-  // A failure to get a token, as a denial. One that paused refreshing is
-  // said in status() until the pause ends.
+  // A failure to refresh, as a denial (a client that is its own account
+  // asks for its token in ownToken). One that paused refreshing is said in
+  // status() until the pause ends.
   private failed(error: unknown) {
     const retryAt = error instanceof OAuthTokenError ? error.retryAt : undefined
     if (retryAt === undefined) return this.failure(error)
     this.retryAt = retryAt
-    return this.failure(
-      error,
-      this.isClient ? 'tokenRequestFailed' : 'refreshFailed',
-    )
+    return this.failure(error, 'refreshFailed')
   }
 
   /** Where signing in stands: from what this gateway knows, never asked. */
@@ -517,13 +521,14 @@ export class UpstreamAuth {
   private async afterLogin(
     found: Discovered,
     challenge: Challenge,
+    code: LoginCode,
     signal: AbortSignal | undefined,
   ) {
     // A user's login under way in another process: its grant is waited
     // for in the store.
     if (this.perUser && !this.running) {
       if (await this.signedInElsewhere(found, signal)) return this.afterSignIn()
-      throw await this.linkDenial(found)
+      throw await this.linkDenial(found, code)
     }
     const running = this.running ?? this.login(found, challenge)
     const wait = this.options.oauth.settings.loginWait ?? LOGIN_WAIT
@@ -551,8 +556,8 @@ export class UpstreamAuth {
     })
     if (!waited)
       throw this.perUser
-        ? await this.linkDenial(found)
-        : this.loginRequired(found, running.prompt)
+        ? await this.linkDenial(found, code)
+        : this.loginRequired(found, code, running.prompt)
     return this.afterSignIn()
   }
 
@@ -1090,7 +1095,7 @@ export class UpstreamAuth {
 
   // A user's denial: their link to the connect page, the same until it is
   // used or expires. A new one is told to the library's `onLogin` too.
-  private async linkDenial(found: Discovered) {
+  private async linkDenial(found: Discovered, code: LoginCode) {
     const { oauth, connect, onLogin, logger } = this.options
     const user = this.options.user!
     const issuer = found.authServer.issuer
@@ -1126,7 +1131,7 @@ export class UpstreamAuth {
       : ''
     return new LoginDenialError({
       reason: 'loginRequired',
-      ...(this.code && { code: this.code }),
+      code,
       message: `Login required${failed}: sign in to ${issuer} for ${oauth.server} with your own account: open ${link.url}`,
       url: link.url,
       expiresAt,
@@ -1153,7 +1158,11 @@ export class UpstreamAuth {
     return { url: prompt.url, done: running.done, expiresAt: prompt.expiresAt }
   }
 
-  private loginRequired(found: Discovered, prompt?: LoginPrompt) {
+  private loginRequired(
+    found: Discovered,
+    code: LoginCode,
+    prompt?: LoginPrompt,
+  ) {
     const where = prompt
       ? prompt.userCode
         ? `open ${prompt.url} and enter ${prompt.userCode}`
@@ -1163,7 +1172,7 @@ export class UpstreamAuth {
         : "a client's request starts the login"
     return new LoginDenialError({
       reason: 'loginRequired',
-      ...(this.code && { code: this.code }),
+      code,
       message: `Login required: sign in to ${found.authServer.issuer} for ${this.options.oauth.server}: ${where}`,
       ...(prompt && {
         url: prompt.verificationUriComplete ?? prompt.url,
@@ -1176,19 +1185,17 @@ export class UpstreamAuth {
     })
   }
 
-  // A denial; its code, unless said, the category's own, or, for one that
-  // needs a login, why.
+  // A denial no login mends (one that needs a login is loginRequired's or
+  // linkDenial's); its code, unless said, the category's own.
   private denial(
-    reason: LoginDenial['reason'],
+    reason: Exclude<LoginDenial['reason'], 'loginRequired'>,
     message: string,
     found?: Discovered,
-    code: LoginCode | undefined = reason === 'loginRequired'
-      ? this.code
-      : reason,
+    code: LoginCode = reason,
   ) {
     return new LoginDenialError({
       reason,
-      ...(code && { code }),
+      code,
       message: `${this.options.oauth.server}: ${message}`,
       server: this.options.oauth.server,
       ...(found && { issuer: found.authServer.issuer }),
@@ -1233,10 +1240,12 @@ export class UpstreamAuth {
  * `local`): the grants, then the logins under way, each as the record it is
  * read and removed by.
  */
-export async function localLogins(storage: OAuthStorage) {
-  const local = { principal: 'local' }
-  const grants = await storage.list('grant', local)
-  const pending = await storage.list('pending', local)
+export const localLogins = (storage: OAuthStorage) => loginsOf(storage, 'local')
+
+/** The logins kept for `principal`: grants, and logins under way. */
+export async function loginsOf(storage: OAuthStorage, principal: string) {
+  const grants = await storage.list('grant', { principal })
+  const pending = await storage.list('pending', { principal })
   return [
     ...grants.map((one) => ({ ...one, kind: 'grant' as const })),
     ...pending.map((one) => ({ ...one, kind: 'pending' as const })),

@@ -1541,6 +1541,40 @@ test('a browser login is told to onLogin by its address alone', async (t) => {
   assert.equal(event.url, opened[0])
 })
 
+test('a login that names no resource tells onLogin of none', async (t) => {
+  const setup = await setUp(t, { signIn: false })
+  const events: Record<string, string>[] = []
+  const auth = new UpstreamAuth({
+    url: new URL(setup.as.resource),
+    headers: {},
+    logger: { info: () => {}, error: () => {} },
+    oauth: {
+      settings: { clientId: 'gw', resource: false },
+      problems: [],
+      server: 'remote',
+    },
+    storage: setup.storage,
+    openBrowser: async (url) => {
+      void browse(url).catch(() => {})
+      return true
+    },
+    onLogin: (event) => events.push(event as Record<string, string>),
+  })
+  const send: Fetch = async (_input, init = {}) => {
+    const token = new Headers(init.headers).get('authorization')?.slice(7)
+    return token && setup.as.valid.has(token)
+      ? new Response('ok')
+      : new Response(null, {
+          status: 401,
+          headers: { 'www-authenticate': challenge(setup.as) },
+        })
+  }
+  assert.equal((await auth.wrap(send)(setup.as.resource)).status, 200)
+  assert.equal(events.length, 1)
+  assert.equal(events[0].type, 'prompt')
+  assert.ok(!('resource' in events[0]), JSON.stringify(events[0]))
+})
+
 test('a login the token store fails is a failure for now, and the next request signs in', async (t) => {
   // A store whose next write of a login under way fails.
   class Failing extends FileOAuthStorage {

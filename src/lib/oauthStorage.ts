@@ -109,9 +109,20 @@ export class OAuthConflictError extends Error {
 
 /** A record that is there but cannot be used as it is: never "no record". */
 export class OAuthStorageError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
+  /**
+   * Why, when this version can't read the record at all: `newer`, written
+   * by a later version; `format`, not a record it knows. Undefined when it
+   * could not be read now (no permission, a file busy), or holds another.
+   */
+  readonly unreadable?: 'newer' | 'format'
+
+  constructor(
+    message: string,
+    options?: ErrorOptions & { unreadable?: 'newer' | 'format' },
+  ) {
     super(message, options)
     this.name = 'OAuthStorageError'
+    this.unreadable = options?.unreadable
   }
 }
 
@@ -541,7 +552,9 @@ export class FileOAuthStorage implements OAuthStorage {
     }
     if (!stored && passable) return null
     if (!stored)
-      throw new OAuthStorageError(`${path} is not a record this can read`)
+      throw new OAuthStorageError(`${path} is not a record this can read`, {
+        unreadable: 'format',
+      })
     // A later version may encrypt values, or add features a reader must
     // understand (`requires`, written only when there are any): either way
     // this one cannot use the record, and must not write over it.
@@ -552,6 +565,7 @@ export class FileOAuthStorage implements OAuthStorage {
     )
       throw new OAuthStorageError(
         `${path} was written by a newer supergateway; it is left as it is`,
+        { unreadable: 'newer' },
       )
     if (
       record &&

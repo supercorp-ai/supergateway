@@ -268,7 +268,21 @@ test('a record that is there but wrong is an error, never “no record”', asyn
     else tamper(storage.dir, change)
     await assert.rejects(
       storage.read(grant),
-      { name: 'OAuthStorageError', message },
+      (error: OAuthStorageError) => {
+        assert.equal(error.name, 'OAuthStorageError', what)
+        assert.match(error.message, message, what)
+        // Unreadable by this version, and why; another record is not.
+        assert.equal(
+          error.unreadable,
+          /newer/.test(message.source)
+            ? 'newer'
+            : /another/.test(message.source)
+              ? undefined
+              : 'format',
+          what,
+        )
+        return true
+      },
       what,
     )
     // Nor is it written over: a newer supergateway's record stays as it is.
@@ -286,6 +300,8 @@ test('a record file that cannot be read is an error that says why', async (t) =>
     assert.equal(error.name, 'OAuthStorageError')
     assert.match(error.message, /^Could not read /)
     assert.equal((error.cause as NodeJS.ErrnoException).code, 'EISDIR')
+    // Not one this version can't read: one it could not read now.
+    assert.equal(error.unreadable, undefined)
     return true
   })
 })

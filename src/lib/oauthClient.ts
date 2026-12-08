@@ -26,6 +26,8 @@ export interface ClientSettings {
   clientMetadataUrl?: string
   /** Force one way of registering. */
   registration?: 'auto' | 'cimd' | 'dcr'
+  /** Told what the user should know of, such as a registration not kept. */
+  warn?(message: string): void
 }
 
 export interface ClientNeeds {
@@ -154,21 +156,33 @@ export async function clientFor(
       `The authorization server ${server.issuer} does not let clients register themselves. Register supergateway with it, and set clientId (and clientSecret, if it gives one)`,
     )
   const record = clientRecord(server, needs)
+  const instead = (why: string) =>
+    unkept(storage, record, () => {
+      settings.warn?.(
+        `Signing in to ${server.issuer} as a client registered for this process only: the one kept for ${needs.redirectUri ?? 'logins without a redirect'} ${why}, and is left as it is`,
+      )
+      return register(server, needs, options)
+    })
   let kept: Stored | undefined
   try {
     kept = await storage.read(record)
   } catch (error) {
-    // One this version can't read: a later version's, as likely as not.
-    if (!(error instanceof OAuthStorageError)) throw error
-    return unkept(storage, record, () => register(server, needs, options))
+    // One this version can't read, a later version's as likely as not:
+    // never written over. One it could not read now (no permission, a
+    // file busy) is an error, as ever.
+    if (!(error instanceof OAuthStorageError) || !error.unreadable) throw error
+    return instead(
+      error.unreadable === 'newer'
+        ? 'was written by a newer supergateway'
+        : 'is not a record this version can read',
+    )
   }
   const usable = kept && fresh(kept.value)
   if (usable) return usable
   // One this version can't use, not only one whose secret ran out: never
   // written over, or two versions sharing a store would each register
   // again at every login, and take each other's client away.
-  if (kept && !ours(kept.value))
-    return unkept(storage, record, () => register(server, needs, options))
+  if (kept && !ours(kept.value)) return instead("is one this version can't use")
   const registration = await register(server, needs, options)
   try {
     await storage.write(record, registration, kept?.generation ?? 0)
@@ -189,7 +203,9 @@ export async function clientFor(
  * where the record kept is one this version can't use (written by a later
  * one, in a way it can't read or with a method it lacks), which is left as
  * it is. One is made per record for the process's life, not per login. A
- * file store is known by its directory: each server entry has its own.
+ * file store is known by its directory, since each server entry has its
+ * own; any other by itself, held weakly, so stores made and dropped (one a
+ * request, in a library) are let go with what they kept.
  */
 interface Unkept {
   key: Record<string, string>
@@ -197,13 +213,18 @@ interface Unkept {
   /** Once it is made. */
   registration?: Registration
 }
-const unkeptBy = new Map<OAuthStorage | string, Map<string, Unkept>>()
+const unkeptByDir = new Map<string, Map<string, Unkept>>()
+const unkeptByStore = new WeakMap<OAuthStorage, Map<string, Unkept>>()
 
 const unkeptOf = (storage: OAuthStorage) => {
-  const store = storage instanceof FileOAuthStorage ? storage.dir : storage
-  let found = unkeptBy.get(store)
-  if (!found) unkeptBy.set(store, (found = new Map()))
-  return found
+  const dir = storage instanceof FileOAuthStorage ? storage.dir : undefined
+  const found =
+    dir === undefined ? unkeptByStore.get(storage) : unkeptByDir.get(dir)
+  if (found) return found
+  const made = new Map<string, Unkept>()
+  if (dir === undefined) unkeptByStore.set(storage, made)
+  else unkeptByDir.set(dir, made)
+  return made
 }
 
 // The registration kept in memory for `record`, made if there is none yet

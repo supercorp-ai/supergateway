@@ -1,6 +1,14 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { once } from 'node:events'
+import { createServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -694,6 +702,41 @@ test('a grant written by a newer version is a failure to sign in, and is left as
   assert.equal(
     ((await grantOf(setup)) as unknown as { tokenType: string }).tokenType,
     'DPoP',
+  )
+})
+
+test('a registration written by a newer version is left as it is, and signing in as one made for this process only is said in the log', async (t) => {
+  // One redirect for both logins, so both look for the same registration.
+  const free = createServer().listen(0, '127.0.0.1')
+  await once(free, 'listening')
+  const callbackPort = (free.address() as AddressInfo).port
+  await new Promise((done) => free.close(done))
+  const setup = await setUp(t, {
+    settings: { clientId: undefined, callbackPort },
+  })
+  await setup.fetch(setup.as.resource)
+  const kept = (await setup.storage.read(setup.record))!
+  await setup.storage.remove(setup.record, kept.generation)
+  const dir = join(setup.dir, 'oauth')
+  const [name] = readdirSync(dir).filter((one) => one.startsWith('client-'))
+  const path = join(dir, name)
+  writeFileSync(
+    path,
+    JSON.stringify({
+      ...JSON.parse(readFileSync(path, 'utf8')),
+      format: 2,
+      requires: ['somethingNew'],
+    }),
+  )
+  setup.as.valid.clear()
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  assert.equal(
+    setup.logs.filter((one) =>
+      one.includes(
+        'as a client registered for this process only: the one kept for',
+      ),
+    ).length,
+    1,
   )
 })
 

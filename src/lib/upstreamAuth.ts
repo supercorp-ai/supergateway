@@ -855,6 +855,7 @@ export class UpstreamAuth {
       authMethod: settings.tokenEndpointAuthMethod,
       clientMetadataUrl: settings.clientMetadataUrl,
       registration: settings.registration,
+      warn: (message) => this.options.logger.error(message),
     }
   }
 

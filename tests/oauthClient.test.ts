@@ -24,6 +24,7 @@ import { discover, type AuthServer } from '../src/lib/oauthDiscovery.js'
 import {
   FileOAuthStorage,
   OAuthConflictError,
+  OAuthStorageError,
   type OAuthStorage,
 } from '../src/lib/oauthStorage.js'
 import {
@@ -372,12 +373,14 @@ test('a registration still being made in memory is no client yet: a grant is not
   assert.equal((await storage.read(record))?.generation, 1)
 })
 
-test('a registration in a format only a later version reads is left as it is: one is made, in memory only', async (t) => {
+test('a registration in a format only a later version reads is left as it is: one is made, in memory only, and said once', async (t) => {
   let refuse = false
   const { as, authServer, storage } = await setUp(t, {
     registrationChange: () =>
       refuse ? { status: 500, body: { error: 'server_error' } } : undefined,
   })
+  const warned: string[] = []
+  const settings = { warn: (message: string) => warned.push(message) }
   const record = {
     kind: 'client' as const,
     key: { issuer: authServer.issuer, redirectUri: needs.redirectUri! },
@@ -397,36 +400,127 @@ test('a registration in a format only a later version reads is left as it is: on
   )
   const written = readFileSync(path, 'utf8')
   await assert.rejects(storage.read(record), /written by a newer supergateway/)
-  // A registration that fails fails every login waiting for it, and is
-  // tried again at the next.
+  // A registration that fails is tried again at the next login.
   refuse = true
-  const failing = await Promise.allSettled([
-    clientFor(authServer, {}, needs, storage),
-    clientFor(authServer, {}, needs, storage),
-  ])
-  assert.deepEqual(
-    failing.map((one) => one.status),
-    ['rejected', 'rejected'],
-  )
-  assert.equal(registrations(as).length, 1)
-  refuse = false
-  const client = await clientFor(authServer, {}, needs, storage)
-  assert.match(client.clientId, /^dyn-/)
-  assert.deepEqual(await clientFor(authServer, {}, needs, storage), client)
+  await assert.rejects(clientFor(authServer, settings, needs, storage))
+  await assert.rejects(clientFor(authServer, settings, needs, storage))
   assert.equal(registrations(as).length, 2)
+  refuse = false
+  const client = await clientFor(authServer, settings, needs, storage)
+  assert.match(client.clientId, /^dyn-/)
+  assert.deepEqual(
+    await clientFor(authServer, settings, needs, storage),
+    client,
+  )
+  assert.equal(registrations(as).length, 3)
+  // Said at each registration made, not at each login.
+  const said = `Signing in to ${authServer.issuer} as a client registered for this process only: the one kept for ${needs.redirectUri} was written by a newer supergateway, and is left as it is`
+  assert.deepEqual(warned, [said, said, said])
   // Nothing written: the later version's record is as it was, alone.
   assert.equal(readFileSync(path, 'utf8'), written)
   assert.deepEqual(
     readdirSync(storage.dir).filter((one) => one.endsWith('.json')),
     [name],
   )
-  // A store that fails otherwise is still heard.
-  const broken = {
+  // Forgotten from memory, it is not looked for in the record, which
+  // can't be read.
+  await forgetClient(authServer, needs, storage, client.clientId)
+  assert.equal(readFileSync(path, 'utf8'), written)
+  // One that is no record at all is left as it is too, and said so.
+  writeFileSync(path, '{"not a record')
+  warned.length = 0
+  const another = await clientFor(authServer, settings, needs, storage)
+  assert.notEqual(another.clientId, client.clientId)
+  assert.deepEqual(warned, [
+    `Signing in to ${authServer.issuer} as a client registered for this process only: the one kept for ${needs.redirectUri} is not a record this version can read, and is left as it is`,
+  ])
+  assert.equal(readFileSync(path, 'utf8'), '{"not a record')
+  // Without a warning sink, nothing is said, and the same holds.
+  await forgetClient(authServer, needs, storage, another.clientId)
+  assert.match(
+    (await clientFor(authServer, {}, needs, storage)).clientId,
+    /^dyn-/,
+  )
+})
+
+test('a store that can’t be read now, or fails, is heard: nothing is registered instead', async (t) => {
+  const { as, authServer } = await setUp(t)
+  const failing = (error: Error) =>
+    ({
+      read: async () => {
+        throw error
+      },
+    }) as unknown as OAuthStorage
+  // No permission, a file busy: a record there, but not read now.
+  await assert.rejects(
+    clientFor(
+      authServer,
+      {},
+      needs,
+      failing(new OAuthStorageError('Could not read x')),
+    ),
+    /Could not read x/,
+  )
+  await assert.rejects(
+    clientFor(authServer, {}, needs, failing(new Error('disk on fire'))),
+    /disk on fire/,
+  )
+  assert.equal(registrations(as).length, 0)
+})
+
+test('a store of another kind keeps what it can’t use in memory too, one registration for its life', async (t) => {
+  const { as, authServer } = await setUp(t)
+  const store = {
     read: async () => {
-      throw new Error('disk on fire')
+      throw new OAuthStorageError('newer', { unreadable: 'newer' })
     },
+    list: async () => [],
   } as unknown as OAuthStorage
-  await assert.rejects(clientFor(authServer, {}, needs, broken), /disk on fire/)
+  const first = await clientFor(authServer, {}, needs, store)
+  assert.deepEqual(await clientFor(authServer, {}, needs, store), first)
+  assert.deepEqual(
+    (await grantClient(authServer, {}, first.clientId, store)).client,
+    first,
+  )
+  // Another store, though alike, has its own.
+  const other = { ...store } as OAuthStorage
+  assert.notEqual(
+    (await clientFor(authServer, {}, needs, other)).clientId,
+    first.clientId,
+  )
+  assert.equal(registrations(as).length, 2)
+})
+
+test('a registration in memory whose secret has run out, or is about to, is made again', async (t) => {
+  let expires = Math.floor(Date.now() / 1000) + 30
+  const { as, authServer, storage } = await setUp(t, {
+    registrationChange: (answer) => ({
+      body: {
+        ...answer,
+        client_secret: 'sec',
+        token_endpoint_auth_method: 'client_secret_post',
+        client_secret_expires_at: expires,
+      },
+    }),
+  })
+  const record = {
+    kind: 'client' as const,
+    key: { issuer: authServer.issuer, redirectUri: needs.redirectUri! },
+  }
+  await storage.write(
+    record,
+    { clientId: 'later', authMethod: 'private_key_jwt' },
+    0,
+  )
+  const first = await clientFor(authServer, {}, needs, storage)
+  assert.equal(first.clientSecret, 'sec')
+  expires = Math.floor(Date.now() / 1000) + 3600
+  const second = await clientFor(authServer, {}, needs, storage)
+  assert.notEqual(second.clientId, first.clientId)
+  // Good for an hour: kept.
+  assert.deepEqual(await clientFor(authServer, {}, needs, storage), second)
+  assert.equal(registrations(as).length, 2)
+  assert.equal((await storage.read(record))?.generation, 1)
 })
 
 test('a server that registers nobody says what to do instead', async (t) => {

@@ -1764,3 +1764,65 @@ test('a device login kept for another resource is started anew', async (t) => {
   assert.equal(setup.prompts.length, 1)
   assert.equal(setup.prompts[0].resumed, false)
 })
+
+test('the redirect’s host can be an address, and the listener somewhere else', async (t) => {
+  // GitHub-style servers want 127.0.0.1 in the redirect; the kept port is
+  // used again at that host, and a redirect at another host is not one.
+  const setup = await setUp(
+    t,
+    { clients: {} },
+    { clientSettings: {}, callbackHost: '127.0.0.1' },
+  )
+  await login(setup.context)
+  const redirect = (n: number) =>
+    new URL(new URL(setup.prompts[n].url).searchParams.get('redirect_uri')!)
+  assert.match(redirect(0).href, /^http:\/\/127\.0\.0\.1:\d+\/callback$/)
+  await login(setup.context)
+  assert.equal(redirect(1).href, redirect(0).href)
+  // The same issuer's registration at 127.0.0.1 is not localhost's.
+  const other = await setUp(t, { clients: {} }, { clientSettings: {} })
+  const kept = await setup.storage.list('client')
+  for (const one of kept)
+    await other.storage.write(
+      { kind: 'client', key: { ...one.key, issuer: other.as.issuer } },
+      one.value,
+      0,
+    )
+  await login(other.context)
+  assert.match(
+    new URL(other.prompts[0].url).searchParams.get('redirect_uri')!,
+    /^http:\/\/localhost:\d+\/callback$/,
+  )
+  assert.notEqual(
+    new URL(new URL(other.prompts[0].url).searchParams.get('redirect_uri')!)
+      .port,
+    redirect(0).port,
+  )
+})
+
+test('an IPv6 host is written in brackets, and the listener listens where it is told', async (t) => {
+  const setup = await setUp(
+    t,
+    {},
+    { callbackHost: '::1', callbackListen: '127.0.0.1', timeout: 2000 },
+  )
+  let answered: number | undefined
+  setup.context.openBrowser = async (url) => {
+    const redirect = new URL(new URL(url).searchParams.get('redirect_uri')!)
+    assert.equal(redirect.hostname, '[::1]')
+    // Listening on 127.0.0.1, as told, though the redirect names ::1.
+    const res = await fetch(
+      `http://127.0.0.1:${redirect.port}${redirect.pathname}?state=wrong`,
+    )
+    await res.text()
+    answered = res.status
+    return true
+  }
+  const controller = new AbortController()
+  setup.context.signal = controller.signal
+  setup.context.onPrompt = () => {
+    setTimeout(() => controller.abort(), 100)
+  }
+  await assert.rejects(login(setup.context), rejects('cancelled'))
+  assert.equal(answered, 400)
+})

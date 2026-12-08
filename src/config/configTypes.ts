@@ -1,3 +1,4 @@
+import type { OAuthBlock } from './oauthSettings.js'
 import type { HealthCheck } from '../lib/serverHealth.js'
 
 /** What a `--config` file is once read: see configFile.ts for the rules. */
@@ -95,6 +96,8 @@ export interface Entry extends EndpointOptions {
   path: string
   /** One server, or the servers combined on this entry's URL. */
   server: Omit<InnerServer, 'name'> | { members: InnerServer[] }
+  /** How the gateway signs in to its remote server, if it does. */
+  oauth?: OAuthBlock
 }
 
 export interface GatewaySettings {
@@ -105,6 +108,8 @@ export interface GatewaySettings {
   exitWithProcess?: number
   /** The gateway's own health endpoints, as `--healthEndpoint`. */
   healthEndpoint?: string[]
+  /** Where sign-ins to remote servers are kept, if not the user's own. */
+  tokenDir?: string
 }
 
 export interface Config {

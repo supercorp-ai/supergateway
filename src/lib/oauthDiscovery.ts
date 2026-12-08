@@ -39,6 +39,8 @@ export interface Discovered {
   resource?: string
   /** The scopes the resource lists, if it says. */
   scopesSupported?: string[]
+  /** The authorization servers the resource lists, if it has metadata. */
+  listed?: string[]
   authServer: AuthServer
 }
 
@@ -47,8 +49,8 @@ export interface DiscoveryOptions {
   resourceMetadataUrl?: string
   /** The metadata document to use instead of looking (Claude Code's key). */
   authServerMetadataUrl?: string
-  /** The only issuer to use. */
-  issuer?: string
+  /** The only issuer to use, or the ones that may be. */
+  issuer?: string | string[]
   /** The resource to name instead of the one found; false: name none. */
   resource?: string | false
   request?: OAuthRequestOptions
@@ -78,6 +80,8 @@ export async function discover(
       ? undefined
       : (options.resource ?? prm?.resource ?? withoutFragment(server))
   const resourceId = prm?.resource ?? withoutQuery(server)
+  const pins =
+    options.issuer === undefined ? undefined : [options.issuer].flat()
   if (options.authServerMetadataUrl) {
     const url = oauthUrl(options.authServerMetadataUrl, 'authServerMetadataUrl')
     const found = await getJson(
@@ -90,12 +94,15 @@ export async function discover(
         `No authorization server metadata at ${url.href} (it answered ${found.status})`,
       )
     const authServer = describe(found.body, String(found.body.issuer), url)
-    if (
-      options.issuer !== undefined &&
-      !sameIssuer(authServer.issuer, options.issuer)
-    )
-      throw mismatch('issuer', options.issuer, authServer.issuer, url)
-    return { resourceId, resource, scopesSupported: prm?.scopes, authServer }
+    if (pins && !pins.some((pin) => sameIssuer(authServer.issuer, pin)))
+      throw mismatch('issuer', pins.join(' or '), authServer.issuer, url)
+    return {
+      resourceId,
+      resource,
+      scopesSupported: prm?.scopes,
+      listed: prm?.servers,
+      authServer,
+    }
   }
   if (!prm) {
     // A server from before resource metadata: its own origin is its
@@ -105,14 +112,12 @@ export async function discover(
     const authServer = found ?? guessed(server)
     return { resourceId, resource, authServer }
   }
-  const pinned = options.issuer
-  const listed =
-    pinned === undefined
-      ? prm.servers
-      : prm.servers.filter((one) => sameIssuer(one, pinned))
-  if (pinned !== undefined && listed.length === 0)
+  const listed = pins
+    ? prm.servers.filter((one) => pins.some((pin) => sameIssuer(one, pin)))
+    : prm.servers
+  if (pins && listed.length === 0)
     throw new OAuthDiscoveryError(
-      `The resource ${prm.resource} does not name the issuer ${options.issuer} that is configured; it names ${prm.servers.join(', ')}`,
+      `The resource ${prm.resource} does not name the issuer ${pins.join(' or ')} that is configured; it names ${prm.servers.join(', ')}`,
     )
   const problems: string[] = []
   const authServer = await firstFound(listed, async (issuer) => {
@@ -126,7 +131,13 @@ export async function discover(
     }
   })
   if (authServer)
-    return { resourceId, resource, scopesSupported: prm.scopes, authServer }
+    return {
+      resourceId,
+      resource,
+      scopesSupported: prm.scopes,
+      listed: prm.servers,
+      authServer,
+    }
   throw new OAuthDiscoveryError(
     `No usable authorization server for ${prm.resource}. ${problems.join('; ')}`,
   )

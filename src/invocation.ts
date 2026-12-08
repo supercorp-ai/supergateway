@@ -156,6 +156,7 @@ export function servedEntries(
     if (run.toolNames) argv.toolNames = run.toolNames
     if (run.processes) argv.processes = run.processes
     if (run.limits) argv.limits = run.limits
+    if (run.oauth) argv.oauth = run.oauth
     return { name: entry.name, path: entry.path, argv }
   })
 }

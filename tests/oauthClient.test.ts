@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import {
   clientFor,
   forgetClient,
+  grantClient,
   type ClientNeeds,
   type Registration,
 } from '../src/lib/oauthClient.js'
@@ -417,4 +418,84 @@ test('a registration good for a long while is kept; nothing kept that is not one
     storage,
   )
   assert.match(other.clientId, /^dyn-/)
+})
+
+test('registration asks to authenticate as the server takes it: none where it can, else with a secret', async (t) => {
+  const cases: [string[] | undefined, string][] = [
+    [undefined, 'none'],
+    [[], 'none'],
+    [['client_secret_basic', 'none'], 'none'],
+    [['client_secret_basic', 'client_secret_post'], 'client_secret_post'],
+    [['client_secret_basic'], 'client_secret_basic'],
+    [['private_key_jwt'], 'none'],
+  ]
+  for (const [methods, asked] of cases) {
+    const { as, authServer, storage } = await setUp(t)
+    const client = await clientFor(
+      { ...authServer, authMethods: methods },
+      {},
+      needs,
+      storage,
+    )
+    const sent = JSON.parse(registrations(as)[0].body)
+    assert.equal(sent.token_endpoint_auth_method, asked, String(methods))
+    // The secret it gets back is used.
+    assert.equal(client.authMethod, asked)
+    assert.equal(client.clientSecret === undefined, asked === 'none')
+  }
+})
+
+test('a grant is refreshed by its own client: the one configured, the document, or the registration kept', async (t) => {
+  const { authServer, storage } = await setUp(t)
+  assert.deepEqual(
+    await grantClient(
+      authServer,
+      { clientId: 'pre', clientSecret: 's', authMethod: 'client_secret_basic' },
+      'other',
+      storage,
+    ),
+    {
+      client: {
+        clientId: 'pre',
+        clientSecret: 's',
+        authMethod: 'client_secret_basic',
+      },
+    },
+  )
+  assert.deepEqual(
+    await grantClient(
+      authServer,
+      { clientMetadataUrl: 'https://c.example/id' },
+      'https://c.example/id',
+      storage,
+    ),
+    { client: { clientId: 'https://c.example/id', authMethod: 'none' } },
+  )
+  const registered = await clientFor(authServer, {}, needs, storage)
+  const found = await grantClient(
+    authServer,
+    { clientMetadataUrl: 'https://c.example/id' },
+    registered.clientId,
+    storage,
+  )
+  assert.deepEqual(found.client, registered)
+  // Forgetting it lets the next login register again.
+  await found.forget!()
+  assert.equal((await storage.list('client')).length, 0)
+  assert.deepEqual(
+    await grantClient(authServer, {}, registered.clientId, storage),
+    {
+      client: { clientId: registered.clientId, authMethod: 'none' },
+    },
+  )
+  // A registration without a redirect is found and forgotten too.
+  const deviceOnly = await clientFor(
+    authServer,
+    {},
+    { grantTypes: ['urn:ietf:params:oauth:grant-type:device_code'] },
+    storage,
+  )
+  const again = await grantClient(authServer, {}, deviceOnly.clientId, storage)
+  await again.forget!()
+  assert.equal((await storage.list('client')).length, 0)
 })

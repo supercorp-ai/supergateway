@@ -7,6 +7,8 @@ import type { ToolNames } from '../lib/toolNames.js'
 import { onSignals } from '../lib/onSignals.js'
 import { parseUpstreamUrl, redactUrl } from '../lib/urlCredentials.js'
 import { describeHeaders } from '../lib/headers.js'
+import type { EntryOAuth } from '../config/cliForEntry.js'
+import { isLoginDenial } from '../lib/loginDenial.js'
 import {
   openSseTransport,
   Upstream,
@@ -24,6 +26,8 @@ export interface SseToStdioArgs {
   lifecycle?: BridgeLifecycle
   /** The tools the stdio client sees of the server, if not all as they are. */
   toolNames?: ToolNames
+  /** How to sign in to the server, if configured. */
+  oauth?: EntryOAuth
 }
 
 export async function sseToStdio(args: SseToStdioArgs) {
@@ -32,6 +36,7 @@ export async function sseToStdio(args: SseToStdioArgs) {
     logger,
     headers,
     toolNames,
+    oauth,
     // It has nothing of its own to clean up at a signal.
     lifecycle = {
       register: () => onSignals({ logger }),
@@ -58,6 +63,7 @@ export async function sseToStdio(args: SseToStdioArgs) {
     logger,
     lifecycle.exit,
     (message) => void lifecycle.message?.('toClient', message),
+    oauth,
   )
   const upstream = new Upstream(sseTransport, stream, upstreamUrl, logger)
 
@@ -81,10 +87,12 @@ export async function sseToStdio(args: SseToStdioArgs) {
     logger,
     request: (req, signal) => upstream.request(req, signal),
     // The SDK's transport cannot be started a second time, so after a
-    // handshake that timed out there is nothing left to serve. Closing it
-    // exits through `onclose`, once the client has been told why.
+    // handshake that timed out, or needed a login, there is nothing left to
+    // serve. Closing it exits through `onclose`, once the client has been
+    // told why (and where to sign in: the next start finds the login).
     failed: (err) =>
-      err instanceof SseHandshakeTimeout
+      err instanceof SseHandshakeTimeout ||
+      (!upstream.connected && isLoginDenial(err))
         ? () => void sseTransport.close()
         : undefined,
     send: () =>

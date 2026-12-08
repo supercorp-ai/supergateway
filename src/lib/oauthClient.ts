@@ -144,7 +144,7 @@ async function register(
       redirect_uris: needs.redirectUri ? [needs.redirectUri] : [],
       grant_types: needs.grantTypes,
       response_types: needs.redirectUri ? ['code'] : [],
-      token_endpoint_auth_method: 'none',
+      token_endpoint_auth_method: askedMethod(server),
       ...(needs.scope ? { scope: needs.scope } : {}),
     },
     options,
@@ -181,6 +181,55 @@ async function register(
     registeredAt: Date.now(),
     metadata: body,
   }
+}
+
+/**
+ * The client a grant was issued to, to refresh it with: the one configured,
+ * the metadata document's, or the registration kept for it. `forget` lets go
+ * of a registration the server no longer knows.
+ */
+export async function grantClient(
+  server: AuthServer,
+  settings: ClientSettings,
+  clientId: string,
+  storage: OAuthStorage,
+): Promise<{ client: OAuthClientInfo; forget?: () => Promise<void> }> {
+  if (settings.clientId)
+    return {
+      client: {
+        clientId: settings.clientId,
+        clientSecret: settings.clientSecret,
+        authMethod: settings.authMethod,
+      },
+    }
+  if (clientId === settings.clientMetadataUrl)
+    return { client: { clientId, authMethod: 'none' } }
+  const kept = (await storage.list('client', { issuer: server.issuer })).find(
+    (one) => (one.value as Registration).clientId === clientId,
+  )
+  // Forgotten already: refreshing as a public client is all that is left.
+  if (!kept) return { client: { clientId, authMethod: 'none' } }
+  return {
+    client: asClient(kept.value as Registration),
+    forget: () =>
+      forgetClient(
+        server,
+        { redirectUri: kept.key.redirectUri || undefined, grantTypes: [] },
+        storage,
+        clientId,
+      ),
+  }
+}
+
+// How to ask to authenticate: as a public client where the server takes
+// one, or says nothing; else with a secret, as it takes one. Some servers
+// register a public client and then refuse its requests.
+const askedMethod = (server: AuthServer): AuthMethod => {
+  const taken = server.authMethods
+  if (!taken?.length || taken.includes('none')) return 'none'
+  if (taken.includes('client_secret_post')) return 'client_secret_post'
+  if (taken.includes('client_secret_basic')) return 'client_secret_basic'
+  return 'none'
 }
 
 // A kept registration, unless its secret has expired (or nearly), or it

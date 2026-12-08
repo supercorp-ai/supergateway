@@ -7,6 +7,7 @@ import type { ToolNames } from '../lib/toolNames.js'
 import { onSignals } from '../lib/onSignals.js'
 import { parseUpstreamUrl, redactUrl } from '../lib/urlCredentials.js'
 import { describeHeaders } from '../lib/headers.js'
+import type { EntryOAuth } from '../config/cliForEntry.js'
 import { Upstream, type Attempt } from './streamableHttpUpstream.js'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { getVersion } from '../lib/getVersion.js'
@@ -20,6 +21,8 @@ export interface StreamableHttpToStdioArgs {
   lifecycle?: BridgeLifecycle
   /** The tools the stdio client sees of the server, if not all as they are. */
   toolNames?: ToolNames
+  /** How to sign in to the server, if configured. */
+  oauth?: EntryOAuth
 }
 
 export async function streamableHttpToStdio(args: StreamableHttpToStdioArgs) {
@@ -28,6 +31,7 @@ export async function streamableHttpToStdio(args: StreamableHttpToStdioArgs) {
     logger,
     headers,
     toolNames,
+    oauth,
     lifecycle = {
       register: (cleanup) => onSignals({ logger, cleanup }),
       exit: (code) => process.exit(code),
@@ -46,6 +50,7 @@ export async function streamableHttpToStdio(args: StreamableHttpToStdioArgs) {
     logger,
     lifecycle.exit,
     (message) => void lifecycle.message?.('toClient', message),
+    oauth,
   )
 
   // A stateful upstream keeps this session, and the server process behind it,

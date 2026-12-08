@@ -10,6 +10,7 @@ import { isSensitiveHeader } from '../lib/headers.js'
 import type { ProcessOptions } from './configTypes.js'
 import { PROCESS_KEYS } from './configKeys.js'
 import { processSettings, URL_SETTINGS } from './configProcesses.js'
+import type { OAuthBlock } from './oauthSettings.js'
 
 /**
  * The command line one entry is equivalent to, and how to start its server.
@@ -33,6 +34,8 @@ export function cliForEntry(
   processes?: ProcessOptions
   /** Its URL's limits: only a file gives these. */
   limits?: UrlLimits
+  /** How to sign in to its remote server: only a file gives this. */
+  oauth?: EntryOAuth
 } {
   const { gateway, defaults } = config
   const pick = <K extends keyof EndpointOptions>(key: K) =>
@@ -122,7 +125,17 @@ export function cliForEntry(
         }),
     ...(toolNames ? { toolNames } : {}),
     ...nonEmpty('limits', limits),
+    ...(entry.oauth && {
+      oauth: { ...entry.oauth, server: entry.name, tokenDir: gateway.tokenDir },
+    }),
   }
+}
+
+/** An entry's sign-in, with what else it needs from the file. */
+export interface EntryOAuth extends OAuthBlock {
+  /** The entry's name, said in every login prompt. */
+  server: string
+  tokenDir?: string
 }
 
 /** An entry's URL limits, its own or the top level's. */

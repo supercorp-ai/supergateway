@@ -14,7 +14,7 @@ import {
   type ClientSettings,
 } from './oauthClient.js'
 import { sameIssuer, type AuthServer } from './oauthDiscovery.js'
-import { saveLogin, type GrantValue } from './oauthGrant.js'
+import { saveLogin, type GrantRequest, type GrantValue } from './oauthGrant.js'
 import {
   isLoopback,
   OAuthHttpError,
@@ -109,12 +109,19 @@ export interface LoginContext {
   redirectUrl?: string
   /** The port of the default redirect URI; any free one if not set. */
   callbackPort?: number
-  /** Where to listen instead of this machine's loopback addresses. */
+  /**
+   * The host in the default redirect URI instead of `localhost`
+   * (`127.0.0.1` for servers that want an address).
+   */
   callbackHost?: string
+  /** Where to listen instead of the redirect's own host. */
+  callbackListen?: string
   /** More parameters for the authorization request (`audience`, `prompt`). */
   authorizationParams?: Record<string, string>
   /** How long to wait for the user, in ms. */
   timeout?: number
+  /** What the gateway is configured to ask for, kept with the grant. */
+  requested?: GrantRequest
   signal?: AbortSignal
   /**
    * Shows the user where to sign in, once the login can be completed. A
@@ -574,9 +581,9 @@ async function resumeCode(
     pending.expiresAt <= Date.now() ||
     !(configured
       ? configured.href === pending.redirectUri
-      : defaultPort(pending.redirectUri!) !== undefined &&
+      : defaultPort(context, pending.redirectUri!) !== undefined &&
         (context.callbackPort === undefined ||
-          defaultPort(pending.redirectUri!) === context.callbackPort))
+          defaultPort(context, pending.redirectUri!) === context.callbackPort))
   )
     return undefined
   let callback: Listener
@@ -681,10 +688,22 @@ async function startCode(
 const onThisMachine = (redirect: URL) =>
   redirect.protocol === 'http:' && isLoopback(redirect.hostname)
 
-// The port of a default redirect URI, http://localhost:<port>/callback.
-const defaultPort = (redirectUri: string) => {
-  const port = /^http:\/\/localhost:(\d+)\/callback$/.exec(redirectUri)?.[1]
-  return port === undefined ? undefined : Number(port)
+// The default redirect URI at `port`: http://localhost:<port>/callback, or
+// at the configured host.
+const defaultRedirect = (context: LoginContext, port: number) => {
+  const host = context.callbackHost ?? 'localhost'
+  return new URL(
+    `http://${host.includes(':') ? `[${host}]` : host}:${port}/callback`,
+  )
+}
+
+// The port of a default redirect URI, if it is one.
+const defaultPort = (context: LoginContext, redirectUri: string) => {
+  const url = new URL(redirectUri)
+  return url.port !== '' &&
+    defaultRedirect(context, Number(url.port)).href === url.href
+    ? Number(url.port)
+    : undefined
 }
 
 async function listenAt(
@@ -703,7 +722,7 @@ async function listenAt(
   const callback = await listenForCallback({
     redirectUri: redirect,
     state,
-    host: context.callbackHost,
+    host: context.callbackListen,
   })
   return { ...callback, listening: true }
 }
@@ -716,11 +735,7 @@ async function listenFirst(
 ): Promise<Listener> {
   const [port, ...rest] = ports
   try {
-    return await listenAt(
-      context,
-      new URL(`http://localhost:${port}/callback`),
-      state,
-    )
+    return await listenAt(context, defaultRedirect(context, port), state)
   } catch (error) {
     if (!rest.length) throw error
     return listenFirst(context, rest, state)
@@ -735,7 +750,7 @@ async function keptPorts(context: LoginContext) {
     issuer: context.server.issuer,
   })
   return kept
-    .map((one) => defaultPort(one.key.redirectUri))
+    .map((one) => defaultPort(context, one.key.redirectUri))
     .filter((port) => port !== undefined)
 }
 
@@ -931,7 +946,12 @@ async function finish(
     throw error
   }
   await saveLogin(
-    { storage: context.storage, record: context.record, client: flow.client },
+    {
+      storage: context.storage,
+      record: context.record,
+      client: flow.client,
+      requested: context.requested,
+    },
     tokens,
   )
   await letGo(run, flow)

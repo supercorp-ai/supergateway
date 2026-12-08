@@ -14,6 +14,9 @@ import {
 } from '../lib/stdioBridge.js'
 import { readAsDrained } from '../lib/outputBackpressure.js'
 import { redirectSafeFetch } from '../lib/redirects.js'
+import { type Fetch, upstreamFetch } from '../lib/upstreamFetch.js'
+import { deliveredTo, LoginDenialError } from '../lib/loginDenial.js'
+import type { EntryOAuth } from '../config/cliForEntry.js'
 import { relayServerMessages } from '../lib/relayServerMessages.js'
 import { rejectMalformedInitialize, upstreamLost } from './upstreamFailures.js'
 import { anyResult } from '../lib/anyResult.js'
@@ -46,8 +49,12 @@ export class Upstream {
   private hasConnected = false
   // Stopped in place, by the library: a closing transport is not a loss.
   private stopped = false
-  // Redirects followed by the rule in redirects.ts, for every transport.
-  private readonly send: ReturnType<typeof redirectSafeFetch>
+  // Redirects followed by the rule in redirects.ts, for every transport,
+  // with a token where signing in is configured.
+  private readonly send: Fetch
+  // Transports whose handshake was answered with a login denial: the
+  // bridge waits for the next initialize rather than exiting.
+  private readonly denied = new WeakSet<StreamableHTTPClientTransport>()
 
   constructor(
     private readonly url: URL,
@@ -56,8 +63,14 @@ export class Upstream {
     private readonly exit: BridgeLifecycle['exit'],
     /** Shown each message the server sends: the library's hook. */
     private readonly seen: (message: JSONRPCMessage) => void,
+    oauth?: EntryOAuth,
   ) {
-    this.send = redirectSafeFetch(headers, logger)
+    this.send = upstreamFetch(redirectSafeFetch(headers, logger), {
+      url,
+      headers,
+      logger,
+      oauth,
+    })
   }
 
   private isCurrent(transport: StreamableHTTPClientTransport) {
@@ -89,8 +102,14 @@ export class Upstream {
     const transport = new StreamableHTTPClientTransport(new URL(this.url), {
       requestInit: { headers: this.headers },
       // Read upstream responses only as fast as the stdio client reads.
-      fetch: async (url, init) =>
-        readAsDrained(await this.send(url, init), process.stdout),
+      fetch: async (url, init) => {
+        const response = await this.send(url, init).catch((err: unknown) => {
+          // Marked before the SDK closes the transport over it.
+          if (err instanceof LoginDenialError) this.denied.add(transport)
+          throw err
+        })
+        return readAsDrained(response, process.stdout)
+      },
     })
     relayServerMessages(transport, (message) => {
       this.logger.info('Streamable HTTP → Stdio:', message)
@@ -114,7 +133,9 @@ export class Upstream {
       this.logger.error('Streamable HTTP connection closed')
       // An upstream that rejects the very first handshake is still a startup
       // failure. Recovery applies only after stdio has a working MCP session.
-      if (!this.hasConnected) this.exit(1)
+      // A handshake that waits for a login is not one: its initialize is
+      // answered with where to sign in, and the next one tries again.
+      if (!this.hasConnected && !this.denied.has(transport)) this.exit(1)
       this.invalidate(transport)
     }
     return transport
@@ -159,6 +180,8 @@ export class Upstream {
       })
       .catch(async (err) => {
         handshake.restore()
+        // The next initialize opens the session again.
+        if (this.denied.has(transport)) this.initializeMessage = undefined
         try {
           await client.close()
         } catch {
@@ -186,6 +209,20 @@ export class Upstream {
 
   /** A stdio request, answered by the upstream server. */
   async request(req: JSONRPCRequest, signal: AbortSignal, attempt: Attempt) {
+    // The client that asked is the one told: by the capabilities it gave.
+    const initialize = this.opensSession(req) ? req : this.initializeMessage
+    try {
+      return await this.forward(req, signal, attempt)
+    } catch (error) {
+      throw deliveredTo(error, initialize)
+    }
+  }
+
+  private async forward(
+    req: JSONRPCRequest,
+    signal: AbortSignal,
+    attempt: Attempt,
+  ) {
     rejectMalformedInitialize(req)
     if (!this.connection) {
       if (this.opensSession(req)) {

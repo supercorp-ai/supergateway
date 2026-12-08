@@ -51,6 +51,12 @@ export interface GrantValue {
   /** ms since the epoch; undefined: the server did not say. */
   expiresAt?: number
   /**
+   * What the login that began the grant asked for, as configured (a field
+   * left out was not configured). Undefined for a grant whose login did
+   * not say.
+   */
+  requested?: GrantRequest
+  /**
    * A refresh sent and not yet answered. Found by the next holder, it
    * means the refresh token may be spent: it is sent again at once (servers
    * that rotate allow a short window for that), and if refused, the user
@@ -83,10 +89,14 @@ export interface GrantValue {
  * - `clientUnknown`: the server no longer knows the client;
  * - `clientChanged`: the grant is another client's than the one
  *   configured (never kept: it holds for this gateway only);
- * - `refreshRefused`: the server refused to refresh, for another reason.
+ * - `refreshRefused`: the server refused to refresh, for another reason;
+ * - `requestChanged`: this gateway is configured to ask for more, or for
+ *   something else, than the grant was given (never kept: it holds for this
+ *   gateway only).
  */
 export type LoginRequiredCode =
   | 'notLoggedIn'
+  | 'requestChanged'
   | 'noRefreshToken'
   | 'refreshTokenExpired'
   | 'refreshTokenRefused'
@@ -126,6 +136,22 @@ export interface GrantContext {
   clientRefused?: () => Promise<void>
   /** How long a token request may take, in ms. */
   timeout?: number
+  /**
+   * What this gateway is configured to ask for. A grant given for less, or
+   * for something else, needs a login (`requestChanged`).
+   */
+  requested?: GrantRequest
+}
+
+/**
+ * What a grant is asked for, as configured; a field is left out when it is
+ * not configured. Field names are part of the store's format.
+ */
+export interface GrantRequest {
+  /** Space-separated. */
+  scope?: string
+  authorizationParams?: Record<string, string>
+  clientMetadataUrl?: string
 }
 
 /** How long before it expires a token is refreshed, at most, in ms. */
@@ -155,7 +181,7 @@ export async function accessToken(
       `The grant for ${context.record.key.issuer} cannot be refreshed at ${context.server.issuer}`,
     )
   const kept = await context.storage.read(context.record)
-  const usable = current(kept, refused)
+  const usable = current(kept, refused, context.requested)
   if (usable) return usable
   paused(kept!.value as GrantValue)
   const key = recordId(context.record)
@@ -177,7 +203,7 @@ export async function accessToken(
  * is the user's own word, and supersedes any refresh.
  */
 export async function saveLogin(
-  context: Pick<GrantContext, 'storage' | 'record' | 'client'>,
+  context: Pick<GrantContext, 'storage' | 'record' | 'client' | 'requested'>,
   tokens: TokenSet,
 ) {
   for (let attempt = 0; ; attempt++) {
@@ -189,6 +215,7 @@ export async function saveLogin(
           ...unknownOf(kept?.value),
           ...fromTokens(context.client.clientId, tokens),
           loggedInAt: Date.now(),
+          ...(context.requested && { requested: context.requested }),
         },
         kept?.generation ?? 0,
       )
@@ -213,7 +240,11 @@ const early = (value: GrantValue) =>
 
 // The kept access token, if it is not near its end and is not the one just
 // refused.
-function current(kept: Stored | undefined, refused?: string) {
+function current(
+  kept: Stored | undefined,
+  refused?: string,
+  requested?: GrantRequest,
+) {
   if (!kept) throw new LoginRequiredError('notLoggedIn', 'not logged in yet')
   const value = kept.value as GrantValue
   if (value.tokenType !== 'Bearer')
@@ -225,6 +256,8 @@ function current(kept: Stored | undefined, refused?: string) {
       value.loginRequired.code,
       value.loginRequired.reason,
     )
+  const changed = requested && changedRequest(value, requested)
+  if (changed) throw new LoginRequiredError('requestChanged', changed)
   if (value.accessToken === refused) return undefined
   if (
     value.expiresAt !== undefined &&
@@ -233,6 +266,37 @@ function current(kept: Stored | undefined, refused?: string) {
     return undefined
   return value.accessToken
 }
+
+/**
+ * How the grant falls short of what is configured, if it does. Only what is
+ * known on both sides counts: scopes the server did not say are not missing,
+ * and a grant whose login did not say what it asked for is not compared.
+ */
+function changedRequest(value: GrantValue, requested: GrantRequest) {
+  if (requested.scope !== undefined && value.scope !== undefined) {
+    const granted = new Set(value.scope.split(/\s+/))
+    const missing = requested.scope
+      .split(/\s+/)
+      .filter((one) => one && !granted.has(one))
+    if (missing.length)
+      return `the grant lacks the scopes ${missing.join(' ')}, which are configured now`
+  }
+  const asked = value.requested
+  if (!asked) return undefined
+  if (
+    canonical(asked.authorizationParams) !==
+    canonical(requested.authorizationParams)
+  )
+    return 'authorizationParams changed since the login'
+  if (asked.clientMetadataUrl !== requested.clientMetadataUrl)
+    return 'clientMetadataUrl changed since the login'
+  return undefined
+}
+
+const canonical = (params?: Record<string, string>) =>
+  JSON.stringify(
+    Object.entries(params ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)),
+  )
 
 // Throws if refreshing was paused after a failure, and still is.
 function paused(value: GrantValue) {
@@ -253,7 +317,11 @@ async function refreshUnderLock(context: GrantContext, refused?: string) {
       error instanceof OAuthConflictError || error instanceof LockLostError
     ))
       throw error
-    const usable = current(await context.storage.read(context.record), refused)
+    const usable = current(
+      await context.storage.read(context.record),
+      refused,
+      context.requested,
+    )
     if (usable) return usable
     throw error
   }
@@ -264,7 +332,7 @@ async function refreshHolding(context: GrantContext, refused?: string) {
   return storage.lock(record, async (held) => {
     let kept = (await storage.read(record))!
     // Refreshed by another while this one waited for the lock.
-    const theirs = current(kept, refused)
+    const theirs = current(kept, refused, context.requested)
     if (theirs) return theirs
     let value = kept.value as GrantValue
     paused(value)

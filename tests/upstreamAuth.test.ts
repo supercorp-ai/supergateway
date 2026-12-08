@@ -1,0 +1,1094 @@
+import { test, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import type { EntryOAuth } from '../src/config/cliForEntry.js'
+import type { OAuthSettings } from '../src/config/oauthSettings.js'
+import { LoginDenialError } from '../src/lib/loginDenial.js'
+import type { GrantValue } from '../src/lib/oauthGrant.js'
+import {
+  defaultOAuthDir,
+  FileOAuthStorage,
+  type OAuthRecord,
+} from '../src/lib/oauthStorage.js'
+import { challengeOf, OPENS, UpstreamAuth } from '../src/lib/upstreamAuth.js'
+import { upstreamFetch, type Fetch } from '../src/lib/upstreamFetch.js'
+import {
+  startOAuthServer,
+  type OAuthServer,
+  type OAuthServerOptions,
+} from './helpers/oauth-server.js'
+
+// Signing in to a remote server for the requests sent to it: nothing until
+// it asks, one login for every request that needs one, each request sent
+// again at most once, and a denial with where to sign in when the user is
+// slower than the client.
+
+interface SetUp {
+  as: OAuthServer
+  auth: UpstreamAuth
+  fetch: Fetch
+  storage: FileOAuthStorage
+  record: OAuthRecord
+  /** The Authorization header of each request the MCP server got. */
+  seen: (string | null)[]
+  opened: string[]
+  logs: string[]
+  dir: string
+}
+
+interface Options {
+  as?: OAuthServerOptions
+  settings?: OAuthSettings
+  problems?: string[]
+  headers?: Record<string, string>
+  /** Signs in at each address opened; true unless set. */
+  signIn?: boolean
+  /** How the MCP server answers a request, after the token check. */
+  answer?: (
+    token: string | undefined,
+  ) => Response | undefined | Promise<Response | undefined>
+  node?: string
+  storage?: FileOAuthStorage
+}
+
+const challenge = (as: OAuthServer) =>
+  `Bearer resource_metadata="${as.origin}/.well-known/oauth-protected-resource/mcp"`
+
+// Where the authorization server sends the browser back to, and going there.
+const browse = async (url: string) => {
+  const res = await fetch(url, { redirect: 'manual' })
+  await res.text()
+  const back = await fetch(res.headers.get('location')!)
+  await back.text()
+}
+
+const setUp = async (t: TestContext, o: Options = {}): Promise<SetUp> => {
+  const as = await startOAuthServer({ clients: { gw: '' }, ...o.as })
+  t.after(() => as.close())
+  const dir = mkdtempSync(join(tmpdir(), 'upstream-auth-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const storage =
+    o.storage ?? new FileOAuthStorage(join(dir, 'oauth'), { lock: { poll: 5 } })
+  const seen: (string | null)[] = []
+  const opened: string[] = []
+  const logs: string[] = []
+  // The MCP server: any token the authorization server considers valid.
+  const send: Fetch = async (_input, init = {}) => {
+    const header = new Headers(init.headers).get('authorization')
+    seen.push(header)
+    const token = header?.replace(/^Bearer /, '')
+    const own = await o.answer?.(token)
+    if (own) return own
+    if (token && as.valid.has(token)) return new Response('ok')
+    return new Response('no', {
+      status: 401,
+      headers: { 'www-authenticate': challenge(as) },
+    })
+  }
+  const oauth: EntryOAuth = {
+    settings: { clientId: 'gw', ...o.settings },
+    problems: o.problems ?? [],
+    server: 'remote',
+  }
+  const auth = new UpstreamAuth({
+    url: new URL(as.resource),
+    headers: o.headers ?? {},
+    logger: { info: () => {}, error: (...args) => logs.push(args.join(' ')) },
+    oauth,
+    storage,
+    node: o.node,
+    openBrowser: async (url) => {
+      opened.push(url)
+      if (o.signIn ?? true) void browse(url).catch(() => {})
+      return true
+    },
+  })
+  return {
+    as,
+    auth,
+    fetch: auth.wrap(send),
+    storage,
+    record: {
+      kind: 'grant',
+      key: { principal: 'local', issuer: as.issuer, resource: as.resource },
+    },
+    seen,
+    opened,
+    logs,
+    dir,
+  }
+}
+
+const grantOf = async (setup: SetUp) =>
+  (await setup.storage.read(setup.record))?.value as GrantValue | undefined
+
+const denied =
+  (reason: string, message?: RegExp) =>
+  (error: unknown): boolean => {
+    assert.ok(error instanceof LoginDenialError, String(error))
+    assert.equal(error.denial.reason, reason)
+    if (message) assert.match(error.message, message)
+    return true
+  }
+
+test('a server that never asks for a token is sent none, and nothing is looked up', async (t) => {
+  const setup = await setUp(t, { answer: () => new Response('ok') })
+  const response = await setup.fetch(setup.as.resource, {
+    method: 'POST',
+    body: '{}',
+  })
+  assert.equal(response.status, 200)
+  assert.deepEqual(setup.seen, [null])
+  assert.equal(setup.as.requests.length, 0)
+  assert.equal(await grantOf(setup), undefined)
+})
+
+test('a 401 starts a login, and the request is sent again with its token, which later requests are sent from the start', async (t) => {
+  const setup = await setUp(t)
+  const response = await setup.fetch(setup.as.resource, {
+    method: 'POST',
+    body: '{}',
+  })
+  assert.equal(response.status, 200)
+  assert.equal(await response.text(), 'ok')
+  assert.equal(setup.opened.length, 1)
+  assert.equal(setup.seen.length, 2)
+  assert.equal(setup.seen[0], null)
+  const grant = (await grantOf(setup))!
+  assert.equal(setup.seen[1], `Bearer ${grant.accessToken}`)
+  // What it was asked for, as configured: nothing was.
+  assert.deepEqual(grant.requested, {})
+  assert.match(
+    setup.logs.join('\n'),
+    /remote: sign in to http:\/\/127\.0\.0\.1:\d+: open http/,
+  )
+  await setup.fetch(setup.as.resource, { method: 'POST', body: '{}' })
+  assert.equal(setup.seen.length, 3)
+  assert.equal(setup.seen[2], `Bearer ${grant.accessToken}`)
+  assert.equal(setup.opened.length, 1)
+})
+
+test('a token the server stops taking is refreshed once, and the request sent again', async (t) => {
+  const setup = await setUp(t)
+  await setup.fetch(setup.as.resource)
+  const first = (await grantOf(setup))!.accessToken
+  setup.as.valid.delete(first)
+  const response = await setup.fetch(setup.as.resource)
+  assert.equal(response.status, 200)
+  assert.equal(setup.as.grants.refresh_token, 1)
+  const second = (await grantOf(setup))!.accessToken
+  assert.notEqual(second, first)
+  assert.deepEqual(setup.seen.slice(-2), [
+    `Bearer ${first}`,
+    `Bearer ${second}`,
+  ])
+  assert.equal(setup.opened.length, 1)
+})
+
+test('requests that need a login at once share one', async (t) => {
+  const setup = await setUp(t)
+  const answers = await Promise.all(
+    [1, 2, 3].map(() => setup.fetch(setup.as.resource)),
+  )
+  assert.deepEqual(
+    answers.map((one) => one.status),
+    [200, 200, 200],
+  )
+  assert.equal(setup.opened.length, 1)
+  assert.equal(setup.as.grants.authorization_code, 1)
+})
+
+test('a request waits for a login at most loginWait, then is told where to sign in, and the login goes on', async (t) => {
+  const setup = await setUp(t, {
+    signIn: false,
+    settings: { loginWait: 50 },
+  })
+  let denial: LoginDenialError | undefined
+  await assert.rejects(setup.fetch(setup.as.resource), (error) => {
+    denied(
+      'loginRequired',
+      /^MCP error -31401: Login required: sign in to .* for remote: open http/,
+    )(error)
+    denial = error as LoginDenialError
+    return true
+  })
+  const { denial: said } = denial!
+  assert.equal(said.url, setup.opened[0])
+  assert.equal(said.server, 'remote')
+  assert.equal(said.issuer, setup.as.issuer)
+  assert.equal(said.resource, setup.as.resource)
+  assert.ok(Date.parse(said.expiresAt!) > Date.now())
+  assert.equal(said.userCode, undefined)
+  await browse(said.url!)
+  for (let i = 0; i < 200 && !(await grantOf(setup)); i++) await delay(10)
+  const response = await setup.fetch(setup.as.resource)
+  assert.equal(response.status, 200)
+  assert.equal(setup.opened.length, 1)
+})
+
+test('a device login is told with its code and the page with the code filled in', async (t) => {
+  const setup = await setUp(t, {
+    settings: { loginMethod: 'device', loginWait: 50 },
+  })
+  await assert.rejects(setup.fetch(setup.as.resource), (error) => {
+    denied('loginRequired', /open http.*\/activate and enter ABCD-EFGH/)(error)
+    const { denial } = error as LoginDenialError
+    assert.equal(denial.userCode, 'ABCD-EFGH')
+    assert.match(denial.url!, /activate\?user_code=ABCD-EFGH$/)
+    return true
+  })
+  assert.match(setup.logs.join('\n'), /and enter ABCD-EFGH/)
+  assert.equal(setup.opened.length, 0)
+  setup.as.approveDevices()
+  for (let i = 0; i < 300 && !(await grantOf(setup)); i++) await delay(10)
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+})
+
+test('a request told before the address is known says where to look', async (t) => {
+  const setup = await setUp(t, { settings: { loginWait: 1 }, signIn: false })
+  // Discovery is done; the login has not shown anything within 1 ms.
+  await assert.rejects(setup.fetch(setup.as.resource), (error) => {
+    const { denial } = error as LoginDenialError
+    if (denial.url === undefined) {
+      assert.match(denial.message, /the address is in the gateway's log/)
+      assert.equal(denial.expiresAt, undefined)
+    }
+    return true
+  })
+})
+
+test('what is wrong with the settings is said when a login would start, and nothing is asked of anyone', async (t) => {
+  const cases: [Options, RegExp][] = [
+    [
+      { problems: ['mcpServers.x.oauth.xaa is not supported'] },
+      /xaa is not supported/,
+    ],
+    [
+      { headers: { Authorization: 'Bearer kept' } },
+      /"oauth" and an Authorization header .* both set for remote/,
+    ],
+    [{ settings: { loginMethod: 'paste' } }, /needs a terminal to paste into/],
+    [{ node: '18.20.0' }, /needs Node 20 or later/],
+  ]
+  for (const [options, message] of cases) {
+    const setup = await setUp(t, options)
+    await assert.rejects(
+      setup.fetch(setup.as.resource),
+      denied('loginFailed', message),
+    )
+    assert.equal(setup.as.requests.length, 0, String(message))
+  }
+})
+
+test('a login that cannot work is not started again; one that failed for now is', async (t) => {
+  // No client configured, and none can register.
+  const lasting = await setUp(t, {
+    as: { registration: false },
+    settings: { clientId: undefined },
+  })
+  await assert.rejects(
+    lasting.fetch(lasting.as.resource),
+    denied('loginFailed', /does not let clients register/),
+  )
+  const asked = lasting.as.requests.length
+  await assert.rejects(
+    lasting.fetch(lasting.as.resource),
+    denied('loginFailed', /does not let clients register/),
+  )
+  assert.equal(lasting.as.requests.length, asked)
+
+  // The user turned it down: asked again by the next request.
+  const later = await setUp(t, { as: { deny: true } })
+  await assert.rejects(
+    later.fetch(later.as.resource),
+    denied('loginFailed', /denied|turned/i),
+  )
+  later.as.options.deny = false
+  // The denied login's pending record is let go: a new one starts.
+  assert.equal((await later.fetch(later.as.resource)).status, 200)
+  assert.equal(later.opened.length, 2)
+})
+
+test('the server failing to answer is not a lasting failure', async (t) => {
+  const setup = await setUp(t, {
+    as: { tokenFailures: [{ status: 500, body: { error: 'server_error' } }] },
+  })
+  await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+})
+
+test('browsers stop opening after three logins nobody completed, until one does', async (t) => {
+  const setup = await setUp(t, {
+    signIn: false,
+    settings: { loginWait: 1, loginTimeout: 30 },
+  })
+  const pending: OAuthRecord = { kind: 'pending', key: setup.record.key }
+  const unanswered = async () => {
+    await assert.rejects(setup.fetch(setup.as.resource))
+    // Until the login gives up; and not resumed, so it would open anew.
+    await delay(80)
+    const kept = await setup.storage.read(pending)
+    if (kept) await setup.storage.remove(pending, kept.generation)
+  }
+  for (let i = 0; i < OPENS + 2; i++) await unanswered()
+  assert.equal(setup.opened.length, OPENS)
+  assert.equal(
+    setup.logs.filter((line) => /not opening a browser again/.test(line))
+      .length,
+    1,
+  )
+})
+
+test('a token the server refuses right after the login is said to be refused, and not asked for again', async (t) => {
+  const setup = await setUp(t, {
+    // Refuses every token, issued or not.
+    answer: () =>
+      new Response('no', {
+        status: 401,
+        headers: { 'www-authenticate': 'Bearer error="invalid_token"' },
+      }),
+  })
+  await assert.rejects(
+    setup.fetch(setup.as.resource, { method: 'POST', body: '{}' }),
+    denied(
+      'tokenRejected',
+      /refused the token .* issued for it \(resource http.*\/mcp, scopes as the server chose\): check "resource"/,
+    ),
+  )
+  assert.equal(setup.as.grants.authorization_code, 1)
+  assert.equal(setup.as.grants.refresh_token, 1)
+  const sent = setup.seen.length
+  await assert.rejects(setup.fetch(setup.as.resource), denied('tokenRejected'))
+  assert.equal(setup.seen.length, sent + 1)
+  assert.equal(setup.as.grants.refresh_token, 1)
+  assert.equal(setup.opened.length, 1)
+})
+
+test('a 403 for scope signs in again, for the scopes it names as well', async (t) => {
+  let first: string | undefined
+  const setup = await setUp(t, {
+    settings: { scopes: 'read' },
+    answer: (token) => {
+      if (!token) return undefined
+      first ??= token
+      if (token !== first) return undefined
+      return new Response('no', {
+        status: 403,
+        headers: {
+          'www-authenticate':
+            'Bearer error="insufficient_scope", scope="admin"',
+        },
+      })
+    },
+  })
+  setup.as.options.scopes = ['read', 'admin']
+  const response = await setup.fetch(setup.as.resource)
+  assert.equal(response.status, 200)
+  const asked = setup.opened.map((url) =>
+    new URL(url).searchParams.get('scope'),
+  )
+  assert.deepEqual(asked, ['read', 'read admin'])
+  // A 403 for anything else is the server's answer.
+  const other = await setUp(t, {
+    answer: () => new Response('no', { status: 403 }),
+  })
+  assert.equal((await other.fetch(other.as.resource)).status, 403)
+  assert.equal(other.opened.length, 0)
+})
+
+test('a grant given less than is configured now needs a login, asked for all of it', async (t) => {
+  const setup = await setUp(t, { settings: { scopes: 'read' } })
+  await setup.fetch(setup.as.resource)
+  const wider = await setUp(t, {
+    settings: { scopes: ['read', 'write'] },
+    storage: setup.storage,
+  })
+  // The same server's grant: the second setup's server is another, so
+  // point it at the first.
+  const auth = new UpstreamAuth({
+    url: new URL(setup.as.resource),
+    headers: {},
+    logger: { info: () => {}, error: () => {} },
+    oauth: {
+      settings: { clientId: 'gw', scopes: ['read', 'write'] },
+      problems: [],
+      server: 'remote',
+    },
+    storage: setup.storage,
+    openBrowser: async (url) => {
+      wider.opened.push(url)
+      void browse(url)
+      return true
+    },
+  })
+  const send: Fetch = async (_input, init = {}) => {
+    const token = new Headers(init.headers).get('authorization')?.slice(7)
+    return token && setup.as.valid.has(token)
+      ? new Response('ok')
+      : new Response('no', {
+          status: 401,
+          headers: { 'www-authenticate': challenge(setup.as) },
+        })
+  }
+  assert.equal((await auth.wrap(send)(setup.as.resource)).status, 200)
+  assert.equal(new URL(wider.opened[0]).searchParams.get('scope'), 'read write')
+  assert.deepEqual((await grantOf(setup))!.requested, { scope: 'read write' })
+})
+
+test('a request whose body cannot be sent twice is answered as it came', async (t) => {
+  const setup = await setUp(t)
+  const response = await setup.fetch(setup.as.resource, {
+    method: 'POST',
+    body: new ReadableStream(),
+    duplex: 'half',
+  } as RequestInit)
+  assert.equal(response.status, 401)
+  assert.equal(setup.as.requests.length, 0)
+})
+
+test('metadata that cannot be found fails the login, and is looked for again next time', async (t) => {
+  const setup = await setUp(t, {
+    settings: { authServerMetadataUrl: 'http://127.0.0.1:1/nothing' },
+  })
+  await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
+  await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
+  // Twice: the resource's metadata was asked for each time.
+  assert.equal(
+    setup.as.requests.filter((one) => one.path.includes('protected-resource'))
+      .length,
+    2,
+  )
+})
+
+test('an authorization server configured that the resource does not name is warned about, and used', async (t) => {
+  const setup = await setUp(t, {
+    as: {
+      prmChange: (prm) => ({
+        ...prm,
+        authorization_servers: ['https://other.example'],
+      }),
+    },
+  })
+  const auth = new UpstreamAuth({
+    url: new URL(setup.as.resource),
+    headers: { 'x-access': 'pass' },
+    logger: {
+      info: () => {},
+      error: (...args) => setup.logs.push(args.join(' ')),
+    },
+    oauth: {
+      settings: {
+        clientId: 'gw',
+        authServerMetadataUrl: `${setup.as.origin}/.well-known/oauth-authorization-server`,
+      },
+      problems: [],
+      server: 'remote',
+    },
+    storage: setup.storage,
+    openBrowser: async (url) => {
+      void browse(url)
+      return true
+    },
+  })
+  const send: Fetch = async (_input, init = {}) => {
+    const token = new Headers(init.headers).get('authorization')?.slice(7)
+    return token && setup.as.valid.has(token)
+      ? new Response('ok')
+      : new Response('no', {
+          status: 401,
+          headers: { 'www-authenticate': challenge(setup.as) },
+        })
+  }
+  assert.equal((await auth.wrap(send)(setup.as.resource)).status, 200)
+  assert.match(
+    setup.logs.join('\n'),
+    /the authorization server configured, http.*, is not one http.*\/mcp names \(https:\/\/other\.example\)/,
+  )
+  // The configured headers went to the MCP server's own origin, for its
+  // metadata; never Authorization.
+  const prm = setup.as.requests.find((one) =>
+    one.path.includes('protected-resource'),
+  )!
+  assert.equal(prm.headers['x-access'], 'pass')
+})
+
+test('a client secret in a file is read when it is used', async (t) => {
+  const setup = await setUp(t, { as: { clients: { gw: 'sekret' } } })
+  const file = join(setup.dir, 'secret')
+  writeFileSync(file, 'sekret\n')
+  const auth = new UpstreamAuth({
+    url: new URL(setup.as.resource),
+    headers: {},
+    logger: { info: () => {}, error: () => {} },
+    oauth: {
+      settings: { clientId: 'gw', clientSecretFile: file },
+      problems: [],
+      server: 'remote',
+    },
+    storage: setup.storage,
+    openBrowser: async (url) => {
+      void browse(url)
+      return true
+    },
+  })
+  const send: Fetch = async (_input, init = {}) => {
+    const token = new Headers(init.headers).get('authorization')?.slice(7)
+    return token && setup.as.valid.has(token)
+      ? new Response('ok')
+      : new Response('no', {
+          status: 401,
+          headers: { 'www-authenticate': challenge(setup.as) },
+        })
+  }
+  assert.equal((await auth.wrap(send)(setup.as.resource)).status, 200)
+})
+
+test('a refresh uses the client registered for the grant, and forgets it when the server no longer knows it', async (t) => {
+  const setup = await setUp(t, { settings: { clientId: undefined } })
+  await setup.fetch(setup.as.resource)
+  const grant = (await grantOf(setup))!
+  assert.match(grant.clientId, /^dyn-/)
+  setup.as.valid.delete(grant.accessToken)
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  const refresh = setup.as.requests.filter(
+    (one) => one.path === '/token' && one.body.includes('refresh_token'),
+  )
+  assert.equal(refresh.length, 1)
+  assert.match(refresh[0].body, new RegExp(`client_id=${grant.clientId}`))
+  // Forgotten by the server: the registration goes, and a login registers
+  // anew.
+  setup.as.valid.clear()
+  setup.as.options.tokenFailures = [
+    { status: 401, body: { error: 'invalid_client' } },
+  ]
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  const now = (await grantOf(setup))!
+  assert.notEqual(now.clientId, grant.clientId)
+  assert.equal(setup.opened.length, 2)
+})
+
+test('a grant written by a newer version is a failure to sign in, and is left as it is', async (t) => {
+  const setup = await setUp(t)
+  await setup.fetch(setup.as.resource)
+  const kept = (await setup.storage.read(setup.record))!
+  await setup.storage.write(
+    setup.record,
+    { ...(kept.value as object), tokenType: 'DPoP' },
+    kept.generation,
+  )
+  setup.as.valid.clear()
+  const sent = setup.seen.length
+  await assert.rejects(
+    setup.fetch(setup.as.resource),
+    denied(
+      'loginFailed',
+      /remote: the token store: The grant was written by a newer supergateway/,
+    ),
+  )
+  // Said before anything is sent: the store failed, not the server.
+  assert.equal(setup.seen.length, sent)
+  assert.equal(
+    ((await grantOf(setup)) as unknown as { tokenType: string }).tokenType,
+    'DPoP',
+  )
+})
+
+test('a challenge is read as RFC 6750 writes it', () => {
+  const read = (header: string | null, status = 401) =>
+    challengeOf(
+      new Response(null, {
+        status,
+        headers: header === null ? {} : { 'www-authenticate': header },
+      }),
+    )
+  assert.deepEqual(read(null), {
+    status: 401,
+    resourceMetadata: undefined,
+    scope: undefined,
+    error: undefined,
+  })
+  assert.deepEqual(
+    read(
+      'Basic realm="x", Bearer realm="a, b", error="insufficient_scope", scope="read \\"write\\"", resource_metadata=https://r/.well-known/x, ERROR="later"',
+      403,
+    ),
+    {
+      status: 403,
+      resourceMetadata: 'https://r/.well-known/x',
+      scope: 'read "write"',
+      error: 'insufficient_scope',
+    },
+  )
+  assert.equal(read('Basic realm="x"').error, undefined)
+})
+
+// A second gateway's UpstreamAuth for the same server and store.
+const another = (
+  setup: SetUp,
+  settings: OAuthSettings,
+  logs: string[] = [],
+  openBrowser: (url: string) => Promise<boolean> = async (url) => {
+    void browse(url).catch(() => {})
+    return true
+  },
+  wanted = challenge(setup.as),
+) => {
+  const auth = new UpstreamAuth({
+    url: new URL(setup.as.resource),
+    headers: {},
+    logger: { info: () => {}, error: (...args) => logs.push(args.join(' ')) },
+    oauth: {
+      settings: { clientId: 'gw', ...settings },
+      problems: [],
+      server: 'remote',
+    },
+    storage: setup.storage,
+    openBrowser,
+  })
+  const send: Fetch = async (_input, init = {}) => {
+    const token = new Headers(init.headers).get('authorization')?.slice(7)
+    return token && setup.as.valid.has(token)
+      ? new Response('ok')
+      : new Response(null, {
+          status: 401,
+          headers: { 'www-authenticate': wanted },
+        })
+  }
+  return auth.wrap(send)
+}
+
+test('a refresh that hands back the token refused signs in again', async (t) => {
+  const setup = await setUp(t)
+  await setup.fetch(setup.as.resource)
+  const first = (await grantOf(setup))!.accessToken
+  setup.as.valid.delete(first)
+  setup.as.options.tokenFailures = [
+    { status: 200, body: { access_token: first, token_type: 'Bearer' } },
+  ]
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  assert.equal(
+    setup.as.requests.filter(
+      (one) => one.path === '/token' && one.body.includes('refresh_token'),
+    ).length,
+    1,
+  )
+  assert.equal(setup.opened.length, 2)
+  assert.notEqual((await grantOf(setup))!.accessToken, first)
+})
+
+test('a refresh that fails for now is a failure to sign in, and refreshing waits a while', async (t) => {
+  const setup = await setUp(t)
+  await setup.fetch(setup.as.resource)
+  setup.as.valid.clear()
+  setup.as.options.tokenFailures = [
+    { status: 500, body: { error: 'server_error' } },
+  ]
+  await assert.rejects(
+    setup.fetch(setup.as.resource),
+    denied('loginFailed', /^MCP error -31401: remote: .*server_error/),
+  )
+  const asked = setup.as.requests.length
+  await assert.rejects(
+    setup.fetch(setup.as.resource),
+    denied('loginFailed', /Refreshing is paused until/),
+  )
+  assert.equal(setup.as.requests.length, asked)
+  assert.equal(setup.opened.length, 1)
+})
+
+test('a login granted less than configured is a failure to sign in, not a token', async (t) => {
+  const setup = await setUp(t, { settings: { scopes: ['read', 'write'] } })
+  setup.as.options.tokenFailures = [
+    {
+      status: 200,
+      body: { access_token: 'narrow', token_type: 'Bearer', scope: 'read' },
+    },
+  ]
+  await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
+  assert.ok(!setup.seen.includes('Bearer narrow'))
+})
+
+test('a refused code is a lasting failure: the next request is told so without asking anyone', async (t) => {
+  const setup = await setUp(t, {
+    as: {
+      tokenFailures: [{ status: 400, body: { error: 'invalid_grant' } }],
+    },
+  })
+  await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
+  const asked = setup.as.requests.length
+  await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
+  assert.equal(setup.as.requests.length, asked)
+  assert.equal(setup.opened.length, 1)
+})
+
+test('the brake on browsers lets go once a login completes', async (t) => {
+  const setup = await setUp(t, {
+    signIn: false,
+    settings: { loginWait: 100, loginTimeout: 300 },
+  })
+  const pending: OAuthRecord = { kind: 'pending', key: setup.record.key }
+  const unanswered = async () => {
+    await assert.rejects(setup.fetch(setup.as.resource))
+    // Until the login gives up; and not resumed, so it would open anew.
+    await delay(250)
+    const kept = await setup.storage.read(pending)
+    if (kept) await setup.storage.remove(pending, kept.generation)
+  }
+  for (let i = 0; i < OPENS; i++) await unanswered()
+  assert.equal(setup.opened.length, OPENS)
+  // The next login opens nothing; its address is in the log, and the user
+  // signs in there.
+  await assert.rejects(setup.fetch(setup.as.resource), (error) => {
+    void browse((error as LoginDenialError).denial.url!).catch(() => {})
+    return true
+  })
+  assert.equal(setup.opened.length, OPENS)
+  for (let i = 0; i < 200 && !(await grantOf(setup)); i++) await delay(10)
+  assert.ok(await grantOf(setup))
+  // Signed in: the next login opens a browser again.
+  await delay(20)
+  await setup.storage.remove(
+    setup.record,
+    (await setup.storage.read(setup.record))!.generation,
+  )
+  await assert.rejects(setup.fetch(setup.as.resource))
+  assert.equal(setup.opened.length, OPENS + 1)
+})
+
+test('a login another gateway runs is shown as theirs', async (t) => {
+  const setup = await setUp(t, {
+    settings: { loginMethod: 'device', loginWait: 50 },
+  })
+  await assert.rejects(setup.fetch(setup.as.resource), denied('loginRequired'))
+  const logs: string[] = []
+  const fetch = another(setup, { loginMethod: 'device', loginWait: 1500 }, logs)
+  await assert.rejects(fetch(setup.as.resource), denied('loginRequired'))
+  assert.match(
+    logs.join('\n'),
+    /^remote: another supergateway is signing in to http.*; to complete it, open http.*\/activate and enter ABCD-EFGH$/m,
+  )
+  setup.as.approveDevices()
+  for (let i = 0; i < 300 && !(await grantOf(setup)); i++) await delay(10)
+  assert.equal((await fetch(setup.as.resource)).status, 200)
+})
+
+test('a 403 for scope that names none asks again for what is configured', async (t) => {
+  let first: string | undefined
+  const setup = await setUp(t, {
+    settings: { scopes: 'read' },
+    answer: (token) => {
+      if (!token) return undefined
+      first ??= token
+      if (token !== first) return undefined
+      return new Response(null, {
+        status: 403,
+        headers: { 'www-authenticate': 'Bearer error="insufficient_scope"' },
+      })
+    },
+  })
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  assert.deepEqual(
+    setup.opened.map((url) => new URL(url).searchParams.get('scope')),
+    ['read', 'read'],
+  )
+})
+
+test('what was asked for is kept with the grant: the parameters, and the client’s metadata URL', async (t) => {
+  const setup = await setUp(t, {
+    as: { clients: { gw: 'sekret' } },
+    settings: {
+      clientSecret: 'sekret',
+      authorizationParams: { audience: 'api' },
+      clientMetadataUrl: 'https://client.example/id',
+    },
+  })
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  assert.equal(new URL(setup.opened[0]).searchParams.get('audience'), 'api')
+  assert.deepEqual((await grantOf(setup))!.requested, {
+    authorizationParams: { audience: 'api' },
+    clientMetadataUrl: 'https://client.example/id',
+  })
+})
+
+test('with resource false, the denials name none', async (t) => {
+  const wait = await setUp(t, {
+    signIn: false,
+    settings: { resource: false, loginWait: 50 },
+  })
+  await assert.rejects(wait.fetch(wait.as.resource), (error) => {
+    denied('loginRequired')(error)
+    assert.equal((error as LoginDenialError).denial.resource, undefined)
+    return true
+  })
+  const refused = await setUp(t, {
+    settings: { resource: false, scopes: ['read', 'write'] },
+    answer: () =>
+      new Response(null, {
+        status: 401,
+        headers: { 'www-authenticate': 'Bearer error="invalid_token"' },
+      }),
+  })
+  // A request with no body (null) can be sent again, too.
+  await assert.rejects(
+    refused.fetch(refused.as.resource, { body: null }),
+    (error) => {
+      denied(
+        'tokenRejected',
+        /\(resource not named, scopes read write\)/,
+      )(error)
+      assert.equal((error as LoginDenialError).denial.resource, undefined)
+      return true
+    },
+  )
+})
+
+test('a grant kept from before logins were dated is refused as one login', async (t) => {
+  const setup = await setUp(t)
+  await setup.fetch(setup.as.resource)
+  const kept = (await setup.storage.read(setup.record))!
+  const { loggedInAt: _, ...undated } = kept.value as GrantValue
+  await setup.storage.write(setup.record, undated, kept.generation)
+  // A new gateway, and a server that now refuses every token.
+  const refuse: Fetch = async (_input, init = {}) => {
+    setup.seen.push(new Headers(init.headers).get('authorization'))
+    return new Response(null, {
+      status: 401,
+      headers: { 'www-authenticate': challenge(setup.as) },
+    })
+  }
+  const auth = new UpstreamAuth({
+    url: new URL(setup.as.resource),
+    headers: {},
+    logger: { info: () => {}, error: () => {} },
+    oauth: {
+      settings: { clientId: 'gw', loginWait: 50 },
+      problems: [],
+      server: 'remote',
+    },
+    storage: setup.storage,
+    openBrowser: async () => true,
+  })
+  const fetch = auth.wrap(refuse)
+  await assert.rejects(fetch(setup.as.resource), denied('tokenRejected'))
+  const refreshed = setup.as.grants.refresh_token
+  await assert.rejects(fetch(setup.as.resource), denied('tokenRejected'))
+  assert.equal(setup.as.grants.refresh_token, refreshed)
+  // Signed out meanwhile: a login, not the old login's refusal.
+  await setup.storage.remove(
+    setup.record,
+    (await setup.storage.read(setup.record))!.generation,
+  )
+  await assert.rejects(fetch(setup.as.resource), denied('loginRequired'))
+})
+
+test('a grant removed while its token was out is signed in to again', async (t) => {
+  let remove = false
+  const setup: SetUp = await setUp(t, {
+    answer: async (token) => {
+      if (!remove || !token) return undefined
+      // Another gateway signs out while this request is out.
+      remove = false
+      const kept = (await setup.storage.read(setup.record))!
+      await setup.storage.remove(setup.record, kept.generation)
+      return new Response(null, {
+        status: 401,
+        headers: { 'www-authenticate': challenge(setup.as) },
+      })
+    },
+  })
+  await setup.fetch(setup.as.resource)
+  remove = true
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  assert.equal(remove, false)
+  assert.equal(setup.opened.length, 2)
+})
+
+test('the token store is the one configured, then $SUPERGATEWAY_TOKEN_DIR, then the default', async (t) => {
+  const setup = await setUp(t)
+  const env = { ...process.env }
+  t.after(() => {
+    process.env = env
+  })
+  const dirs = {
+    configured: join(setup.dir, 'configured'),
+    env: join(setup.dir, 'env'),
+    xdg: join(setup.dir, 'xdg'),
+  }
+  process.env.SUPERGATEWAY_TOKEN_DIR = dirs.env
+  process.env.XDG_CONFIG_HOME = dirs.xdg
+  process.env.APPDATA = dirs.xdg
+  const signIn = async (tokenDir?: string) => {
+    const auth = new UpstreamAuth({
+      url: new URL(setup.as.resource),
+      headers: {},
+      logger: { info: () => {}, error: () => {} },
+      oauth: {
+        settings: { clientId: 'gw' },
+        problems: [],
+        server: 'remote',
+        tokenDir,
+      },
+      openBrowser: async (url) => {
+        void browse(url).catch(() => {})
+        return true
+      },
+    })
+    const send: Fetch = async (_input, init = {}) => {
+      const token = new Headers(init.headers).get('authorization')?.slice(7)
+      return token && setup.as.valid.has(token)
+        ? new Response('ok')
+        : new Response('no', {
+            status: 401,
+            headers: { 'www-authenticate': challenge(setup.as) },
+          })
+    }
+    assert.equal((await auth.wrap(send)(setup.as.resource)).status, 200)
+  }
+  const granted = async (dir: string) =>
+    (await new FileOAuthStorage(dir).list('grant')).length
+  await signIn(dirs.configured)
+  assert.equal(await granted(dirs.configured), 1)
+  await signIn()
+  assert.equal(await granted(dirs.env), 1)
+  delete process.env.SUPERGATEWAY_TOKEN_DIR
+  await signIn()
+  assert.equal(await granted(defaultOAuthDir()), 1)
+})
+
+test('an authorization server configured is not warned about when the resource names it, or names none', async (t) => {
+  for (const prm of ['path', 'none'] as const) {
+    const setup = await setUp(t, { as: { prm } })
+    const logs: string[] = []
+    const fetch = another(
+      setup,
+      {
+        authServerMetadataUrl: `${setup.as.origin}/.well-known/oauth-authorization-server`,
+      },
+      logs,
+      undefined,
+      prm === 'none' ? 'Bearer' : challenge(setup.as),
+    )
+    assert.equal((await fetch(setup.as.resource)).status, 200, prm)
+    assert.deepEqual(
+      logs.filter((line) => /is not one/.test(line)),
+      [],
+    )
+  }
+})
+
+test('requests waiting on one login are not told it is another gateway’s', async (t) => {
+  const setup = await setUp(t, { signIn: false, settings: { loginWait: 1300 } })
+  const answers = await Promise.allSettled(
+    [1, 2].map(() => setup.fetch(setup.as.resource)),
+  )
+  assert.deepEqual(
+    answers.map((one) => one.status),
+    ['rejected', 'rejected'],
+  )
+  assert.equal(setup.opened.length, 1)
+  assert.deepEqual(
+    setup.logs.filter((line) => /another supergateway/.test(line)),
+    [],
+  )
+})
+
+test('a login asks for the scopes the server challenged with, and keeps those granted before', async (t) => {
+  let first: string | undefined
+  const setup: SetUp = await setUp(t, {
+    answer: (token) => {
+      if (!token)
+        return new Response(null, {
+          status: 401,
+          headers: {
+            'www-authenticate': `${challenge(setup.as)}, scope="read"`,
+          },
+        })
+      first ??= token
+      if (token !== first) return undefined
+      return new Response(null, {
+        status: 403,
+        headers: {
+          'www-authenticate':
+            'Bearer error="insufficient_scope", scope="admin"',
+        },
+      })
+    },
+  })
+  setup.as.options.scopes = ['read', 'admin']
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  assert.deepEqual(
+    setup.opened.map((url) => new URL(url).searchParams.get('scope')),
+    ['read', 'admin read'],
+  )
+})
+
+test('an issuer configured that the resource does not name fails the login', async (t) => {
+  const setup = await setUp(t, {
+    settings: { issuer: 'https://other.example' },
+  })
+  await assert.rejects(
+    setup.fetch(setup.as.resource),
+    denied('loginFailed', /does not name the issuer https:\/\/other\.example/),
+  )
+  assert.equal(setup.opened.length, 0)
+})
+
+test('upstreamFetch signs in with one UpstreamAuth for every request', async (t) => {
+  const setup = await setUp(t)
+  const tokenDir = join(setup.dir, 'own')
+  const seen: (string | null)[] = []
+  const logs: string[] = []
+  const send: Fetch = async (_input, init = {}) => {
+    const header = new Headers(init.headers).get('authorization')
+    seen.push(header)
+    const token = header?.slice(7)
+    return token && setup.as.valid.has(token)
+      ? new Response('ok')
+      : new Response(null, {
+          status: 401,
+          headers: { 'www-authenticate': challenge(setup.as) },
+        })
+  }
+  const fetch = upstreamFetch(send, {
+    url: new URL(setup.as.resource),
+    headers: {},
+    logger: { info: () => {}, error: (...args) => logs.push(args.join(' ')) },
+    oauth: {
+      settings: { clientId: 'gw', loginMethod: 'device', loginWait: 1 },
+      problems: [],
+      server: 'remote',
+      tokenDir,
+    },
+  })
+  await assert.rejects(fetch(setup.as.resource), denied('loginRequired'))
+  for (let i = 0; i < 300 && !/ABCD-EFGH/.test(logs.join('')); i++)
+    await delay(10)
+  setup.as.approveDevices()
+  const storage = new FileOAuthStorage(tokenDir)
+  for (let i = 0; i < 500 && !(await storage.list('grant')).length; i++)
+    await delay(10)
+  assert.equal((await fetch(setup.as.resource)).status, 200)
+  // Known now: the next request carries the token from the start.
+  const before = seen.length
+  assert.equal((await fetch(setup.as.resource)).status, 200)
+  assert.equal(seen.length, before + 1)
+  assert.match(seen[before]!, /^Bearer /)
+})
+
+test('a refresh asks for the scopes configured when the server never said which it granted', async (t) => {
+  const setup = await setUp(t, { settings: { scopes: 'read' } })
+  await setup.fetch(setup.as.resource)
+  const kept = (await setup.storage.read(setup.record))!
+  const { scope: _, ...unsaid } = kept.value as GrantValue
+  await setup.storage.write(setup.record, unsaid, kept.generation)
+  setup.as.valid.clear()
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  const refresh = setup.as.requests.filter(
+    (one) => one.path === '/token' && one.body.includes('refresh_token'),
+  )
+  assert.equal(refresh.length, 1)
+  assert.equal(new URLSearchParams(refresh[0].body).get('scope'), 'read')
+})

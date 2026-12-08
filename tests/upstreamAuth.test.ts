@@ -1366,3 +1366,37 @@ test('a browser login is told to onLogin by its address alone', async (t) => {
   assert.equal(event.server, 'remote')
   assert.equal(event.url, opened[0])
 })
+
+test('a login the token store fails is a failure for now, and the next request signs in', async (t) => {
+  // A store whose next write of a login under way fails.
+  class Failing extends FileOAuthStorage {
+    failing = false
+    override async write(
+      record: OAuthRecord,
+      value: unknown,
+      expected: number,
+    ) {
+      if (this.failing && record.kind === 'pending') {
+        this.failing = false
+        throw new Error('no space left on device')
+      }
+      return super.write(record, value, expected)
+    }
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'upstream-auth-failing-'))
+  t.after(() => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+    } catch {}
+  })
+  const storage = new Failing(dir, { lock: { poll: 5 } })
+  const setup = await setUp(t, { storage })
+  storage.failing = true
+  await assert.rejects(
+    setup.fetch(setup.as.resource),
+    denied('loginFailed', /no space left on device/),
+  )
+  assert.equal(setup.opened.length, 0)
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  assert.equal(setup.opened.length, 1)
+})

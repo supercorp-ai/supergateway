@@ -59,6 +59,8 @@ export interface OAuthServerOptions {
   iss?: boolean
   /** The user turns the request down. */
   deny?: boolean
+  /** The request is answered with this error instead of a code. */
+  authorizeError?: string
   /** Scopes the server lists. */
   scopes?: string[]
   /** How long a device code lasts, in seconds (600 unless set). */
@@ -460,6 +462,8 @@ export async function startOAuthServer(
         return json(res, 400, { error: 'invalid_request' })
       const reply = new URLSearchParams()
       if (options.deny) reply.set('error', 'access_denied')
+      else if (options.authorizeError)
+        reply.set('error', options.authorizeError)
       else {
         const code = `code-${randomBytes(8).toString('hex')}`
         codes.set(code, {

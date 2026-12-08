@@ -1,5 +1,9 @@
 import type { AuthServer } from './oauthDiscovery.js'
-import { postJson, type OAuthRequestOptions } from './oauthHttp.js'
+import {
+  OAuthHttpError,
+  postJson,
+  type OAuthRequestOptions,
+} from './oauthHttp.js'
 import {
   OAuthConflictError,
   type OAuthRecord,
@@ -156,6 +160,11 @@ async function register(
     options,
   )
   const body = answer.body
+  // Busy or failing just then: the next login registers again.
+  if (answer.status === 429 || answer.status >= 500)
+    throw new OAuthHttpError(
+      `The authorization server ${server.issuer} could not register supergateway just then (status ${answer.status}); signing in again may work`,
+    )
   if (
     answer.status >= 300 ||
     typeof body?.client_id !== 'string' ||

@@ -15,6 +15,7 @@ import {
   type OAuthStorage,
 } from './oauthStorage.js'
 import { OAuthTokenError, type OAuthClientInfo } from './oauthTokens.js'
+import { OAuthLoginError } from './oauthLogin.js'
 import {
   identityOf,
   identityUrl,
@@ -481,7 +482,15 @@ export class ConnectPage {
     relay.set(state, site)
     started.done.then(
       () => this.settle(site, state, upstream.state, 'done'),
-      () => this.settle(site, state, upstream.state, 'failed'),
+      (error: unknown) =>
+        this.settle(
+          site,
+          state,
+          upstream.state,
+          'failed',
+          // Why, as the server said it: nothing of the gateway's own.
+          error instanceof OAuthLoginError ? error.message : undefined,
+        ),
     )
     redirect(res, started.url, [cookie(site, state, secret, this.limits)])
   }
@@ -493,16 +502,20 @@ export class ConnectPage {
     flow: string,
     state: string,
     outcome: SigninValue['outcome'],
+    failure?: string,
   ) {
     const relay = this.relays.get(state)
     relay?.delete(flow)
     if (relay?.size === 0) this.relays.delete(state)
-    await this.update(site, flow, (value) => ({ ...value, outcome })).catch(
-      (error: unknown) =>
-        this.logger.error(
-          `Connect page: ${site.server}: could not keep how a sign-in ended:`,
-          error,
-        ),
+    await this.update(site, flow, (value) => ({
+      ...value,
+      outcome,
+      ...(failure !== undefined && { failure }),
+    })).catch((error: unknown) =>
+      this.logger.error(
+        `Connect page: ${site.server}: could not keep how a sign-in ended:`,
+        error,
+      ),
     )
   }
 
@@ -552,6 +565,7 @@ export class ConnectPage {
       this.limits.holdFor,
     )
     const outcome = ended?.value.outcome
+    const failure = ended?.value.failure
     // Failed before it took this answer: it had given up waiting.
     if (outcome === 'failed' && !ended!.value.taken)
       return this.ended(res, flow, 400, { lines: [NOT_THIS] })
@@ -564,7 +578,7 @@ export class ConnectPage {
         : {
             lines: [
               outcome === 'failed'
-                ? `Signing in to ${site.server} did not complete. ${AGAIN}`
+                ? `Signing in to ${site.server} did not complete${failure ? `: ${failure}` : ''}. ${AGAIN}`
                 : `Signing in to ${site.server} is taking a while. Try your client again in a moment.`,
             ],
           },
@@ -975,6 +989,8 @@ interface SigninValue extends LinkValue {
   answered?: true
   /** How the login ended. */
   outcome?: 'done' | 'failed'
+  /** Why it failed, as the server's login said. */
+  failure?: string
 }
 
 type Kept = LinkValue

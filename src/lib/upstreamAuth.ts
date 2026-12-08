@@ -112,6 +112,9 @@ export class UpstreamAuth {
   private readonly perUser: boolean
   // The user was sent their link, and has sent no working token since.
   private linked = false
+  // Why the user's last sign-in failed, for them alone: said with their
+  // next link, until a login of theirs starts again.
+  private lastFailed?: string
 
   constructor(private readonly options: UpstreamAuthOptions) {
     const { oauth, headers } = options
@@ -354,6 +357,7 @@ export class UpstreamAuth {
   // waiting for it, and its outcome is kept for the next.
   private login(found: Discovered, challenge: Challenge): Running {
     if (this.running) return this.running
+    this.lastFailed = undefined
     let prompted!: (prompt: LoginPrompt | undefined) => void
     let failed!: (error: unknown) => void
     const running: Running = {
@@ -436,11 +440,16 @@ export class UpstreamAuth {
       })
     } catch (error) {
       // Refused, or not possible with this server: another login would
-      // only repeat it. Anything else may go next time. A user's login
-      // fails for them alone, unless the gateway's configuration failed
-      // it: that is the server's, for every user.
+      // only repeat it. Anything else may go next time, and so may what
+      // came back in the redirect: any client given the address could have
+      // written that. A user's login fails for them alone, said with their
+      // next link, unless the gateway's configuration failed it: that is
+      // the server's, for every user.
       if (error instanceof OAuthLoginError && !this.perUser) {
-        if (error.failure === 'refused' || error.failure === 'unsupported')
+        if (
+          !error.redirected &&
+          (error.failure === 'refused' || error.failure === 'unsupported')
+        )
           this.failedFor = this.failure(error).denial
       } else if (
         error instanceof OAuthLoginError &&
@@ -453,6 +462,8 @@ export class UpstreamAuth {
             `signing in fails for every user, as the gateway is configured: ${error.message}`,
           ).denial,
         )
+      else if (this.perUser)
+        this.lastFailed = error instanceof Error ? error.message : String(error)
       throw error
     }
   }
@@ -635,9 +646,12 @@ export class UpstreamAuth {
         principal: user.id,
       })
     }
+    const failed = this.lastFailed
+      ? ` (your last sign-in failed: ${this.lastFailed})`
+      : ''
     return new LoginDenialError({
       reason: 'loginRequired',
-      message: `Login required: sign in to ${issuer} for ${oauth.server} with your own account: open ${link.url}`,
+      message: `Login required${failed}: sign in to ${issuer} for ${oauth.server} with your own account: open ${link.url}`,
       url: link.url,
       expiresAt,
       server: oauth.server,
@@ -726,14 +740,19 @@ const CONFIGURATION = new Set([
   'invalid_scope',
 ])
 
-// Whether the gateway's configuration failed a login. `invalid_client` is
+// Whether the gateway's configuration failed a login, as its settings, the
+// server's metadata, or the server's own answer to the gateway proved it:
+// never what came back in the redirect (whoever holds the sign-in could
+// have written that), nor what may pass (`failed`). `invalid_client` is
 // only for a client the operator set (`clientId`): one the gateway
 // registered is forgotten then, and the next login registers again.
 const configuration = (error: OAuthLoginError, clientSet: boolean) =>
-  error.failure === 'unsupported' ||
-  (error.serverError !== undefined &&
-    CONFIGURATION.has(error.serverError) &&
-    (clientSet || error.serverError !== 'invalid_client'))
+  !error.redirected &&
+  (error.failure === 'unsupported' ||
+    (error.failure === 'refused' &&
+      error.serverError !== undefined &&
+      CONFIGURATION.has(error.serverError) &&
+      (clientSet || error.serverError !== 'invalid_client')))
 
 // Waits `ms`; rejected with the reason once `signal` aborts.
 const pause = (ms: number, signal: AbortSignal | undefined) =>

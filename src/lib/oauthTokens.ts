@@ -62,15 +62,19 @@ export type TokenFailure =
   | 'denied'
 
 export class OAuthTokenError extends Error {
+  /** The HTTP status the server answered with, if it answered. */
+  readonly status?: number
+
   constructor(
     readonly failure: TokenFailure,
     message: string,
     /** The server's own `error` code, as sent, if it sent one. */
     readonly serverError?: string,
-    options?: ErrorOptions,
+    options?: ErrorOptions & { status?: number },
   ) {
     super(message, options)
     this.name = 'OAuthTokenError'
+    this.status = options?.status
   }
 }
 
@@ -320,7 +324,9 @@ function failIfError(answer: OAuthResponse, what: string) {
       : ''
   const said = code ? `${code}${description}` : `status ${answer.status}`
   const message = `The ${what} at ${answer.url.origin} was refused (${said})`
-  throw new OAuthTokenError(failureOf(code, answer.status), message, code)
+  throw new OAuthTokenError(failureOf(code, answer.status), message, code, {
+    status: answer.status,
+  })
 }
 
 function failureOf(code: string | undefined, status: number): TokenFailure {

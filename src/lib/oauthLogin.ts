@@ -155,7 +155,9 @@ export interface LoginResult {
  * Why a login did not complete:
  * - `denied`: the user (or the server for them) turned it down;
  * - `refused`: the server refused a request of the login's;
- * - `failed`: something could not be reached, stored or listened on;
+ * - `failed`: something could not be reached, stored or listened on, or
+ *   the server could not answer just then (a 5xx, 429, or its
+ *   `server_error` or `temporarily_unavailable`): it may pass;
  * - `expired`: the device code ran out before it was approved;
  * - `timeout`: nobody completed it in time (it can be resumed for a while);
  * - `cancelled`: stopped by the caller;
@@ -176,15 +178,22 @@ export type LoginFailure =
   | 'mismatch'
 
 export class OAuthLoginError extends Error {
+  /**
+   * The failure came back in the redirect, as the user's browser delivered
+   * it: whoever holds the sign-in could have written it.
+   */
+  readonly redirected: boolean
+
   constructor(
     readonly failure: LoginFailure,
     message: string,
     /** The server's own `error` code, as sent, if it sent one. */
     readonly serverError?: string,
-    options?: ErrorOptions,
+    options?: ErrorOptions & { redirected?: boolean },
   ) {
     super(message, options)
     this.name = 'OAuthLoginError'
+    this.redirected = options?.redirected ?? false
   }
 }
 
@@ -458,6 +467,10 @@ interface CodeFlow extends Flow {
 // (the answer is pasted back).
 type Listener = Callback & { listening: boolean }
 
+// What an authorization server answers the redirect with when it cannot
+// sign anyone in just then (RFC 6749 §4.1.2.1): the next login may work.
+const PASSING = new Set(['server_error', 'temporarily_unavailable'])
+
 async function codeLogin(run: Run): Promise<LoginResult> {
   const { context } = run
   const { server } = context
@@ -503,9 +516,14 @@ async function codeLogin(run: Run): Promise<LoginResult> {
       if (error !== null) {
         const said = describe(params.get('error_description'))
         throw new OAuthLoginError(
-          error === 'access_denied' ? 'denied' : 'refused',
+          error === 'access_denied'
+            ? 'denied'
+            : PASSING.has(error)
+              ? 'failed'
+              : 'refused',
           `The authorization server ${server.issuer} did not sign you in (${error}${said})`,
           error,
+          { redirected: true },
         )
       }
       // RFC 9207: an answer from another server (a mix-up) is refused.
@@ -520,6 +538,8 @@ async function codeLogin(run: Run): Promise<LoginResult> {
         throw new OAuthLoginError(
           'refused',
           `The sign-in came back from ${server.issuer} without a code`,
+          undefined,
+          { redirected: true },
         )
       return {
         grant_type: 'authorization_code',
@@ -993,12 +1013,14 @@ async function letGo(run: Run, flow: Flow) {
 // they are.
 function asLoginError(error: unknown) {
   if (error instanceof OAuthTokenError) {
+    // Busy or failing just then, whatever error it names: it may pass.
+    const passing =
+      error.failure === 'transient' ||
+      error.failure === 'unknown' ||
+      error.status === 429 ||
+      (error.status ?? 0) >= 500
     const failure: LoginFailure =
-      error.failure === 'denied'
-        ? 'denied'
-        : error.failure === 'transient' || error.failure === 'unknown'
-          ? 'failed'
-          : 'refused'
+      error.failure === 'denied' ? 'denied' : passing ? 'failed' : 'refused'
     return new OAuthLoginError(failure, error.message, error.serverError, {
       cause: error,
     })

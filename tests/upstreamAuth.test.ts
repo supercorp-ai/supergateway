@@ -329,6 +329,42 @@ test('the server failing to answer is not a lasting failure', async (t) => {
   })
   await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
   assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  // Nor its registration endpoint, busy or failing just then.
+  for (const status of [429, 503]) {
+    const registering = await setUp(t, {
+      settings: { clientId: undefined },
+      as: { registrationChange: () => ({ status, body: {} }) },
+    })
+    await assert.rejects(
+      registering.fetch(registering.as.resource),
+      denied('loginFailed', /could not register supergateway just then/),
+    )
+    registering.as.options.registrationChange = undefined
+    assert.equal((await registering.fetch(registering.as.resource)).status, 200)
+  }
+  // Nor its answer to the redirect, that it could not sign anyone in then.
+  for (const error of ['server_error', 'temporarily_unavailable']) {
+    const answering = await setUp(t, { as: { authorizeError: error } })
+    await assert.rejects(
+      answering.fetch(answering.as.resource),
+      denied('loginFailed', new RegExp(error)),
+    )
+    answering.as.options.authorizeError = undefined
+    assert.equal((await answering.fetch(answering.as.resource)).status, 200)
+  }
+})
+
+test('a refusal that came back in the redirect is not a lasting failure: any client given the address could have sent it', async (t) => {
+  for (const error of ['invalid_scope', 'unauthorized_client']) {
+    const setup = await setUp(t, { as: { authorizeError: error } })
+    await assert.rejects(
+      setup.fetch(setup.as.resource),
+      denied('loginFailed', new RegExp(`did not sign you in \\(${error}\\)`)),
+    )
+    setup.as.options.authorizeError = undefined
+    assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+    assert.equal(setup.opened.length, 2)
+  }
 })
 
 test('browsers stop opening after three logins nobody completed, until one does', async (t) => {

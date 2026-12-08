@@ -1180,6 +1180,37 @@ test(
   },
 )
 
+// `name`'s browser, through their link's page and the issuer, sent on to
+// the server's authorization server, where their login waits.
+const toServer = async (setup: Setup, name: string, link: string) => {
+  const browser = setup.browser(name)
+  await (await browser.request(link)).text()
+  const posted = await browser.request(link, {
+    method: 'POST',
+    headers: { origin: BASE },
+  })
+  const atIssuer = await browser.request(posted.headers.get('location')!)
+  const proven = await browser.request(atIssuer.headers.get('location')!)
+  const upstream = new URL(proven.headers.get('location')!)
+  assert.equal(upstream.origin, setup.as.origin)
+  return { browser, upstream }
+}
+
+// Back from the server's authorization server, which says `error`.
+const backWith = async (
+  setup: Setup,
+  name: string,
+  link: string,
+  error: string,
+) => {
+  const { browser, upstream } = await toServer(setup, name, link)
+  const back = new URL(`${BASE}/.supergateway/oauth/callback`)
+  back.searchParams.set('error', error)
+  back.searchParams.set('state', upstream.searchParams.get('state')!)
+  back.searchParams.set('iss', setup.as.issuer)
+  return browser.follow(back.href)
+}
+
 test(
   'an error the server sends back to the gateway fails that login alone: the next request is sent a new link',
   options,
@@ -1187,24 +1218,97 @@ test(
     const setup = await setUp(t, perUser('stateless'))
     const alice = await setup.tokenOf('alice')
     const link = linkOf(await whoami(setup, 'stateless', alice))
-    const browser = setup.browser('alice')
-    await (await browser.request(link)).text()
-    const posted = await browser.request(link, {
-      method: 'POST',
-      headers: { origin: BASE },
-    })
-    const atIssuer = await browser.request(posted.headers.get('location')!)
-    const proven = await browser.request(atIssuer.headers.get('location')!)
-    const upstream = new URL(proven.headers.get('location')!)
-    assert.equal(upstream.origin, setup.as.origin)
-    const back = new URL(`${BASE}/.supergateway/oauth/callback`)
-    back.searchParams.set('error', 'temporarily_unavailable')
-    back.searchParams.set('state', upstream.searchParams.get('state')!)
-    back.searchParams.set('iss', setup.as.issuer)
-    const visit = await browser.follow(back.href)
+    const visit = await backWith(
+      setup,
+      'alice',
+      link,
+      'temporarily_unavailable',
+    )
     assert.equal(visit.response.status, 502, visit.body)
     const again = linkOf(await whoami(setup, 'stateless', alice))
     await setup.browser('alice').connect(again)
+    assert.deepEqual(await whoami(setup, 'stateless', alice), {
+      text: 'alice@up',
+    })
+  },
+)
+
+test(
+  'what comes back in the redirect fails that user’s sign-in alone, whatever it says, and is said with their next link',
+  options,
+  async (t) => {
+    // A request waits for a login under way this long.
+    const setup = await setUp(
+      t,
+      perUser('stateless', {
+        oauth: { tokenSharing: 'user', loginWait: 2000 },
+      }),
+    )
+    const alice = await setup.tokenOf('alice')
+    const bob = await setup.tokenOf('bob')
+    // Errors that, from the server itself, would be the gateway's
+    // configuration's: from the redirect, anyone holding the sign-in could
+    // have written them (here, Bob, at his own sign-in).
+    for (const error of [
+      'invalid_scope',
+      'unauthorized_client',
+      'unsupported_response_type',
+    ]) {
+      const his = linkOf(await whoami(setup, 'stateless', bob))
+      const visit = await backWith(setup, 'bob', his, error)
+      assert.equal(visit.response.status, 502, visit.body)
+      assert.match(visit.body, new RegExp(error))
+      // Alice is still sent her link.
+      linkOf(await whoami(setup, 'stateless', alice))
+      // Bob is sent a new one, told why the last failed.
+      const told = await whoami(setup, 'stateless', bob)
+      assert.notEqual(linkOf(told), his)
+      assert.match(
+        told.error!.message,
+        new RegExp(
+          `Login required \\(your last sign-in failed: The authorization server .* did not sign you in \\(${error}\\)\\): sign in to `,
+        ),
+      )
+    }
+    assert.deepEqual(setup.gateway.status().servers[0].logins, {
+      remote: {
+        state: 'perUser',
+        users: { total: 2, authorized: 0, refreshing: 0, loginRequired: 2 },
+      },
+    })
+    // Once he starts again, the failure is no longer said.
+    const last = linkOf(await whoami(setup, 'stateless', bob))
+    await toServer(setup, 'bob', last)
+    const meanwhile = await whoami(setup, 'stateless', bob)
+    linkOf(meanwhile)
+    assert.doesNotMatch(meanwhile.error!.message, /last sign-in failed/)
+    await setup.browser('bob').connect(linkOf(meanwhile))
+    assert.deepEqual(await whoami(setup, 'stateless', bob), { text: 'bob@up' })
+  },
+)
+
+test(
+  'a registration the server could not make just then fails that sign-in alone',
+  options,
+  async (t) => {
+    const setup = await setUp(t, perUser('stateless'))
+    const alice = await setup.tokenOf('alice')
+    const link = linkOf(await whoami(setup, 'stateless', alice))
+    setup.as.options.registrationChange = () => ({
+      status: 503,
+      body: { error: 'temporarily_unavailable' },
+    })
+    const visit = await setup.browser('alice').connect(link)
+    assert.equal(visit.response.status, 502, visit.body)
+    // Not for good, and not for anyone else.
+    linkOf(await whoami(setup, 'stateless', await setup.tokenOf('bob')))
+    const told = await whoami(setup, 'stateless', alice)
+    assert.match(
+      told.error!.message,
+      /your last sign-in failed: The authorization server .* could not register supergateway just then \(status 503\)/,
+    )
+    setup.as.options.registrationChange = undefined
+    await setup.browser('alice').connect(linkOf(told))
     assert.deepEqual(await whoami(setup, 'stateless', alice), {
       text: 'alice@up',
     })

@@ -368,7 +368,9 @@ test('a kept copy listed but never found is passed over', async (t) => {
   const storage = new FileOAuthStorage(directory(t))
   await storage.write(grant, tokens, 0)
   phantom = `${baseIn(storage.dir).slice(storage.dir.length + 1)}.9.unsaved`
-  assert.deepEqual(await storage.read(grant), { value: tokens, generation: 1 })
+  // Read by a process that has not written it: the directory is listed.
+  const reader = new FileOAuthStorage(storage.dir)
+  assert.deepEqual(await reader.read(grant), { value: tokens, generation: 1 })
 })
 
 test('a record is on disk before it is put in place, and its name is on disk before the save returns', async (t) => {
@@ -407,7 +409,9 @@ test('at one generation, the record put in place wins in whatever order the dire
     `${base}.2.unsaved`,
     readFileSync(`${base}.2.json`, 'utf8').replace('"a2"', '"stale"'),
   )
-  assert.deepEqual(await storage.read(grant), { value: rotated, generation: 2 })
+  // Read by a process that has not written it: the directory is listed.
+  const reader = new FileOAuthStorage(storage.dir)
+  assert.deepEqual(await reader.read(grant), { value: rotated, generation: 2 })
 })
 
 test('on a file system without links, each generation is created whole by one writer only', async (t) => {

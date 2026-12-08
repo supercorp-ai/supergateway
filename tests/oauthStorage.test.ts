@@ -27,6 +27,7 @@ import {
   RACES,
   racing,
   recordId,
+  tokenDirOf,
   type OAuthRecord,
 } from '../src/lib/oauthStorage.js'
 
@@ -94,6 +95,19 @@ test('tokens live in the user’s own config directory unless told otherwise', (
   )
   // With nothing said, this process's own environment and home.
   assert.match(defaultOAuthDir(), /supergateway[\\/]oauth$/)
+})
+
+test('the token directory is the one configured, else SUPERGATEWAY_TOKEN_DIR, else the default', (t) => {
+  const was = process.env.SUPERGATEWAY_TOKEN_DIR
+  t.after(() => {
+    if (was === undefined) delete process.env.SUPERGATEWAY_TOKEN_DIR
+    else process.env.SUPERGATEWAY_TOKEN_DIR = was
+  })
+  process.env.SUPERGATEWAY_TOKEN_DIR = '/from-env'
+  assert.equal(tokenDirOf('/configured'), '/configured')
+  assert.equal(tokenDirOf(undefined), '/from-env')
+  delete process.env.SUPERGATEWAY_TOKEN_DIR
+  assert.equal(tokenDirOf(undefined), defaultOAuthDir())
 })
 
 test('each write is the next generation, read back by the same record in any field order', async (t) => {

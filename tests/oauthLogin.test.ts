@@ -1855,26 +1855,51 @@ test('a registration that cannot be let go after a timeout still reports the tim
   assert.equal((await storage.list('client')).length, 1)
 })
 
-test('a device login kept for another resource is started anew', async (t) => {
+test('a device login kept for another resource, or by a client no longer the one, is started anew', async (t) => {
   const { login } = await polling(t, 'device-resource')
-  const setup = await setUp(t, {}, { method: 'device', timeout: 100 })
-  await assert.rejects(login(setup.context))
-  const kept = (await setup.storage.read(setup.pending))!
-  const value = kept.value as PendingValue
-  await setup.storage.write(
-    setup.pending,
-    { ...value, resource: 'https://elsewhere.example/mcp' },
-    kept.generation,
-  )
-  setup.context.timeout = undefined
-  setup.prompts.length = 0
-  setup.context.onPrompt = (prompt) => {
-    setup.prompts.push(prompt)
-    setup.as.approveDevices()
+  for (const [options, change, otherwise] of [
+    [
+      {},
+      { clientSettings: { clientId: 'gw' } },
+      { resource: 'https://elsewhere.example/mcp' },
+    ],
+    // A client registered, not configured: known only under the lock.
+    [
+      { clients: {} },
+      { clientSettings: {} },
+      { clientId: 'registered-before' },
+    ],
+  ] as const) {
+    const setup = await setUp(t, options, { method: 'device', ...change })
+    // Left once shown, its record kept.
+    const shown = setup.context.onPrompt
+    const controller = new AbortController()
+    setup.context.signal = controller.signal
+    setup.context.onPrompt = (prompt) => {
+      shown(prompt)
+      controller.abort()
+    }
+    await assert.rejects(login(setup.context))
+    setup.context.signal = undefined
+    const kept = (await setup.storage.read(setup.pending))!
+    await setup.storage.write(
+      setup.pending,
+      { ...(kept.value as PendingValue), ...otherwise },
+      kept.generation,
+    )
+    setup.prompts.length = 0
+    setup.context.onPrompt = (prompt) => {
+      setup.prompts.push(prompt)
+      setup.as.approveDevices()
+    }
+    await login(setup.context)
+    assert.equal(setup.prompts.length, 1)
+    assert.equal(setup.prompts[0].resumed, false)
+    assert.equal(
+      setup.as.requests.filter((one) => one.path.endsWith('/device')).length,
+      2,
+    )
   }
-  await login(setup.context)
-  assert.equal(setup.prompts.length, 1)
-  assert.equal(setup.prompts[0].resumed, false)
 })
 
 test('the redirect’s host can be an address, and the listener somewhere else', async (t) => {

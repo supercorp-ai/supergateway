@@ -15,6 +15,7 @@ import type { HealthCheck } from './lib/serverHealth.js'
 import type { ListenerOptions } from './lib/listenHost.js'
 import { orExit } from './exits.js'
 import type { Mount } from './lib/serve.js'
+import type { InboundJwt } from './lib/inboundAuth.js'
 import { stdioToSseMount } from './gateways/stdioToSse.js'
 import { stdioToWsMount } from './gateways/stdioToWs.js'
 import { stdioToStatefulStreamableHttpMount } from './gateways/stdioToStatefulStreamableHttp.js'
@@ -22,8 +23,12 @@ import { stdioToStatelessStreamableHttpMount } from './gateways/stdioToStateless
 
 // What a listening gateway takes beyond the command line, once checked:
 // `host` is the address `--host` names, or undefined for every interface, and
-// `apiKeys` is empty when no source gives a key, so authentication is off.
-export type Listening = Omit<ListenerOptions, 'port'> & { apiKeys: string[] }
+// `apiKeys` is empty when no source gives a key, and `jwt` is left out
+// without one; with neither, authentication is off.
+export type Listening = Omit<ListenerOptions, 'port'> & {
+  apiKeys: string[]
+  jwt?: InboundJwt
+}
 
 // A config file can start a server without a shell (`command` + `args`), or
 // with its own environment and directory; it puts that here in place of the
@@ -150,6 +155,7 @@ const listenerArgs = (
   {
     host,
     apiKeys,
+    jwt,
     path,
     warnUnauthenticated,
     warnBrowsers,
@@ -171,6 +177,7 @@ const listenerArgs = (
       healthEndpoints: argv.healthEndpoint as string[],
       healthCheck: argv.healthCheck as HealthCheck,
       apiKeys,
+      jwt,
       // A config file's URL limits: none from a command line.
       limits: (argv.limits ?? {}) as UrlLimits,
     },

@@ -16,6 +16,7 @@ import {
   pathText,
 } from './configValues.js'
 import { paths, routePath } from './configPaths.js'
+import { readJwt } from './jwtSettings.js'
 import { VALID_NAME } from '../lib/toolNames.js'
 import type { HealthCheck } from '../lib/serverHealth.js'
 
@@ -105,6 +106,7 @@ export const ENDPOINT_READERS: Readers<EndpointOptions> = {
     return keys
   },
   apiKeyFile: text,
+  jwt: readJwt,
   stateful: boolean,
   sessionTimeout: (value, path, fail) => integer(value, path, fail, 1),
   protocolVersion: text,

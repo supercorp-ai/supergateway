@@ -22,6 +22,11 @@ import {
 } from '../lib/processSupply.js'
 import { modernRelayFor } from '../lib/modernHttp.js'
 import { streamableHttpApp } from '../lib/streamableHttpApp.js'
+import {
+  type InboundJwt,
+  guardedMount,
+  jwtGuardOf,
+} from '../lib/inboundAuth.js'
 import express from 'express'
 import { spawn } from 'child_process'
 import { StatelessRequest } from './statelessRequest.js'
@@ -36,6 +41,8 @@ interface StdioToStreamableHttpOptions extends ListenerOptions {
   headers: Record<string, string>
   // The keys a client must present; none, or left out, means no check.
   apiKeys?: string[]
+  /** The access tokens a client may present instead, from a `jwt`. */
+  jwt?: InboundJwt
   protocolVersion: string
 }
 
@@ -75,9 +82,12 @@ export function stdioToStatelessStreamableHttpMount(
     healthCheck,
     headers,
     apiKeys = [],
+    jwt,
     path = '/',
     protocolVersion,
   } = args
+
+  const guard = jwtGuardOf(apiKeys, jwt, logger)
 
   announceGateway(logger, {
     headers,
@@ -92,6 +102,7 @@ export function stdioToStatelessStreamableHttpMount(
     healthEndpoints,
     healthCheck,
     apiKeys,
+    jwt,
   })
 
   const children = new OwnedChildProcesses(logger, args.hooks?.processExit)
@@ -109,9 +120,11 @@ export function stdioToStatelessStreamableHttpMount(
   const app = streamableHttpApp(express, cors, {
     headers,
     corsOrigin,
+    exposedHeaders: [],
     healthEndpoints,
     health,
     apiKeys,
+    guard,
     logger,
   })
 
@@ -186,5 +199,6 @@ export function stdioToStatelessStreamableHttpMount(
     close: async () => {
       await Promise.all([modern?.close(), children.close()])
     },
+    ...guardedMount(guard),
   }
 }

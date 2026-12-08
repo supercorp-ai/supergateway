@@ -17,6 +17,11 @@ import { pooledHealth, prepareSupplies } from '../lib/processSupply.js'
 import type { UrlLimits } from '../config/cliForEntry.js'
 import { modernRelayFor } from '../lib/modernHttp.js'
 import { streamableHttpApp } from '../lib/streamableHttpApp.js'
+import {
+  type InboundJwt,
+  guardedMount,
+  jwtGuardOf,
+} from '../lib/inboundAuth.js'
 import express from 'express'
 import { spawn } from 'child_process'
 import { StatefulSessions } from './statefulSessions.js'
@@ -33,6 +38,8 @@ interface StdioToStreamableHttpOptions extends ListenerOptions {
   headers: Record<string, string>
   // The keys a client must present; none, or left out, means no check.
   apiKeys?: string[]
+  /** The access tokens a client may present instead, from a `jwt`. */
+  jwt?: InboundJwt
   sessionTimeout: number | null
 }
 
@@ -72,9 +79,12 @@ export function stdioToStatefulStreamableHttpMount(
     healthCheck,
     headers,
     apiKeys = [],
+    jwt,
     path = '/',
     sessionTimeout,
   } = args
+
+  const guard = jwtGuardOf(apiKeys, jwt, logger)
 
   announceGateway(logger, {
     headers,
@@ -86,6 +96,7 @@ export function stdioToStatefulStreamableHttpMount(
     healthEndpoints,
     healthCheck,
     apiKeys,
+    jwt,
   })
   logger.info(
     `  - Session timeout: ${sessionTimeout ? `${sessionTimeout}ms` : 'disabled'}`,
@@ -110,6 +121,7 @@ export function stdioToStatefulStreamableHttpMount(
     healthEndpoints,
     health,
     apiKeys,
+    guard,
     logger,
   })
 
@@ -148,5 +160,6 @@ export function stdioToStatefulStreamableHttpMount(
     close: async () => {
       await Promise.all([modern?.close(), children.close()])
     },
+    ...guardedMount(guard),
   }
 }

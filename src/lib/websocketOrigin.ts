@@ -2,6 +2,7 @@ import type { CorsOptions } from 'cors'
 import type { VerifyClientCallbackAsync } from 'ws'
 import type { Logger } from '../types.js'
 import { verifyApiKey } from './apiKey.js'
+import type { JwtGuard } from './inboundAuth.js'
 import {
   corsAllows,
   crossSiteRefusal,
@@ -14,31 +15,36 @@ import {
 const JSON_TYPE = { 'Content-Type': 'application/json' }
 
 /**
- * The check on a WebSocket upgrade: the API key, as before, then `--cors`.
+ * The check on a WebSocket upgrade: the API key (or, with `jwt`, the key or
+ * an access token), as before, then `--cors`.
  *
  * A browser sends `Origin` on a WebSocket handshake but applies no CORS to
  * it, so `--cors` is checked here: an upgrade with an `Origin` that `--cors`
  * lists none of is refused with 403.
  *
- * Without a key, two more refusals, both only for a browser's upgrade that
- * arrived on loopback (browserGuard.ts): DNS rebinding, and, without
- * `--cors` either, a page on another site.
+ * Without a key or `jwt`, two more refusals, both only for a browser's
+ * upgrade that arrived on loopback (browserGuard.ts): DNS rebinding, and,
+ * without `--cors` either, a page on another site.
  *
  * A client that sends no `Origin` (every client that is not a browser) is
- * never refused by origin. Without `--cors` or a key, each web page origin
- * that connects is logged once, so an operator can see who uses the gateway.
+ * never refused by origin. Without `--cors`, a key or `jwt`, each web page
+ * origin that connects is logged once, so an operator can see who uses the
+ * gateway.
  */
 export function verifyWebSocket(
   corsOrigin: CorsOptions['origin'],
   apiKeys: string[],
   logger: Logger,
+  /** The server's access token check, if it has a `jwt`: key or token. */
+  guard?: JwtGuard,
 ): VerifyClientCallbackAsync {
-  const key = verifyApiKey(apiKeys, logger)
+  const key = guard?.verifyClient ?? verifyApiKey(apiKeys, logger)
+  const authenticated = apiKeys.length > 0 || guard !== undefined
   // corsOrigin.ts lists strings and expressions; `true` is never one of them.
   const listed = Array.isArray(corsOrigin)
     ? (corsOrigin as (string | RegExp)[])
     : undefined
-  const unprotected = !corsOrigin && apiKeys.length === 0
+  const unprotected = !corsOrigin && !authenticated
   const seen = new Set<string>()
   const told = new Set<string>()
   const once = (line: string) => {
@@ -49,10 +55,9 @@ export function verifyWebSocket(
   const byOrigin: VerifyClientCallbackAsync = ({ req }, done) => {
     const { origin } = req.headers
     if (origin === undefined) return done(true)
-    const rebound =
-      apiKeys.length === 0
-        ? rebindingRefusal(req, { cors: corsOrigin })
-        : undefined
+    const rebound = authenticated
+      ? undefined
+      : rebindingRefusal(req, { cors: corsOrigin })
     if (rebound !== undefined) {
       once(rebindingLog(rebound))
       return done(false, 403, FORBIDDEN_HOST, JSON_TYPE)

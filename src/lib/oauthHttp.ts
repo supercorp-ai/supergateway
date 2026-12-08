@@ -1,5 +1,5 @@
-import { isIP } from 'node:net'
 import { getVersion } from './getVersion.js'
+import { isLoopback } from './loopbackHost.js'
 
 /**
  * Every request OAuth makes on its own (discovery, registration, tokens,
@@ -62,13 +62,7 @@ const MAX_REDIRECTS = 5
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
 const POST_REDIRECTS = new Set([307, 308])
 
-/** Whether a host name is this machine: 127/8, ::1 or localhost. */
-export function isLoopback(hostname: string) {
-  const host = hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '')
-  if (host.toLowerCase() === 'localhost') return true
-  if (isIP(host) === 4) return host.startsWith('127.')
-  return isIP(host) === 6 && host === '::1'
-}
+export { isLoopback }
 
 /**
  * The URL, if OAuth may use it for `what`: absolute, https or loopback http,

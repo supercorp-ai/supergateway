@@ -400,6 +400,9 @@ test('an ID token is refused, said outright or by what only it carries', async (
   await idToken({ typ: 'id_token+jwt' })
   await idToken({ typ: 'application/ID_TOKEN+JWT' })
   await idToken({ typ: 'JWT' }, { typ: 'ID' })
+  await idToken({ typ: 'JWT' }, { typ: 'id', nonce: 'n' })
+  // A typ claim that is no string says nothing: the nonce decides.
+  await idToken({ typ: 'JWT' }, { typ: ['Bearer'], nonce: 'n' })
   await idToken({}, { token_use: 'id' })
   await idToken({ typ: 'at+jwt' }, { typ: 'ID' })
   await idToken({ typ: 'at+jwt' }, { token_use: 'id' })
@@ -413,6 +416,10 @@ test('an ID token is refused, said outright or by what only it carries', async (
   // Keycloak's access tokens may carry the nonce: each way a token says it
   // is an access token is taken at its word.
   await accessToken({ typ: 'JWT' }, { typ: 'Bearer', nonce: 'n' })
+  // Keycloak's claim in any case, and DPoP for a token bound to a key.
+  await accessToken({ typ: 'JWT' }, { typ: 'bearer', nonce: 'n' })
+  await accessToken({ typ: 'JWT' }, { typ: 'DPoP', nonce: 'n' })
+  await accessToken({ typ: 'JWT' }, { typ: 'dpop', at_hash: 'h' })
   await accessToken({ typ: 'application/at+jwt' }, { nonce: 'n' })
   await accessToken({}, { token_use: 'access', nonce: 'n' })
   // Real providers' access tokens, as each documents them. Entra v2: header

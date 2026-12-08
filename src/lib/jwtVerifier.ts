@@ -385,13 +385,13 @@ function isService(payload: JWTPayload) {
  *
  * Said outright, an ID token is refused however else it is marked: the
  * header's `typ` `id_token+jwt` (RFC 8725 §3.11 explicit typing),
- * Keycloak's `typ` claim `ID`, Cognito's `token_use` `id`.
+ * Keycloak's `typ` claim `ID` (in any case), Cognito's `token_use` `id`.
  *
  * Else what only an ID token carries: the login's `nonce`, and the hashes
  * of what came with it (`at_hash`, `c_hash`, `s_hash`; OpenID Connect Core
  * §3.1.3.6, §3.3.2.11). Unless the token says it is an access token: the
- * header's `typ` `at+jwt` (RFC 9068), Keycloak's `typ` `Bearer`, Cognito's
- * `token_use` `access`, since Keycloak before 25 (and later, with its
+ * header's `typ` `at+jwt` (RFC 9068), Keycloak's `typ` `Bearer` or `DPoP`,
+ * Cognito's `token_use` `access`, since Keycloak before 25 (and later, with its
  * "nonce backwards compatible" mapper) copies `nonce` into access tokens.
  *
  * Not refused, since real access tokens have them: a header `typ` other
@@ -399,9 +399,10 @@ function isService(payload: JWTPayload) {
  * `JWT` unless its RFC 9068 profile is chosen), and an `aud` that is a
  * client id; nor anything in the header but `typ` (Microsoft Graph's
  * tokens have a header `nonce`). An ID token marked by none of these
- * (Entra's without a nonce, Google's for a service) passes, as before:
- * only an API registered apart from the clients users sign in to keeps
- * every ID token out by its `audience`.
+ * (Entra's without a nonce, Google's for a service) passes, as before.
+ * Every ID token is kept out by `requiredScopes`, since an ID token
+ * carries no `scope` or `scp`, or by an `audience` that is an API
+ * registered apart from the clients users sign in to.
  */
 function idToken(typ: unknown, payload: JWTPayload) {
   // A media type, in any case, "application/" left out or not (RFC 7515
@@ -410,15 +411,15 @@ function idToken(typ: unknown, payload: JWTPayload) {
     typeof typ === 'string'
       ? typ.toLowerCase().replace(/^application\//, '')
       : undefined
-  if (
-    type === 'id_token+jwt' ||
-    payload.typ === 'ID' ||
-    payload.token_use === 'id'
-  )
+  // Keycloak's claim, in any case: `DPoP` for a token bound to a key.
+  const claimed =
+    typeof payload.typ === 'string' ? payload.typ.toLowerCase() : undefined
+  if (type === 'id_token+jwt' || claimed === 'id' || payload.token_use === 'id')
     return true
   const access =
     type === 'at+jwt' ||
-    payload.typ === 'Bearer' ||
+    claimed === 'bearer' ||
+    claimed === 'dpop' ||
     payload.token_use === 'access'
   return (
     !access &&

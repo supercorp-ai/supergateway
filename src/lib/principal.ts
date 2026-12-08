@@ -25,7 +25,10 @@ export interface Principal {
   readonly type: 'user' | 'service' | 'anonymous' | (string & {})
   /** The token's `iss`. */
   readonly issuer: string
-  /** Its `sub`: unique only per issuer. */
+  /**
+   * Its `sub`, or the claim `jwt.principalClaim` names users by: unique
+   * only per issuer.
+   */
   readonly subject: string
   /** The token's claims, as verified. */
   readonly claims?: Readonly<Record<string, unknown>>

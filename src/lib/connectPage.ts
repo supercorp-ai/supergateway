@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { OidcSettings } from '../config/jwtSettings.js'
+import type { OidcSettings, PrincipalClaims } from '../config/jwtSettings.js'
 import type { InboundJwt } from './inboundAuth.js'
 import type { Logger } from '../types.js'
 import { clientFor, forgetClient, type ClientNeeds } from './oauthClient.js'
@@ -10,6 +10,7 @@ import { authServerMetadata, type AuthServer } from './oauthDiscovery.js'
 import {
   FileOAuthStorage,
   OAuthConflictError,
+  OAuthStorageError,
   tokenDirOf,
   type OAuthRecord,
   type OAuthStorage,
@@ -96,7 +97,10 @@ export class ConnectPage {
   }: {
     server: string
     baseUrl: string
-    jwt: Pick<InboundJwt, 'oidc' | 'algorithms' | 'clockSkew'>
+    jwt: Pick<
+      InboundJwt,
+      'oidc' | 'algorithms' | 'clockSkew' | 'principalClaims'
+    >
     tokenDir?: string
     start: ConnectSite['start']
     request?: ConnectSite['request']
@@ -112,6 +116,7 @@ export class ConnectPage {
       oidc: jwt.oidc,
       algorithms: jwt.algorithms,
       clockSkew: jwt.clockSkew,
+      ...(jwt.principalClaims && { principalClaims: jwt.principalClaims }),
       dir,
       storage,
       start,
@@ -367,10 +372,12 @@ export class ConnectPage {
   ): Promise<IdentityRequest> {
     const server = await this.issuerOf(issuer)
     const redirectUri = `${site.base}${CONNECT_PATH}/oidc/callback`
+    const scope = oidcScope(site)
     return {
       server,
-      client: await oidcClient(site, server, redirectUri),
+      client: await oidcClient(site, server, redirectUri, scope),
       redirectUri,
+      scope,
       // The sign-in is found by the state the issuer sends back.
       state,
       ...proving,
@@ -412,7 +419,10 @@ export class ConnectPage {
         state,
         proving,
       )
-      ;({ principal } = await identityOf(request, params, site))
+      ;({ principal } = await identityOf(request, params, {
+        ...site,
+        principalClaim: site.principalClaims?.idToken,
+      }))
     } catch (error) {
       // The issuer no longer knows the client the gateway registered there:
       // the next sign-in registers again (one set in "jwt.oidc" is kept).
@@ -420,7 +430,7 @@ export class ConnectPage {
       if (cause instanceof OAuthTokenError && cause.failure === 'invalidClient')
         await forgetClient(
           request!.server,
-          oidcNeeds(request!.redirectUri),
+          oidcNeeds(request!.redirectUri, request!.scope),
           site.storage,
           request!.client.clientId,
         ).catch(() => {})
@@ -439,18 +449,31 @@ export class ConnectPage {
       })
     }
     if (principal !== value.principal.id) {
+      // Another account, or the issuer names one person differently to the
+      // gateway than to their client: neither can be told from here, but
+      // an issuer known to do so without "principalClaim" is said.
+      const fix = site.principalClaims
+        ? undefined
+        : claimFor(value.principal.issuer)
+      const how = fix
+        ? ` ${value.principal.issuer} names users differently to each app: set "jwt": {"principalClaim": ${fix}}`
+        : ''
       this.logger.info(
-        `Connect page: ${site.server}: someone other than the user a link was made for signed in with it; refused`,
+        `Connect page: ${site.server}: who signed in with a link could not be matched to the user it was made for; refused.${how}`,
       )
       return this.ended(
         res,
         flow,
         403,
         {
-          lines: [
-            `You signed in to ${value.principal.issuer} as someone other than the user this link was made for. Ask your MCP client for a new link, and sign in with the account it uses: you will be asked which.`,
-            `If that was the account, ${value.principal.issuer} may give this app another subject for it than your client's tokens carry: tell the gateway's operator.`,
-          ],
+          lines: fix
+            ? [
+                `Who you signed in to ${value.principal.issuer} as could not be matched to the user this link was made for: ${value.principal.issuer} names users differently to each app, and the gateway is not set up for that yet. Tell the gateway's operator; this page's log says what to set.`,
+              ]
+            : [
+                `Who you signed in to ${value.principal.issuer} as could not be matched to the user this link was made for. Ask your MCP client for a new link, and sign in with the account it uses: you will be asked which.`,
+                `If that was the account, ${value.principal.issuer} may name it differently to this app than your client's tokens do: tell the gateway's operator ("jwt.principalClaim").`,
+              ],
         },
         otherChosen(site, this.limits),
       )
@@ -948,6 +971,8 @@ interface ConnectSite {
   /** As the server's `jwt` checks access tokens: ID tokens are too. */
   algorithms: string[]
   clockSkew: number
+  /** The claims naming a user, as the server's `jwt` says (`sub` if not). */
+  principalClaims?: PrincipalClaims
   /** Where links, sign-ins and a client registered at the issuer are kept. */
   dir: string
   storage: OAuthStorage
@@ -1117,6 +1142,57 @@ interface Found<V> {
   generation: number
 }
 
+/**
+ * Removes a user's links and sign-ins on the connect page, of one server
+ * (`server`, its name) or of every one, and their record once nothing of
+ * theirs is left: `supergateway logout --user`. How many were removed. A
+ * gateway running meanwhile finds them gone.
+ */
+export async function forgetUser(
+  storage: OAuthStorage,
+  principal: string,
+  server?: string,
+) {
+  const theirs = (value: unknown) => {
+    const kept = Object(value) as Partial<LinkValue>
+    return (
+      kept.principal?.id === principal &&
+      (server === undefined || kept.server === server)
+    )
+  }
+  let removed = 0
+  for (const kind of ['link', 'signin'] as const)
+    for (const one of await storage.list(kind))
+      if (theirs(one.value) && (await storage.discard({ kind, key: one.key })))
+        removed++
+  const record = userRecord(principal)
+  for (let attempt = 0; ; attempt++) {
+    // One that cannot be read goes, if all of theirs is to.
+    const stored = await storage.read(record).catch((error: unknown) => {
+      if (error instanceof OAuthStorageError) return undefined
+      throw error
+    })
+    if (!stored && server !== undefined) return removed
+    const value = Object(stored?.value) as Partial<UserValue>
+    const links = Object.fromEntries(
+      Object.entries(value.links ?? {}).filter(
+        ([name]) => server !== undefined && name !== server,
+      ),
+    )
+    const signins = (value.signins ?? []).filter(
+      (one) => server !== undefined && one.server !== server,
+    )
+    try {
+      if (signins.length || Object.keys(links).length)
+        await storage.write(record, { links, signins }, stored!.generation)
+      else await storage.discard(record)
+      return removed
+    } catch (error) {
+      if (!(error instanceof OAuthConflictError) || attempt === 4) throw error
+    }
+  }
+}
+
 const linkRecord = (id: string): OAuthRecord => ({
   kind: 'link',
   key: { link: id },
@@ -1174,6 +1250,7 @@ async function oidcClient(
   site: ConnectSite,
   server: AuthServer,
   redirectUri: string,
+  scope: string,
 ): Promise<OAuthClientInfo> {
   const { oidc } = site
   if (oidc)
@@ -1185,14 +1262,50 @@ async function oidcClient(
           ? undefined
           : (await readFile(oidc.clientSecretFile, 'utf8')).trim()),
     }
-  return clientFor(server, {}, oidcNeeds(redirectUri), site.storage)
+  return clientFor(server, {}, oidcNeeds(redirectUri, scope), site.storage)
+}
+
+// What the gateway asks the issuer for: who signed in; and, for a claim
+// naming them other than `sub` (Entra's `oid`), their profile, which holds
+// it.
+const oidcScope = (site: ConnectSite) =>
+  (site.principalClaims?.idToken ?? 'sub') === 'sub'
+    ? 'openid'
+    : 'openid profile'
+
+/**
+ * How users are best named at an issuer known to name one person
+ * differently to each app, as `principalClaim` would say it; undefined for
+ * any other.
+ */
+export function claimFor(issuer: string) {
+  let url: URL
+  try {
+    url = new URL(issuer)
+  } catch {
+    return undefined
+  }
+  // Microsoft Entra: a pairwise `sub`; `oid` is the user's.
+  if (
+    url.hostname === 'login.microsoftonline.com' ||
+    url.hostname === 'sts.windows.net'
+  )
+    return '"oid"'
+  // Okta's own authorization servers: the access token's `sub` is the
+  // login name, its `uid` the id that is the ID token's `sub`.
+  if (
+    /(^|\.)(okta|oktapreview|okta-emea)\.com$/.test(url.hostname) &&
+    /^\/oauth2(\/|$)/.test(url.pathname)
+  )
+    return '{"accessToken": "uid", "idToken": "sub"}'
+  return undefined
 }
 
 // What the gateway registers itself at the issuer as.
-const oidcNeeds = (redirectUri: string): ClientNeeds => ({
+const oidcNeeds = (redirectUri: string, scope: string): ClientNeeds => ({
   redirectUri,
   grantTypes: ['authorization_code'],
-  scope: 'openid',
+  scope,
   applicationType: 'web',
 })
 

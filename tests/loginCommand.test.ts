@@ -18,6 +18,7 @@ import { requestKey, type GrantValue } from '../src/lib/oauthGrant.js'
 import { OAuthHttpError } from '../src/lib/oauthHttp.js'
 import { OAuthLoginError } from '../src/lib/oauthLogin.js'
 import { FileOAuthStorage, type OAuthRecord } from '../src/lib/oauthStorage.js'
+import { userId } from '../src/lib/principal.js'
 import { OAuthTokenError } from '../src/lib/oauthTokens.js'
 import {
   EXIT,
@@ -532,6 +533,38 @@ test('what the command line gets wrong is said with how to use it', async (t) =>
       '--prune removes the logins of every server not in the file: name none',
     ],
     [['logout', '--prune'], '--prune needs --config'],
+    [['login', 'a', '--user', 'i', 's'], '--user is for logout'],
+    [['login', 'a', '--principal', 'p'], '--principal is for logout'],
+    [['login', '--all'], '--all is for logout'],
+    [
+      ['logout', 'a', '--user', 'i', 's', '--principal', 'p'],
+      '--user and --principal name one user: give one',
+    ],
+    [
+      ['logout', 'a', '--user', 'i'],
+      "--user takes the issuer of the user's access tokens, then their subject",
+    ],
+    [
+      ['logout', 'a', '--user', 'i', ''],
+      "--user takes the issuer of the user's access tokens, then their subject",
+    ],
+    [['logout', 'a', '--principal', ''], "--principal takes the user's id"],
+    [
+      ['logout', '--prune', '--config', 'f', '--principal', 'p'],
+      "--prune is for the gateway's own logins: not with --user or --principal",
+    ],
+    [
+      ['logout', '--all'],
+      "--all is for one user's logins: with --user or --principal",
+    ],
+    [
+      ['logout', 'a', '--all', '--principal', 'p'],
+      "--all removes the user's logins of every server: name none",
+    ],
+    [
+      ['logout', '--principal', 'p'],
+      'logout takes one server: its name in --config, or its URL',
+    ],
   ]
   for (const [args, problem] of cases) {
     const one = run(args)
@@ -932,6 +965,208 @@ test('logout --prune removes, and revokes, the logins of servers the file no lon
   const again = run(['logout', '--prune', '--config', setup.config])
   assert.equal(await again.code, EXIT.done)
   assert.equal(again.said(), 'Nothing to remove\n')
+})
+
+// What one user of a server that signs in each user leaves in the store:
+// their logins, one under way, and their links and sign-ins on the
+// connect page; beside another user's, and the gateway's own.
+const users = async (setup: SetUp) => {
+  assert.equal(
+    await run(['login', 'remote', '--config', setup.config]).code,
+    EXIT.done,
+  )
+  const grant = (await grantOf(setup))!
+  const alice = userId(setup.as.issuer, 'alice')
+  const bob = userId(setup.as.issuer, 'bob')
+  const grantFor = (principal: string, resource: string): OAuthRecord => ({
+    kind: 'grant',
+    key: { principal, issuer: setup.as.issuer, resource },
+  })
+  const records = {
+    alice: grantFor(alice, setup.mcp.origin),
+    alicesOther: grantFor(alice, 'https://other.example/mcp'),
+    alicesUnderWay: {
+      ...grantFor(alice, 'https://other.example/mcp'),
+      kind: 'pending',
+    } as OAuthRecord,
+    bob: grantFor(bob, setup.mcp.origin),
+    link: { kind: 'link', key: { link: 'l-alice' } } as OAuthRecord,
+    otherLink: { kind: 'link', key: { link: 'l-alice-2' } } as OAuthRecord,
+    signin: { kind: 'signin', key: { signin: 's-alice' } } as OAuthRecord,
+    bobsLink: { kind: 'link', key: { link: 'l-bob' } } as OAuthRecord,
+    user: { kind: 'user', key: { user: alice } } as OAuthRecord,
+  }
+  const write = (record: OAuthRecord, value: unknown) =>
+    setup.storage.write(record, value, 0)
+  await write(records.alice, {
+    ...grant,
+    accessToken: 'at-a',
+    refreshToken: 'rt-a',
+  })
+  await write(records.alicesOther, {
+    ...grant,
+    accessToken: 'at-o',
+    refreshToken: 'rt-o',
+  })
+  await write(records.alicesUnderWay, { method: 'hosted', expiresAt: 1 })
+  await write(records.bob, {
+    ...grant,
+    accessToken: 'at-b',
+    refreshToken: 'rt-b',
+  })
+  const page = (server: string, id: string) => ({
+    server,
+    principal: { id, issuer: setup.as.issuer },
+    expiresAt: Date.now() + 60_000,
+  })
+  await write(records.link, page('remote', alice))
+  await write(records.otherLink, page('other', alice))
+  await write(records.signin, page('remote', alice))
+  await write(records.bobsLink, page('remote', bob))
+  await write(records.user, {
+    links: {
+      remote: { id: 'l-alice', expiresAt: Date.now() + 60_000 },
+      other: { id: 'l-alice-2', expiresAt: Date.now() + 60_000 },
+    },
+    signins: [
+      { id: 's-alice', server: 'remote', expiresAt: Date.now() + 60_000 },
+    ],
+  })
+  return { records, alice }
+}
+
+test('logout --all --user removes one user’s logins of every server, revoking them, and their links; no one else’s', async (t) => {
+  const setup = await setUp(t)
+  const { records } = await users(setup)
+  const out = run([
+    'logout',
+    '--all',
+    '--user',
+    setup.as.issuer,
+    'alice',
+    '--tokenDir',
+    setup.tokens,
+  ])
+  assert.equal(await out.code, EXIT.done, out.said())
+  const lines = out.said().split('\n')
+  assert.deepEqual(lines.slice(-4), [
+    `Removed the login under way for https://other.example/mcp at ${setup.as.issuer}`,
+    'Removed 3 of their links and sign-ins',
+    'Removed 6',
+    '',
+  ])
+  assert.deepEqual(lines.slice(0, 2).sort(), [
+    `Removed the login for ${setup.mcp.origin} at ${setup.as.issuer}`,
+    `Removed the login for https://other.example/mcp at ${setup.as.issuer}`,
+  ])
+  // Revoked, each as the client it was issued to.
+  assert.deepEqual(setup.as.revocations.map((one) => one.token).sort(), [
+    'at-a',
+    'at-o',
+    'rt-a',
+    'rt-o',
+  ])
+  for (const gone of [
+    records.alice,
+    records.alicesOther,
+    records.alicesUnderWay,
+    records.link,
+    records.otherLink,
+    records.signin,
+    records.user,
+  ])
+    assert.equal(await setup.storage.read(gone), undefined, gone.kind)
+  // Bob's, and the gateway's own, are as they were.
+  assert.ok(await setup.storage.read(records.bob))
+  assert.ok(await setup.storage.read(records.bobsLink))
+  assert.ok(await grantOf(setup))
+  const again = run([
+    'logout',
+    '--all',
+    '--user',
+    setup.as.issuer,
+    'alice',
+    '--tokenDir',
+    setup.tokens,
+  ])
+  assert.equal(await again.code, EXIT.done)
+  assert.equal(again.said(), 'Nothing kept for that user to remove\n')
+})
+
+test('logout of one server --principal removes that user’s logins and links for it alone', async (t) => {
+  const setup = await setUp(t)
+  const { records, alice } = await users(setup)
+  const out = run([
+    'logout',
+    'remote',
+    '--principal',
+    alice,
+    '--config',
+    setup.config,
+  ])
+  assert.equal(await out.code, EXIT.done, out.said())
+  assert.equal(
+    out.said(),
+    [
+      `Removed the login for ${setup.mcp.origin} at ${setup.as.issuer}`,
+      'Removed 2 of their links and sign-ins',
+      'Removed 3',
+      '',
+    ].join('\n'),
+  )
+  assert.equal(await setup.storage.read(records.alice), undefined)
+  assert.equal(await setup.storage.read(records.link), undefined)
+  assert.equal(await setup.storage.read(records.signin), undefined)
+  // Another server's stays, and their record keeps its link.
+  assert.ok(await setup.storage.read(records.alicesOther))
+  assert.ok(await setup.storage.read(records.alicesUnderWay))
+  assert.ok(await setup.storage.read(records.otherLink))
+  assert.deepEqual(
+    Object.keys(
+      ((await setup.storage.read(records.user))!.value as { links: object })
+        .links,
+    ),
+    ['other'],
+  )
+  assert.ok(await setup.storage.read(records.bob))
+  // Their last link for a server gone too, the record goes.
+  const other = run([
+    'logout',
+    '--all',
+    '--principal',
+    alice,
+    '--tokenDir',
+    setup.tokens,
+  ])
+  assert.equal(await other.code, EXIT.done, other.said())
+  assert.equal(await setup.storage.read(records.user), undefined)
+  // Of a server with nothing of theirs left: nothing to remove.
+  const none = run([
+    'logout',
+    'remote',
+    '--principal',
+    alice,
+    '--config',
+    setup.config,
+  ])
+  assert.equal(await none.code, EXIT.done)
+  assert.equal(none.said(), 'Nothing kept for that user to remove\n')
+})
+
+test('a user’s logout the store cannot carry out exits 1, saying why', async (t) => {
+  const setup = await setUp(t)
+  const { alice } = await users(setup)
+  writeFileSync(join(setup.dir, 'not-a-dir'), '')
+  const out = run([
+    'logout',
+    '--all',
+    '--principal',
+    alice,
+    '--tokenDir',
+    join(setup.dir, 'not-a-dir'),
+  ])
+  assert.equal(await out.code, EXIT.failed)
+  assert.match(out.said(), /^Error: /)
 })
 
 test('a login pruned at a server that cannot revoke it is removed with a warning', async (t) => {

@@ -111,6 +111,8 @@ export interface SigningKey {
 export interface Recorded {
   method: string
   path: string
+  /** The query, without its `?`. */
+  query: string
   headers: IncomingMessage['headers']
   body: string
 }
@@ -440,6 +442,7 @@ export async function startOAuthServer(
     state.requests.push({
       method: req.method!,
       path: url.pathname,
+      query: url.search.slice(1),
       headers: req.headers,
       body,
     })

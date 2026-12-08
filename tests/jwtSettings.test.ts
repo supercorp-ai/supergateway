@@ -149,9 +149,53 @@ test('an issuer given as an object, and the reserved fields, are not supported i
         `jwt\\.${key}: "${key}" \\(checking opaque tokens by introspection\\) is not supported in this version`,
       ),
     )
+})
+
+test('"principalClaim" is a claim name, or one for each kind of token', () => {
+  for (const principalClaim of ['oid', { accessToken: 'uid', idToken: 'sub' }])
+    assert.deepEqual(
+      loaded(onEntry({ issuer, principalClaim })).entries[0].jwt,
+      { issuer, principalClaim },
+    )
+  for (const [principalClaim, said] of [
+    ['', /jwt\.principalClaim: Expected a non-empty string/],
+    [7, /jwt\.principalClaim: Expected a claim name, or/],
+    [
+      ' oid',
+      /jwt\.principalClaim: Expected the name of a top-level claim, such as "oid"/,
+    ],
+    [
+      'realm.user',
+      /jwt\.principalClaim: Expected the name of a top-level claim/,
+    ],
+    [
+      null,
+      /jwt\.principalClaim: Expected a claim name, or \{"accessToken": claim, "idToken": claim\}/,
+    ],
+    [['oid'], /jwt\.principalClaim: Expected a claim name, or/],
+    [
+      { accessToken: 'uid' },
+      /jwt\.principalClaim: Add "idToken": the claim that names a user/,
+    ],
+    [{ idToken: 'sub' }, /jwt\.principalClaim: Add "accessToken"/],
+    [
+      { accessToken: 'uid', idToken: '' },
+      /jwt\.principalClaim\.idToken: Expected a non-empty string/,
+    ],
+    [
+      { accessToken: 'a.b', idToken: 'sub' },
+      /jwt\.principalClaim\.accessToken: Expected the name of a top-level claim/,
+    ],
+    [
+      { accessToken: 'uid', idToken: 'sub', id: 'x' },
+      /jwt\.principalClaim\.id: Unknown key "id"/,
+    ],
+  ] as const)
+    assert.match(refused(onEntry({ issuer, principalClaim })), said)
+  // What other gateways call it.
   assert.match(
-    refused(onEntry({ issuer, principalClaim: 'email' })),
-    /"principalClaim" \(naming users by a claim other than sub\) is not supported in this version/,
+    refused(onEntry({ issuer, userClaim: 'oid' })),
+    /Did you mean "principalClaim"\?/,
   )
 })
 

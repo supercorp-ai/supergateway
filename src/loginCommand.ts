@@ -16,7 +16,12 @@ import {
   type LoginMethod,
   type LoginPrompt,
 } from './lib/oauthLogin.js'
-import { defaultOAuthDir, FileOAuthStorage } from './lib/oauthStorage.js'
+import { forgetUser } from './lib/connectPage.js'
+import {
+  defaultOAuthDir,
+  FileOAuthStorage,
+  type OAuthRecord,
+} from './lib/oauthStorage.js'
 import { OAuthTokenError } from './lib/oauthTokens.js'
 import { openBrowser } from './lib/openBrowser.js'
 import { redirectSafeFetch } from './lib/redirects.js'
@@ -28,6 +33,7 @@ import {
   UpstreamAuth,
 } from './lib/upstreamAuth.js'
 import { parseUpstreamUrl, redactUrl } from './lib/urlCredentials.js'
+import { userId } from './lib/principal.js'
 import type { Logger } from './types.js'
 
 /**
@@ -68,6 +74,8 @@ export const USAGE = `Usage:
   supergateway login <name|url> [--config file] [--noBrowser] [--deviceCode] [--tokenDir dir]
   supergateway logout <name|url> [--config file] [--tokenDir dir]
   supergateway logout --prune --config file [--tokenDir dir]
+  supergateway logout <name|url|--all> --user <issuer> <subject> [--config file] [--tokenDir dir]
+  supergateway logout <name|url|--all> --principal <id> [--config file] [--tokenDir dir]
 
 <name> is a server in the --config file ("entry/server" for one combined
 under an entry); <url> is a remote server's URL, signed in to with the file's
@@ -78,6 +86,12 @@ top-level "oauth" settings, if a file is given.
   --deviceCode  sign in with a code entered on the server's own page
   --tokenDir    where logins are kept (default: as the gateway's)
   --prune       logout: remove the logins of every server not in the file
+  --user        logout: remove one user's logins, kept for a server that
+                signs in each user, and their links on the connect page:
+                the issuer of their access tokens, and the subject they
+                name them by ("sub", or "jwt.principalClaim")
+  --principal   logout: the same, by the user's id, as hooks are given it
+  --all         logout --user, --principal: of every server
 `
 
 /** Runs `login` or `logout` (`args[0]`), and says how it ended. */
@@ -94,27 +108,44 @@ export async function runLoginCommand(
   const loginOnly = ['noBrowser', 'deviceCode'].filter(
     (key) => command === 'logout' && parsed[key] !== undefined,
   )
-  const pruneHere = command === 'login' && parsed.prune !== undefined
+  const logoutOnly = ['prune', 'user', 'principal', 'all'].filter(
+    (key) => command === 'login' && parsed[key] !== undefined,
+  )
   if (parsed.help) {
     io.stderr.write(USAGE)
     return EXIT.done
   }
   const targets = parsed._.map(String)
+  const user = parsed.user as string[] | undefined
+  const someone = user !== undefined || parsed.principal !== undefined
   const problem = unknown.length
     ? `Unknown option --${unknown[0]}`
     : loginOnly.length
       ? `--${loginOnly[0]} is for login`
-      : pruneHere
-        ? '--prune is for logout'
-        : parsed.prune
-          ? targets.length
-            ? '--prune removes the logins of every server not in the file: name none'
-            : parsed.config === undefined
-              ? '--prune needs --config'
-              : undefined
-          : targets.length !== 1
-            ? `${command} takes one server: its name in --config, or its URL`
-            : undefined
+      : logoutOnly.length
+        ? `--${logoutOnly[0]} is for logout`
+        : user !== undefined && parsed.principal !== undefined
+          ? '--user and --principal name one user: give one'
+          : user !== undefined &&
+              (user.length !== 2 || user.some((one) => one === ''))
+            ? "--user takes the issuer of the user's access tokens, then their subject"
+            : parsed.principal === ''
+              ? "--principal takes the user's id"
+              : someone && parsed.prune
+                ? "--prune is for the gateway's own logins: not with --user or --principal"
+                : parsed.all && !someone
+                  ? "--all is for one user's logins: with --user or --principal"
+                  : parsed.all && targets.length
+                    ? "--all removes the user's logins of every server: name none"
+                    : parsed.prune
+                      ? targets.length
+                        ? '--prune removes the logins of every server not in the file: name none'
+                        : parsed.config === undefined
+                          ? '--prune needs --config'
+                          : undefined
+                      : targets.length !== 1 && !parsed.all
+                        ? `${command} takes one server: its name in --config, or its URL`
+                        : undefined
   if (problem) {
     say(`Error: ${problem}\n\n${USAGE}`)
     return EXIT.failed
@@ -155,11 +186,25 @@ export async function runLoginCommand(
     }
     return prune(config!, storage, say, logger, io.signal)
   }
+  // One user's logins, by their id: as the gateway names them.
+  const principal = user
+    ? userId(user[0], user[1])
+    : (parsed.principal as string | undefined)
+  if (principal !== undefined && parsed.all)
+    return logoutUser(storage, principal, undefined, say, io.signal)
   const target = targetOf(targets[0], config, String(parsed.config), logger)
   if ('error' in target) {
     say(`Error: ${target.error}`)
     return EXIT.failed
   }
+  if (principal !== undefined)
+    return logoutUser(
+      storage,
+      principal,
+      { url: target.url.href, server: target.oauth.server },
+      say,
+      io.signal,
+    )
   const { url, sse, headers, oauth } = target
   const auth = new UpstreamAuth({
     url,
@@ -502,6 +547,52 @@ async function prune(
       )
     }
     say(removed ? `Removed ${removed}` : 'Nothing to remove')
+    return EXIT.done
+  } catch (error) {
+    say(`Error: ${(error as Error).message}`)
+    return EXIT.failed
+  }
+}
+
+/**
+ * Removes one user's logins (`principal`, their id), revoking their tokens
+ * where the server offers it, and their links and sign-ins on the connect
+ * page: of one server (`only`), or of every one. For a user who is to have
+ * none (gone, or asking to be forgotten).
+ */
+async function logoutUser(
+  storage: FileOAuthStorage,
+  principal: string,
+  only: { url: string; server: string } | undefined,
+  say: (line: string) => void,
+  signal?: AbortSignal,
+) {
+  try {
+    let removed = 0
+    for (const kind of ['grant', 'pending'] as const)
+      for (const one of await storage.list(kind, { principal })) {
+        if (only && !covers(one.key.resource, only.url)) continue
+        const record: OAuthRecord = { kind, key: one.key }
+        const out = await signOut(
+          storage,
+          record,
+          (grant) => revokeKept(one.key.issuer, grant, storage),
+          signal,
+        )
+        for (const warning of out.warnings) say(`Warning: ${warning}`)
+        if (!out.removed) continue
+        removed++
+        say(
+          `Removed the ${kind === 'grant' ? 'login' : 'login under way'} for ${one.key.resource} at ${one.key.issuer}`,
+        )
+      }
+    const page = await forgetUser(storage, principal, only?.server)
+    if (page) say(`Removed ${page} of their links and sign-ins`)
+    say(
+      removed + page
+        ? `Removed ${removed + page}`
+        : 'Nothing kept for that user to remove',
+    )
     return EXIT.done
   } catch (error) {
     say(`Error: ${(error as Error).message}`)

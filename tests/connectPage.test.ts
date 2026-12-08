@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import {
   ConnectPage,
   LIMITS,
+  claimFor,
   type Connect,
   type ConnectLimits,
   type LoginChallenge,
@@ -83,8 +84,10 @@ const setUp = async (
     limits = {},
     oidc,
     now,
+    principalClaims,
   }: {
     idp?: OAuthServerOptions
+    principalClaims?: { accessToken: string; idToken: string }
     limits?: Partial<ConnectLimits>
     oidc?: {
       clientId: string
@@ -181,6 +184,7 @@ const setUp = async (
         ...(oidc && { oidc }),
         algorithms: ['ES256'],
         clockSkew: 60_000,
+        ...(principalClaims && { principalClaims }),
       },
       tokenDir: dir,
       start: (...args) => setup.start(...args),
@@ -395,19 +399,20 @@ test('a link someone else opens is refused, and used up', async (t) => {
   setup.idp.signedIn = 'mallory'
   const visit = await setup.browser.connect(link.url)
   assert.equal(visit.response.status, 403)
+  // Never said to be someone else: that cannot be told from an issuer
+  // that names one person differently to each app.
   assert.match(
     visit.body,
-    /You signed in to .* as someone other than the user this link was made for\. Ask your MCP client for a new link, and sign in with the account it uses: you will be asked which\./,
+    /Who you signed in to .* as could not be matched to the user this link was made for\. Ask your MCP client for a new link, and sign in with the account it uses: you will be asked which\./,
   )
-  // Entra, say, gives each app its own subject for one account.
   assert.match(
     visit.body,
-    /If that was the account, .* may give this app another subject for it than your client&#39;s tokens carry: tell the gateway&#39;s operator\./,
+    /If that was the account, .* may name it differently to this app than your client&#39;s tokens do: tell the gateway&#39;s operator \(&quot;jwt\.principalClaim&quot;\)\./,
   )
   assert.equal(setup.starts, 0)
   assert.match(
     setup.lines.join('\n'),
-    /Connect page: files: someone other than the user a link was made for signed in with it; refused/,
+    /Connect page: files: who signed in with a link could not be matched to the user it was made for; refused\.$/m,
   )
   // Nothing of who either is was logged.
   assert.ok(!/alice|mallory|user:/.test(setup.lines.join('\n')))
@@ -456,6 +461,73 @@ const toIssuerAnswer = async (setup: Setup, browser = setup.browser) => {
   assert.ok(answer.startsWith(`${BASE}/.supergateway/oidc/callback?`))
   return answer
 }
+
+test('an issuer known to name each user differently to each app is said, with what the operator is to set', async (t) => {
+  const ENTRA = 'https://login.microsoftonline.com/tenant/v2.0'
+  for (const principalClaims of [
+    undefined,
+    { accessToken: 'oid', idToken: 'oid' },
+  ]) {
+    const setup = await setUp(t, {
+      principalClaims,
+      idp: {
+        idTokenChange: (claims) => {
+          claims.oid = claims.sub
+        },
+      },
+    })
+    // Entra's metadata, as the stand-in issuer's.
+    setup.page['metadata'].set(ENTRA, setup.page['issuerOf'](setup.idp.issuer))
+    const login = setup.login('alice')
+    // Her access tokens' issuer, as Entra names it.
+    login.principal = { id: principalOf(ENTRA, 'alice'), issuer: ENTRA }
+    const visit = await setup.browser.connect(
+      (await setup.connect.link(login)).url,
+    )
+    assert.equal(visit.response.status, 403)
+    const log = setup.lines.join('\n')
+    if (principalClaims) {
+      // Set already: nothing more to say than that they did not match.
+      assert.match(visit.body, /Ask your MCP client for a new link/)
+      assert.ok(!/principalClaim&quot;:/.test(visit.body))
+      assert.ok(!/set "jwt"/.test(log))
+      continue
+    }
+    assert.match(
+      visit.body,
+      /Who you signed in to https:\/\/login\.microsoftonline\.com\/tenant\/v2\.0 as could not be matched to the user this link was made for: .* names users differently to each app, and the gateway is not set up for that yet\. Tell the gateway&#39;s operator; this page&#39;s log says what to set\./,
+    )
+    assert.match(
+      log,
+      /could not be matched to the user it was made for; refused\. https:\/\/login\.microsoftonline\.com\/tenant\/v2\.0 names users differently to each app: set "jwt": \{"principalClaim": "oid"\}/,
+    )
+  }
+})
+
+test('which issuers are known to name each user differently to each app, and the claim that names them', () => {
+  for (const issuer of [
+    'https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0',
+    'https://sts.windows.net/9188040d-6c67-4c5b-b112-36a304b66dad/',
+  ])
+    assert.equal(claimFor(issuer), '"oid"')
+  for (const issuer of [
+    'https://acme.okta.com/oauth2/default',
+    'https://acme.oktapreview.com/oauth2/aus1',
+    'https://acme.okta-emea.com/oauth2',
+  ])
+    assert.equal(claimFor(issuer), '{"accessToken": "uid", "idToken": "sub"}')
+  for (const issuer of [
+    // Okta's org server: its access tokens are for Okta's own APIs.
+    'https://acme.okta.com',
+    'https://acme.okta.com/oauth2default',
+    'https://notokta.com/oauth2/default',
+    'https://okta.com.evil.example/oauth2/default',
+    'https://login.microsoftonline.com.evil.example/t/v2.0',
+    'https://accounts.google.com',
+    'not a url',
+  ])
+    assert.equal(claimFor(issuer), undefined, issuer)
+})
 
 test('the issuer’s answer is taken once, and only in the browser that started it', async (t) => {
   const setup = await setUp(t)

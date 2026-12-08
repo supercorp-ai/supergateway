@@ -10,8 +10,9 @@ import { userId } from './principal.js'
  * Connect's authorization code flow, with PKCE (S256), `state`, a `nonce`
  * and `iss` (RFC 9207) checked, and the ID token checked as a `jwt`
  * server checks access tokens: against the issuer's published keys, with
- * the same algorithms and clock skew. Only who it is (`iss` and `sub`) is
- * read from it; nothing is kept.
+ * the same algorithms and clock skew. Only who it is (`iss`, and `sub` or
+ * the claim `principalClaim` names users by) is read from it; nothing is
+ * kept.
  */
 
 /** One sign-in at the issuer, as started. */
@@ -19,6 +20,8 @@ export interface IdentityRequest {
   server: AuthServer
   client: OAuthClientInfo
   redirectUri: string
+  /** `openid`, and `profile` where the claim naming the user needs it. */
+  scope: string
   state: string
   nonce: string
   codeVerifier: string
@@ -57,7 +60,7 @@ export function identityUrl(request: IdentityRequest, selectAccount = false) {
   q.set('response_type', 'code')
   q.set('client_id', request.client.clientId)
   q.set('redirect_uri', request.redirectUri)
-  q.set('scope', 'openid')
+  q.set('scope', request.scope)
   q.set('state', request.state)
   q.set('nonce', request.nonce)
   if (selectAccount) q.set('prompt', 'select_account')
@@ -77,7 +80,12 @@ export function identityUrl(request: IdentityRequest, selectAccount = false) {
 export async function identityOf(
   request: IdentityRequest,
   params: URLSearchParams,
-  check: { algorithms: string[]; clockSkew: number },
+  check: {
+    algorithms: string[]
+    clockSkew: number
+    /** The claim naming the user, if not `sub`. */
+    principalClaim?: string
+  },
 ): Promise<Identity> {
   const { server, client } = request
   const error = params.get('error')
@@ -150,7 +158,14 @@ export async function identityOf(
       'failed',
       `The ID token ${server.issuer} sent names no subject`,
     )
-  return { principal: userId(payload.iss!, payload.sub) }
+  const claim = check.principalClaim ?? 'sub'
+  const subject = payload[claim]
+  if (typeof subject !== 'string' || subject === '')
+    throw new IdentityError(
+      'failed',
+      `The ID token ${server.issuer} sent names no ${claim}, the claim "principalClaim" names users by`,
+    )
+  return { principal: userId(payload.iss!, subject) }
 }
 
 // The issuer's published keys, fetched for this sign-in: one is rare

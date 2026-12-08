@@ -33,6 +33,9 @@ import {
 // The library's own copy, which the gateway started here keeps its users'
 // views in.
 import { keepUserViews, userViews } from '../dist/lib/userViews.js'
+import { runLoginCommand } from '../dist/loginCommand.js'
+import { PassThrough } from 'node:stream'
+import { readFileSync } from 'node:fs'
 
 // Each user's own account at a remote server (`tokenSharing: "user"`), end
 // to end: the gateway (the built library) lets users in with `jwt`, sends
@@ -403,6 +406,136 @@ for (const output of ['stateless', 'stateful', 'sse', 'ws'] as const)
       assert.ok(!/user:[0-9a-f]{64}/.test(logged), logged)
     },
   )
+
+// Each user's tokens as two providers shape them: the access token their
+// client got, and the ID token the connect page gets, name them apart.
+const shapes = {
+  // Entra: `sub` pairwise, one for each app; `oid` the user's in both.
+  entra: {
+    principalClaim: 'oid',
+    access: (name: string) => ({ sub: `${name}-for-client`, oid: name }),
+    id: (claims: Record<string, unknown>) => {
+      claims.oid = claims.sub
+      claims.sub = `${claims.sub}-for-gateway`
+    },
+  },
+  // Okta: the access token's `sub` the login name, `uid` the user's id,
+  // which is the ID token's `sub`.
+  okta: {
+    principalClaim: { accessToken: 'uid', idToken: 'sub' },
+    access: (name: string) => ({ sub: `${name}@example.com`, uid: name }),
+    id: () => {},
+  },
+}
+
+for (const [provider, shape] of Object.entries(shapes))
+  test(
+    `${provider}: each user signs in once "principalClaim" names them as both their tokens do; not before`,
+    options,
+    async (t) => {
+      for (const named of [false, true]) {
+        const setup = await setUp(t, perUser('stateless'), {
+          top: (idp) => ({
+            jwt: {
+              issuer: idp.issuer,
+              ...(named && { principalClaim: shape.principalClaim }),
+            },
+          }),
+          idp: { idTokenChange: shape.id },
+        })
+        const alice = await setup.idp.mint({
+          ...shape.access('alice'),
+          aud: `${BASE}/mcp`,
+        })
+        const link = linkOf(await whoami(setup, 'stateless', alice))
+        const visit = await setup.browser('alice').connect(link)
+        const asked = setup.idp.requests.find(
+          (one) => one.path === '/authorize',
+        )
+        if (!named) {
+          // Never matched: said so, not that she is someone else.
+          assert.equal(visit.response.status, 403, visit.body)
+          assert.match(
+            visit.body,
+            /could not be matched to the user this link was made for/,
+          )
+          assert.ok(!/someone other/.test(visit.body))
+          continue
+        }
+        assert.equal(visit.response.status, 200, visit.body)
+        assert.deepEqual(await whoami(setup, 'stateless', alice), {
+          text: 'alice@up',
+        })
+        // Entra's `oid` is in the ID token with the profile scope only.
+        assert.equal(
+          new URLSearchParams(asked!.query).get('scope'),
+          provider === 'entra' ? 'openid profile' : 'openid',
+        )
+        // Bob is his own, with a token naming him the same way.
+        const bob = await setup.idp.mint({
+          ...shape.access('bob'),
+          aud: `${BASE}/mcp`,
+        })
+        assert.equal(
+          (await whoami(setup, 'stateless', bob)).error?.code,
+          -31401,
+        )
+        // A token that names no one by that claim is turned away.
+        const nobody = await setup.idp.mint({ aud: `${BASE}/mcp` })
+        const refused = await fetch(`${setup.local}/mcp`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${nobody}` },
+        })
+        assert.equal(refused.status, 401)
+      }
+    },
+  )
+
+test(
+  'a user logged out with supergateway logout --user is sent a link by a gateway running meanwhile',
+  options,
+  async (t) => {
+    const setup = await setUp(t, perUser('stateless'))
+    const alice = await setup.tokenOf('alice')
+    const bob = await setup.tokenOf('bob')
+    for (const [name, token] of [
+      ['alice', alice],
+      ['bob', bob],
+    ] as const) {
+      const visit = await setup
+        .browser(name)
+        .connect(linkOf(await whoami(setup, 'stateless', token)))
+      assert.equal(visit.response.status, 200, visit.body)
+    }
+    assert.deepEqual(await whoami(setup, 'stateless', alice), {
+      text: 'alice@up',
+    })
+    let said = ''
+    const code = await runLoginCommand(
+      [
+        'logout',
+        '--all',
+        '--user',
+        setup.idp.issuer,
+        'alice',
+        '--tokenDir',
+        setup.tokens,
+      ],
+      {
+        env: {},
+        stdin: new PassThrough(),
+        stderr: { write: (text: string) => (said += text) },
+        readFile: (path: string) => readFileSync(path, 'utf8'),
+      },
+    )
+    assert.equal(code, 0, said)
+    assert.match(said, /Removed the login for /)
+    // Revoked at the server, and gone from the store: her next request is
+    // sent a link, as one who never signed in; Bob's goes on.
+    linkOf(await whoami(setup, 'stateless', alice))
+    assert.deepEqual(await whoami(setup, 'stateless', bob), { text: 'bob@up' })
+  },
+)
 
 test('a request with an API key reaches no one’s grant', options, async (t) => {
   const setup = await setUp(t, perUser('stateless'), {

@@ -38,6 +38,7 @@ const setUp = async (t: TestContext, options: OAuthServerOptions = {}) => {
     server,
     client: { clientId: 'web' },
     redirectUri: REDIRECT,
+    scope: 'openid',
     state: 'state-1',
     nonce: 'nonce-1',
     codeVerifier: 'v'.repeat(43),
@@ -100,6 +101,43 @@ test('who signed in is the principal a `jwt` server gives their tokens', async (
   const form = new URLSearchParams(exchange.body)
   assert.equal(form.get('code_verifier'), 'v'.repeat(43))
   assert.equal(form.get('redirect_uri'), REDIRECT)
+})
+
+test('with "principalClaim", the claim it names is who signed in: Entra’s oid, asked for with profile', async (t) => {
+  // Entra: `sub` is pairwise, one for each app; `oid` is the user's.
+  const { as, request, answer } = await setUp(t, {
+    idTokenChange: (claims) => {
+      claims.oid = `${claims.sub}-oid`
+      claims.sub = `${claims.sub}-pairwise-for-this-app`
+    },
+  })
+  const entra = { ...request, scope: 'openid profile' }
+  assert.equal(
+    new URL(identityUrl(entra)).searchParams.get('scope'),
+    'openid profile',
+  )
+  assert.deepEqual(
+    await identityOf(entra, await answer(entra), {
+      ...CHECK,
+      principalClaim: 'oid',
+    }),
+    { principal: principalOf(as.issuer, 'alice-oid') },
+  )
+  // Without it, the subject is `sub`, as before.
+  assert.deepEqual(await identityOf(request, await answer(), CHECK), {
+    principal: principalOf(as.issuer, 'alice-pairwise-for-this-app'),
+  })
+  // A token that names no such claim, or not as a string, proves nobody.
+  for (const missing of [undefined, '', 7]) {
+    as.options.idTokenChange = (claims) => {
+      claims.oid = missing
+    }
+    await refused(
+      identityOf(request, await answer(), { ...CHECK, principalClaim: 'oid' }),
+      'failed',
+      /names no oid, the claim "principalClaim" names users by$/,
+    )
+  }
 })
 
 test('a confidential client authenticates the exchange', async (t) => {

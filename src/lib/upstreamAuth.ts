@@ -9,7 +9,9 @@ import {
   type LoginStatus,
 } from './loginDenial.js'
 import {
+  adopted,
   grantClient,
+  issuerKey,
   registeredBy,
   type ClientSettings,
 } from './oauthClient.js'
@@ -576,7 +578,7 @@ export class UpstreamAuth {
       })
     const grant = (await this.grant(found))!
     return {
-      issuer: record.key.issuer,
+      issuer: found.authServer.issuer,
       resource: record.key.resource,
       clientId: grant.clientId,
       scope: grant.scope,
@@ -761,7 +763,7 @@ export class UpstreamAuth {
         this.resource = resource
       },
     }).then(
-      (found) => {
+      async (found) => {
         // A server named by hand that the resource does not list.
         if (
           (settings.authServerMetadataUrl !== undefined ||
@@ -774,6 +776,13 @@ export class UpstreamAuth {
             `${oauth.server}: the authorization server configured, ${found.authServer.issuer}, is not one ${redactUrl(url)} names (${found.listed.join(', ')})`,
           )
         this.resource = found.resourceId
+        // A grant an earlier build kept under the issuer spelled with its
+        // trailing slash. One that could not be moved is signed in again.
+        await adopted(
+          this.storage,
+          this.record(found),
+          found.authServer.issuer,
+        ).catch(() => {})
         return found
       },
       (error) => {
@@ -793,7 +802,7 @@ export class UpstreamAuth {
       kind: 'grant',
       key: {
         principal: 'local',
-        issuer: found.authServer.issuer,
+        issuer: issuerKey(found.authServer.issuer),
         resource: found.resourceId,
         ...(this.isClient && {
           clientId: this.options.oauth.settings.clientId!,

@@ -740,6 +740,49 @@ test('a registration written by a newer version is left as it is, and signing in
   )
 })
 
+test('a grant kept under the issuer spelled with its trailing slash, as before, is the one used, moved to the key without it', async (t) => {
+  // Its metadata says its issuer ends in a slash, as Auth0's does.
+  const setup = await setUp(t, { as: { issuerSlash: true } })
+  assert.match(setup.as.issuer, /\/$/)
+  await setup.fetch(setup.as.resource)
+  const record = {
+    kind: 'grant' as const,
+    key: { ...setup.record.key, issuer: setup.as.issuer.replace(/\/$/, '') },
+  }
+  const kept = (await setup.storage.read(record)) as {
+    value: GrantValue
+    generation: number
+  }
+  assert.ok(kept, 'kept under the issuer without its slash')
+  // As an earlier build kept it.
+  const earlier = { ...record, key: { ...record.key, issuer: setup.as.issuer } }
+  await setup.storage.write(earlier, kept.value, 0)
+  await setup.storage.remove(record, kept.generation)
+  // A gateway started again: the server found afresh.
+  setup.auth['found'] = undefined
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  assert.equal(setup.opened.length, 1)
+  assert.equal(setup.seen.at(-1), `Bearer ${kept.value.accessToken}`)
+  assert.deepEqual((await setup.storage.read(record))?.value, kept.value)
+  assert.equal(await setup.storage.read(earlier), undefined)
+  // And refreshed under that key, at the server that spells it with one.
+  setup.as.valid.clear()
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  assert.equal(setup.opened.length, 1)
+  assert.notDeepEqual((await setup.storage.read(record))?.value, kept.value)
+  // `supergateway login` says the issuer as the server spells it.
+  const got = await setup.auth.loginNow({
+    method: 'browser',
+    onPrompt: () => {},
+    send: async () =>
+      new Response('no', {
+        status: 401,
+        headers: { 'www-authenticate': challenge(setup.as) },
+      }),
+  })
+  assert.equal(got.issuer, setup.as.issuer)
+})
+
 test('a challenge is read as RFC 6750 writes it', () => {
   const read = (header: string | null, status = 401) =>
     challengeOf(

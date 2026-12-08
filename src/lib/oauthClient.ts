@@ -72,7 +72,9 @@ export interface Registration {
  * changes what a release using it needs, and stays published forever; a
  * change that would break one is a new version (`v2`), for new releases,
  * while grants already issued keep refreshing as the client they were
- * issued to. A public native client that signs in in the browser and listens on
+ * issued to. Its URL never moves: no custom domain on these Pages, the
+ * organization and repository never renamed nor made private, and no
+ * other Pages deployment without every version. A public native client that signs in in the browser and listens on
  * this machine: every loopback host the callback may be at, path
  * `/callback`, with no port, since servers take any port for a loopback
  * redirect (CIMD -03 §4.2; RFC 8252 §7.3), and those that match a document
@@ -114,8 +116,42 @@ const isDocument = (settings: ClientSettings, clientId: string) =>
 
 const clientRecord = (server: AuthServer, needs: ClientNeeds): OAuthRecord => ({
   kind: 'client',
-  key: { issuer: server.issuer, redirectUri: needs.redirectUri ?? '' },
+  key: {
+    issuer: issuerKey(server.issuer),
+    redirectUri: needs.redirectUri ?? '',
+  },
 })
+
+/**
+ * An issuer as the key of what is kept for it: one trailing slash left
+ * out, as `sameIssuer` and the principal take it, so its grants and clients
+ * are one however its metadata or configuration spells it.
+ */
+export const issuerKey = (issuer: string) => issuer.replace(/\/$/, '')
+
+/**
+ * Moves a record kept under the issuer as earlier builds spelled it in
+ * keys (`spelled`, its trailing slash and all) to `record`'s key, under its
+ * lock. One kept under the key already is the one kept: the write fails
+ * (OAuthConflictError), and the earlier one is left. Nothing to do, and no
+ * lock taken, where the two are one or nothing is kept that way, as for
+ * nearly every login.
+ */
+export async function adopted(
+  storage: OAuthStorage,
+  record: OAuthRecord,
+  spelled: string,
+) {
+  if (record.key.issuer === spelled) return
+  const earlier = { ...record, key: { ...record.key, issuer: spelled } }
+  if (!(await storage.read(earlier))) return
+  await storage.lock(earlier, async () => {
+    const kept = await storage.read(earlier)
+    if (!kept) return
+    await storage.write(record, kept.value, 0)
+    await storage.remove(earlier, kept.generation)
+  })
+}
 
 /**
  * The client to use with `server`, in the order the MCP spec gives:
@@ -156,6 +192,8 @@ export async function clientFor(
       `The authorization server ${server.issuer} does not let clients register themselves. Register supergateway with it, and set clientId (and clientSecret, if it gives one)`,
     )
   const record = clientRecord(server, needs)
+  // What could not be moved is read, and said, just below.
+  await adopted(storage, record, server.issuer).catch(() => {})
   const instead = (why: string) =>
     unkept(storage, record, () => {
       settings.warn?.(
@@ -266,6 +304,7 @@ export async function forgetClient(
     mine.delete(id)
     return
   }
+  await adopted(storage, record, server.issuer).catch(() => {})
   const kept = await storage.read(record)
   if (!kept || (kept.value as Registration).clientId !== clientId) return
   await storage.remove(record, kept.generation).catch((error) => {
@@ -344,11 +383,14 @@ export async function grantClient(
   const kept =
     [...unkeptOf(storage).values()].find(
       (one) =>
-        one.key.issuer === server.issuer &&
+        one.key.issuer === issuerKey(server.issuer) &&
         one.registration?.clientId === clientId,
     ) ??
-    (await storage.list('client', { issuer: server.issuer })).find(
-      (one) => (one.value as Registration).clientId === clientId,
+    // Under the issuer as earlier builds spelled it in keys, too.
+    (await storage.list('client')).find(
+      (one) =>
+        issuerKey(one.key.issuer) === issuerKey(server.issuer) &&
+        (one.value as Registration).clientId === clientId,
     )
   // Forgotten already: refreshing as a public client is all that is left.
   if (!kept) return { client: { clientId, authMethod: 'none' } }

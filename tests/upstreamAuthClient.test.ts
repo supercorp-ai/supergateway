@@ -878,6 +878,18 @@ test('two entries sharing a client but asking for different things each keep the
     (one) => one.key.request === undefined,
   )
   assert.deepEqual(kept.key, setup.record.key)
+  // The same scopes, however spelled, are one grant: one token between them.
+  const before = setup.as.grants.client_credentials
+  const spellings = [
+    { scopes: 'write read' },
+    { scopes: ' read  write read ' },
+    { scopes: ['read', 'write', 'read'] },
+  ].map((one) => make(one as OAuthSettings).wrap(send))
+  for (let i = 0; i < 3; i++)
+    for (const spelling of spellings)
+      assert.equal((await spelling(setup.as.resource)).status, 200)
+  assert.equal(setup.as.grants.client_credentials - before, 1)
+  assert.equal((await setup.storage.list('grant')).length, 6)
 })
 
 test('a key that cannot sign is a lasting configuration failure when inline; a key file is read again', async (t) => {

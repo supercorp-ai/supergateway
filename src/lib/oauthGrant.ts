@@ -272,7 +272,7 @@ async function keptClientToken(context: GrantContext, refused?: string) {
 // What the server granted is not compared: a server that grants less than
 // asked would otherwise be asked again at every request.
 const askedOtherwise = (asked?: GrantRequest, now?: GrantRequest) =>
-  asked?.scope !== now?.scope ||
+  scopeSet(asked?.scope) !== scopeSet(now?.scope) ||
   canonical(asked?.authorizationParams) !== canonical(now?.authorizationParams)
 
 /**
@@ -376,21 +376,28 @@ function changedRequest(value: GrantValue, requested: GrantRequest) {
  * own, so two entries sharing a client never take each other's token (a
  * "read" one is never handed a "write" token), nor replace it at every
  * call. Undefined when nothing is configured, so such a grant keeps the key
- * it had. A digest: the parameters are not spelled out in file names.
+ * it had. Scopes are a set: however they are spelled (order, repeats,
+ * spaces), the same ones are the same grant. A digest: the parameters are
+ * not spelled out in file names.
  */
 export function requestKey(requested: GrantRequest) {
+  const scopes = scopeSet(requested.scope)
   const params = Object.keys(requested.authorizationParams ?? {}).length
-  if (requested.scope === undefined && !params) return undefined
+  if (!scopes && !params) return undefined
   return createHash('sha256')
     .update(
       JSON.stringify([
-        requested.scope ?? null,
+        scopes || null,
         canonical(requested.authorizationParams),
       ]),
     )
     .digest('hex')
     .slice(0, 32)
 }
+
+// Scopes as a set, spelled one way: sorted, each once.
+const scopeSet = (scope?: string) =>
+  [...new Set((scope ?? '').split(/\s+/).filter(Boolean))].sort().join(' ')
 
 const canonical = (params?: Record<string, string>) =>
   JSON.stringify(

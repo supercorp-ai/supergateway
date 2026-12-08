@@ -29,6 +29,8 @@ import type { OwnedChildProcesses } from './ownedChildProcesses.js'
 import { wholeList, type ToolNames } from './toolNames.js'
 import type { Logger } from '../types.js'
 import { drained } from './outputBackpressure.js'
+import { LoginDenialError } from './loginDenial.js'
+import { errorResponse } from './bridgeResponses.js'
 export { type Reused } from './modernRequestRules.js'
 
 /**
@@ -132,13 +134,20 @@ export class ModernRequest {
     if (mismatch) this.responseStatus = 400
     if (route.messageKind === 'request') {
       await transport
-        .send({
-          jsonrpc: '2.0',
-          id: route.message.id,
-          error: mismatch
-            ? { code: error.code, message: error.message }
-            : PROCESS_FAILED,
-        })
+        .send(
+          // A remote server that needs a login: where to sign in.
+          error instanceof LoginDenialError
+            ? (errorResponse(route.message, error) as Parameters<
+                typeof transport.send
+              >[0])
+            : {
+                jsonrpc: '2.0',
+                id: route.message.id,
+                error: mismatch
+                  ? { code: error.code, message: error.message }
+                  : PROCESS_FAILED,
+              },
+        )
         .catch((error) => logger.error('Failed to send MCP error:', error))
     }
     await this.stop()

@@ -7,6 +7,7 @@ import type {
   JSONRPCRequest,
 } from '@modelcontextprotocol/sdk/types.js'
 import { Logger } from '../types.js'
+import type { LoginStatus } from './loginDenial.js'
 import type { ServerHooks } from './hooks.js'
 import type { OwnedChildProcesses } from './ownedChildProcesses.js'
 import { getVersion } from './getVersion.js'
@@ -39,6 +40,13 @@ export interface BridgeLifecycle {
   owns?(children: OwnedChildProcesses): void
   /** The library's message hook, bound to this server, if it has one. */
   message?: ServerHooks['message']
+  /** The library's onLogin, bound to this server, if it has one. */
+  login?: ServerHooks['login']
+  /**
+   * Told how to read signing in to its remote servers, for `status()`: by
+   * every bridge, with nothing when none signs in.
+   */
+  signsIn?(logins: (() => Record<string, LoginStatus>) | undefined): void
 }
 
 /**

@@ -25,6 +25,7 @@ import { corsOrigin } from './lib/corsOrigin.js'
 import { type ServerHooks, hookedMount } from './lib/hooks.js'
 import { OwnedChildProcesses } from './lib/ownedChildProcesses.js'
 import { type ServerStatus, serverStatus } from './lib/serverStatus.js'
+import type { LoginStatus } from './lib/loginDenial.js'
 import {
   browserWarning,
   unauthenticatedWarning,
@@ -174,14 +175,18 @@ export async function launch(
   let stopBridge: (() => Promise<void>) | undefined
   // A bridge's own server processes: a combined one's; none for a remote.
   let bridgeChildren = new OwnedChildProcesses(logger)
+  // A bridge's sign-in to its remote servers, where configured.
+  let bridgeLogins: (() => Record<string, LoginStatus>) | undefined
   const mounted = new Map<KeyedServer, Mount>()
   const launched = {
     bridged,
     stopBridge: async () => stopBridge?.(),
     // A server on stdio has one client, the process's own, while it runs.
     status: (server: KeyedServer) =>
-      mounted.get(server)?.status() ??
-      serverStatus(bridgeChildren, 1, undefined),
+      mounted.get(server)?.status() ?? {
+        ...serverStatus(bridgeChildren, 1, undefined),
+        ...(bridgeLogins && { logins: bridgeLogins() }),
+      },
   }
   const bridgeLifecycle = (
     register: BridgeLifecycle['register'],
@@ -197,7 +202,11 @@ export async function launch(
     owns: (children) => {
       bridgeChildren = children
     },
+    signsIn: (logins) => {
+      bridgeLogins = logins
+    },
     message: host.hooksFor?.(name).message,
+    login: host.hooksFor?.(name).login,
   })
 
   if (!several) {

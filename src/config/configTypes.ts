@@ -88,6 +88,8 @@ export interface InnerServer extends ProcessOptions {
   toolPrefix?: string
   tools?: string[]
   toolNames?: Record<string, string>
+  /** How the gateway signs in to it, when it is remote. */
+  oauth?: OAuthBlock
 }
 
 export interface Entry extends EndpointOptions {

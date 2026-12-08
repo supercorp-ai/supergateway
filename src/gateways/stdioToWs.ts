@@ -160,7 +160,7 @@ export function stdioToWsMount(args: StdioToWsMountArgs): Required<Mount> {
   wsTransport.start()
 
   return {
-    status: () => serverStatus(children, connections.size, health),
+    status: () => serverStatus(children, connections.size, health, args),
     app,
     path,
     upgrade: {

@@ -17,6 +17,7 @@ import {
   deliveredTo,
   LOGIN_WAIT,
   LoginDenialError,
+  type LoginEvent,
 } from '../lib/loginDenial.js'
 import type { EntryOAuth } from '../config/cliForEntry.js'
 import { relayServerMessages } from '../lib/relayServerMessages.js'
@@ -58,6 +59,7 @@ export const openSseTransport = (
   /** Shown each message the server sends: the library's hook. */
   seen: (message: JSONRPCMessage) => void,
   oauth?: EntryOAuth,
+  onLogin?: (event: LoginEvent) => void,
 ) => {
   const stream: EventStream = {
     opened: false,
@@ -73,6 +75,7 @@ export const openSseTransport = (
     headers,
     logger,
     oauth,
+    onLogin,
   })
   const transport = new SSEClientTransport(upstreamUrl, {
     // The POSTs, which used the global fetch.
@@ -122,7 +125,7 @@ export const openSseTransport = (
     stopping = true
     return transport.close()
   }
-  return { transport, stream, stop }
+  return { transport, stream, stop, send }
 }
 
 /**

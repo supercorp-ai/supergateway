@@ -85,3 +85,33 @@ export const isLoginDenial = (error: unknown) =>
   error instanceof McpError &&
   (error.data as { supergateway?: unknown } | undefined)?.supergateway !==
     undefined
+
+/** Where signing in to one remote server stands, for `status()`. */
+export interface LoginStatus {
+  /**
+   * - `none`: the server has not asked for a token;
+   * - `authorized`: a token is in use;
+   * - `refreshing`: the token is being refreshed;
+   * - `loginRequired`: someone has to sign in (at `url`, once known), or
+   *   signing in failed in a way another try would repeat (`error`).
+   */
+  state: 'none' | 'authorized' | 'refreshing' | 'loginRequired'
+  /** When the token in use expires, if the server said (ISO 8601). */
+  expiresAt?: string
+  url?: string
+  userCode?: string
+  error?: string
+}
+
+/** A login that needs the user: the library's `onLogin` is told. */
+export interface LoginEvent {
+  /** The server's name in the gateway's configuration. */
+  server: string
+  /** Where to sign in; for a device login, with the code filled in. */
+  url: string
+  userCode?: string
+  /** For a device login, the page to enter `userCode` at. */
+  verificationUri?: string
+  /** When the login stops waiting (ISO 8601). */
+  expiresAt?: string
+}

@@ -1,6 +1,9 @@
 import type { OwnedChildProcesses } from './ownedChildProcesses.js'
 import type { ServerHealth } from './serverHealth.js'
 import { suppliesOf } from './processSupply.js'
+import type { LoginStatus } from './loginDenial.js'
+import type { ServerSource } from './serverSource.js'
+import { remoteLogin, remotesOf } from './redirects.js'
 
 /**
  * What one server is doing, for `status()`: read from what the gateway
@@ -32,6 +35,11 @@ export interface ServerStatus {
     /** The last one to exit, and how. */
     lastExit?: { code: number | null; signal: string | null; at: string }
   }
+  /**
+   * Signing in to its remote servers, where configured: by the name its
+   * login prompts give (the entry's, or `entry/member` when combined).
+   */
+  logins?: Record<string, LoginStatus>
 }
 
 /** A server's status, from its processes, connections and health check. */
@@ -39,6 +47,7 @@ export function serverStatus(
   children: OwnedChildProcesses,
   connections: number,
   health: ServerHealth | undefined,
+  source?: ServerSource,
 ): ServerStatus {
   const pools = suppliesOf(children).map((supply) => supply.pool.snapshot)
   const sum = (key: 'idle' | 'queued' | 'restarts') =>
@@ -57,7 +66,23 @@ export function serverStatus(
       restarts: sum('restarts'),
       ...(lastExit && { lastExit }),
     },
+    ...loginsField(source),
   }
+}
+
+/** Signing in to a source's remote servers, by name: those with `oauth`. */
+export function loginsOf(source: ServerSource) {
+  return Object.fromEntries(
+    remotesOf(source).flatMap((remote) =>
+      remote.oauth ? [[remote.oauth.server, remoteLogin(remote)]] : [],
+    ),
+  ) as Record<string, LoginStatus>
+}
+
+// Only a remote server with `oauth` has one: nothing new for anyone else.
+function loginsField(source: ServerSource | undefined) {
+  const logins = source ? loginsOf(source) : {}
+  return Object.keys(logins).length ? { logins } : {}
 }
 
 function healthOf(

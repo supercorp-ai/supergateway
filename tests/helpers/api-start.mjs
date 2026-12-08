@@ -18,6 +18,10 @@ const hooks = process.env.HOOKS
       },
     }
   : {}
+// LOGINS=1: an onLogin that says each login, on stderr.
+const logins = process.env.LOGINS
+  ? { onLogin: (login) => console.error(`login ${JSON.stringify(login)}`) }
+  : {}
 // CLOSE_AT_ONCE=1: closed by close() as soon as it starts, saying how many
 // 'end' listeners stdin had before it started and has after it closed.
 const endListeners = () => process.stdin.listenerCount('end')
@@ -25,6 +29,7 @@ const before = endListeners()
 const gateway = await startSupergateway(JSON.parse(process.argv[2]), {
   logger,
   ...hooks,
+  ...logins,
 })
 console.error(`started ${JSON.stringify(gateway.servers)}`)
 if (process.env.CLOSE_AT_ONCE) {

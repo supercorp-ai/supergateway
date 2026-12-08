@@ -176,7 +176,7 @@ export function stdioToStatelessStreamableHttpMount(
 
   return {
     // Stateless: no connection outlives its request.
-    status: () => serverStatus(children, 0, health),
+    status: () => serverStatus(children, 0, health, args),
     app,
     path,
     listening: (listenHost, listenPort) =>

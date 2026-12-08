@@ -1,6 +1,8 @@
 import type { Logger } from '../types.js'
 import type { RemoteServer } from './upstreamPeer.js'
-import { type Fetch, upstreamFetch } from './upstreamFetch.js'
+import { type RemoteSend, upstreamFetch } from './upstreamFetch.js'
+import type { LoginStatus } from './loginDenial.js'
+import type { ServerSource } from './serverSource.js'
 
 /**
  * `fetch` for a remote server, following its redirects without handing its
@@ -103,7 +105,7 @@ const redirected = (response: Response, url: URL) =>
     redirected: { value: true },
   })
 
-const byRemote = new WeakMap<RemoteServer, Fetch>()
+const byRemote = new WeakMap<RemoteServer, RemoteSend>()
 
 /**
  * The one `redirectSafeFetch` of a remote server, shared by its sessions and
@@ -118,7 +120,22 @@ export const remoteFetch = (remote: RemoteServer, logger: Logger) => {
         url: remote.url,
         headers: remote.headers,
         logger,
+        oauth: remote.oauth,
+        // Read when told: the hooks are bound after the server is.
+        onLogin: (event) => remote.onLogin?.(event),
       })),
     )
   return send
 }
+
+/** Where signing in to a remote server with `oauth` stands. */
+export const remoteLogin = (remote: RemoteServer): LoginStatus =>
+  byRemote.get(remote)?.login!() ?? { state: 'none' }
+
+/** The remote servers a source reaches: itself, or its combined members. */
+export const remotesOf = (source: ServerSource): RemoteServer[] =>
+  source.combined
+    ? source.combined.members.flatMap(remotesOf)
+    : source.upstream
+      ? [source.upstream]
+      : []

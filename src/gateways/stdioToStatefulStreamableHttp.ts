@@ -138,7 +138,7 @@ export function stdioToStatefulStreamableHttpMount(
   app.delete(streamableHttpPath, (req, res) => sessions.request(req, res))
 
   return {
-    status: () => serverStatus(children, sessions.size, health),
+    status: () => serverStatus(children, sessions.size, health, args),
     app,
     path,
     listening: (listenHost, listenPort) =>

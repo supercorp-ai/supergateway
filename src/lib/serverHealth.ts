@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Request, Response } from 'express'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import type { ServerHooks } from './hooks.js'
@@ -10,6 +11,13 @@ import { DEFAULT_PROTOCOL_VERSION } from './childInitialization.js'
 export type HealthCheck = 'gateway' | 'server'
 
 export type Health = { ok: true } | { ok: false; reason: string }
+
+/**
+ * Set while a health check asks: a server that wants a login may use a
+ * token kept, never start a login or wait for one (no browser opens for a
+ * probe).
+ */
+export const probing = new AsyncLocalStorage<true>()
 
 // Long enough for a server that installs itself on first start (`npx -y`),
 // short enough for a container health check's own timeout.
@@ -193,9 +201,11 @@ export const serverHealthOf = (
                 ok: false as const,
                 reason: 'the gateway is shutting down',
               })
-            : pooled
-              ? pooled()
-              : probeServer(start({ ...logger, error: () => {} })),
+            : probing.run(true, () =>
+                pooled
+                  ? pooled()
+                  : probeServer(start({ ...logger, error: () => {} })),
+              ),
         logger,
         HEALTH_INTERVAL_MS,
         Date.now,

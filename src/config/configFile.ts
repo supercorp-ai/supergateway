@@ -139,9 +139,7 @@ function readConfig(
   if (!('mcpServers' in raw))
     fail([], 'Add "mcpServers" with at least one server')
   const entries = Object.entries(object(raw.mcpServers, ['mcpServers'], fail))
-    .map(([name, value]) =>
-      readEntry(name, value, fail, warnings, topOAuth, defaults),
-    )
+    .map(([name, value]) => readEntry(name, value, fail, warnings, topOAuth))
     .filter((entry): entry is Entry => entry !== undefined)
   if (entries.length === 0)
     fail(['mcpServers'], 'There is no enabled server to serve')
@@ -193,18 +191,13 @@ function readEntry(
   fail: Fail,
   warnings: string[],
   topOAuth: OAuthBlock | false | undefined,
-  defaults: EndpointOptions,
 ): Entry | undefined {
   const path = ['mcpServers', name]
   const raw = object(value, path, fail)
   // A remote server's sign-in; on any other entry it stays a client app's
   // setting, set aside with a warning.
   const remote = 'url' in raw && !('mcpServers' in raw)
-  let own: OAuthBlock | false | undefined
-  if (remote && 'oauth' in raw) {
-    own = readOAuth(raw.oauth, [...path, 'oauth'], warnings)
-    delete raw.oauth
-  }
+  const own = remote ? ownOAuth(raw, path, warnings) : undefined
   checkKeys(raw, path, ENTRY_KEYS, fail, warnings)
   if (!isEnabled(raw, path, fail)) return undefined
   const options = readSettings(raw, path, ENDPOINT_READERS, fail)
@@ -214,20 +207,23 @@ function readEntry(
       : defaultPath(name, path, fail)
   const server =
     'mcpServers' in raw
-      ? readCombined(raw, path, fail, warnings)
+      ? readCombined(raw, path, fail, warnings, topOAuth)
       : readServer(raw, path, fail, false)
-  const entry: Entry = { name, path: urlPath, ...options, server }
-  if (!remote) return entry
-  // Signing in applies to a remote server bridged to stdio, for now.
-  if (effectiveTransport(entry, defaults) !== 'stdio') {
-    if (own)
-      warnings.push(
-        `Ignored ${pathText([...path, 'oauth'])}: signing in to a remote server applies only when it is bridged to stdio in this version`,
-      )
-    return entry
-  }
-  const oauth = mergeOAuth(topOAuth, own, ['oauth'])
-  return oauth ? { ...entry, oauth } : entry
+  const oauth = remote ? mergeOAuth(topOAuth, own, ['oauth']) : undefined
+  return { name, path: urlPath, ...options, server, ...(oauth && { oauth }) }
+}
+
+// A remote server's own `oauth`, read and taken out before its keys are
+// checked, which would set it aside as a client app's.
+function ownOAuth(
+  raw: Record<string, unknown>,
+  path: (string | number)[],
+  warnings: string[],
+) {
+  if (!('oauth' in raw)) return undefined
+  const own = readOAuth(raw.oauth, [...path, 'oauth'], warnings)
+  delete raw.oauth
+  return own
 }
 
 // An entry's own "mcpServers", combined on its URL.
@@ -236,6 +232,7 @@ function readCombined(
   path: (string | number)[],
   fail: Fail,
   warnings: string[],
+  topOAuth: OAuthBlock | false | undefined,
 ): { members: InnerServer[] } {
   const extra = RUN_KEYS.filter((key) => key in raw)
   if (extra.length > 0)
@@ -247,7 +244,14 @@ function readCombined(
     object(raw.mcpServers, [...path, 'mcpServers'], fail),
   )
     .map(([memberName, member]) =>
-      readInner(memberName, member, [...path, 'mcpServers'], fail, warnings),
+      readInner(
+        memberName,
+        member,
+        [...path, 'mcpServers'],
+        fail,
+        warnings,
+        topOAuth,
+      ),
     )
     .filter((member): member is InnerServer => member !== undefined)
   if (members.length === 0)
@@ -276,10 +280,13 @@ function readInner(
   parent: (string | number)[],
   fail: Fail,
   warnings: string[],
+  topOAuth: OAuthBlock | false | undefined,
 ): InnerServer | undefined {
   const path = [...parent, name]
   const entry = pathText(parent.slice(0, -1))
   const raw = object(value, path, fail)
+  const remote = 'url' in raw
+  const own = remote ? ownOAuth(raw, path, warnings) : undefined
   if ('mcpServers' in raw)
     fail(
       [...path, 'mcpServers'],
@@ -298,7 +305,8 @@ function readInner(
     )
   checkKeys(raw, path, INNER_KEYS, fail, warnings)
   if (!isEnabled(raw, path, fail)) return undefined
-  return { name, ...readServer(raw, path, fail, true) }
+  const oauth = remote ? mergeOAuth(topOAuth, own, ['oauth']) : undefined
+  return { name, ...readServer(raw, path, fail, true), ...(oauth && { oauth }) }
 }
 
 /** The output transport an entry ends up with: its own, the file's, the CLI's. */

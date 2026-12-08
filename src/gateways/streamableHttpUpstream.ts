@@ -14,8 +14,12 @@ import {
 } from '../lib/stdioBridge.js'
 import { readAsDrained } from '../lib/outputBackpressure.js'
 import { redirectSafeFetch } from '../lib/redirects.js'
-import { type Fetch, upstreamFetch } from '../lib/upstreamFetch.js'
-import { deliveredTo, LoginDenialError } from '../lib/loginDenial.js'
+import { type RemoteSend, upstreamFetch } from '../lib/upstreamFetch.js'
+import {
+  deliveredTo,
+  LoginDenialError,
+  type LoginEvent,
+} from '../lib/loginDenial.js'
 import type { EntryOAuth } from '../config/cliForEntry.js'
 import { relayServerMessages } from '../lib/relayServerMessages.js'
 import { rejectMalformedInitialize, upstreamLost } from './upstreamFailures.js'
@@ -51,7 +55,7 @@ export class Upstream {
   private stopped = false
   // Redirects followed by the rule in redirects.ts, for every transport,
   // with a token where signing in is configured.
-  private readonly send: Fetch
+  private readonly send: RemoteSend
   // Transports whose handshake was answered with a login denial: the
   // bridge waits for the next initialize rather than exiting.
   private readonly denied = new WeakSet<StreamableHTTPClientTransport>()
@@ -64,13 +68,20 @@ export class Upstream {
     /** Shown each message the server sends: the library's hook. */
     private readonly seen: (message: JSONRPCMessage) => void,
     oauth?: EntryOAuth,
+    onLogin?: (event: LoginEvent) => void,
   ) {
     this.send = upstreamFetch(redirectSafeFetch(headers, logger), {
       url,
       headers,
       logger,
       oauth,
+      onLogin,
     })
+  }
+
+  /** Where signing in stands, if it is configured. */
+  login() {
+    return this.send.login!()
   }
 
   private isCurrent(transport: StreamableHTTPClientTransport) {

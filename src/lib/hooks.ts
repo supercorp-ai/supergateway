@@ -7,6 +7,7 @@ import type { ModernChild } from './upstreamModernChild.js'
 import type { JSONRPCMessage as ModernMessage } from './modernSdk.js'
 import type { Mount } from './serve.js'
 import type { ServerSource } from './serverSource.js'
+import type { LoginEvent } from './loginDenial.js'
 import { withEnv } from './childCommand.js'
 
 /**
@@ -31,6 +32,8 @@ export interface ServerHooks {
   }) => void
   /** The health check found the server healthy or unhealthy, as it was not. */
   healthChange?: (health: { healthy: boolean; error?: string }) => void
+  /** A remote server needs someone to sign in. */
+  login?: (event: LoginEvent) => void
   /**
    * What a process started for this request's client gets: env added to
    * its environment, and the key of the processes it may share or reuse.

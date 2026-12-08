@@ -29,6 +29,7 @@ import { reportedServers, type SupergatewayServer } from './reportedServers.js'
 import { watchProcess } from './lib/exitWithProcess.js'
 import { printableConfig } from './config/printableConfig.js'
 import type { ServerStatus } from './lib/serverStatus.js'
+import type { LoginEvent as SupergatewayLogin } from './lib/loginDenial.js'
 import type {
   HookRequest,
   ProcessChoice,
@@ -253,6 +254,12 @@ export interface SupergatewayHooks {
     error?: string
   }): void
   /**
+   * A remote server with `oauth` needs someone to sign in: where, and with
+   * which code for a device login. Observe-only; the login goes on whatever
+   * this does. `server` is the entry's name, or `entry/member` when combined.
+   */
+  onLogin?(login: SupergatewayLogin): void
+  /**
    * What a server process started for this request's client gets, for
    * credentials per user or per tenant: `env` is added to its environment,
    * and `key` says which processes it may share or reuse. Clients with
@@ -319,6 +326,10 @@ export interface SupergatewayStatus {
 }
 
 export type { ServerStatus as SupergatewayServerStatus }
+export type {
+  LoginEvent as SupergatewayLogin,
+  LoginStatus as SupergatewayLoginStatus,
+} from './lib/loginDenial.js'
 
 const silent: Logger = { info() {}, error() {} }
 
@@ -409,8 +420,14 @@ function hooksOf(
   server: string,
   logger: Logger,
 ): ServerHooks {
-  const { onRequest, onMessage, onProcessExit, onHealthChange, serverProcess } =
-    hooks
+  const {
+    onRequest,
+    onMessage,
+    onProcessExit,
+    onHealthChange,
+    onLogin,
+    serverProcess,
+  } = hooks
   // A hook's error is the caller's to see, in its logger; a client is told
   // only that it was refused, never the error, which could hold a secret.
   const refusing = async (
@@ -500,6 +517,10 @@ function hooksOf(
         observing('onHealthChange', () =>
           onHealthChange({ server, ...health }),
         ),
+    }),
+    ...(onLogin && {
+      login: (login: SupergatewayLogin) =>
+        observing('onLogin', () => onLogin(login)),
     }),
   }
 }

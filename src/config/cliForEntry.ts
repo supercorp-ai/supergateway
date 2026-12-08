@@ -110,7 +110,10 @@ export function cliForEntry(
     ...('members' in server
       ? {
           members: server.members.map((member) =>
-            memberServer(member, top, processOptions(entry)),
+            memberServer(member, top, processOptions(entry), {
+              entry: entry.name,
+              tokenDir: gateway.tokenDir,
+            }),
           ),
         }
       : {
@@ -210,6 +213,8 @@ export interface MemberServer {
     url: string
     type: 'sse' | 'streamableHttp'
     headers: Record<string, string>
+    /** How to sign in to it, if configured. */
+    oauth?: EntryOAuth
   }
   toolPrefix?: string
   tools?: string[]
@@ -221,6 +226,8 @@ const memberServer = (
   member: InnerServer,
   top: ProcessOptions,
   entry: ProcessOptions,
+  // Named in its login prompts as `entry/member`.
+  signIn: { entry: string; tokenDir?: string },
 ): MemberServer => ({
   ...(member.source.kind === 'url'
     ? {}
@@ -241,6 +248,13 @@ const memberServer = (
               ? { Authorization: `Bearer ${member.oauth2Bearer}` }
               : {}),
           },
+          ...(member.oauth && {
+            oauth: {
+              ...member.oauth,
+              server: `${signIn.entry}/${member.name}`,
+              tokenDir: signIn.tokenDir,
+            },
+          }),
         }
       : undefined,
   toolPrefix: member.toolPrefix,

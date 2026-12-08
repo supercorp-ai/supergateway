@@ -7,6 +7,8 @@ import { headers } from './lib/headers.js'
 import { streamableHttpToStdio } from './gateways/streamableHttpToStdio.js'
 import { combinedToStdio } from './gateways/combinedToStdio.js'
 import type { EntryOAuth } from './config/cliForEntry.js'
+import { remotesOf } from './lib/serverSource.js'
+import { loginsOf } from './lib/serverStatus.js'
 
 // A remote server bridged to stdio output.
 const bridge = {
@@ -38,13 +40,17 @@ export const onStdio = async (
   logger: Logger,
   lifecycle: BridgeLifecycle,
 ) => {
-  if (argv.combined)
+  if (argv.combined) {
+    const source = serverOf(argv, logger)
+    for (const remote of remotesOf(source)) remote.onLogin = lifecycle.login
+    if (remotesOf(source).some((remote) => remote.oauth))
+      lifecycle.signsIn!(() => loginsOf(source))
     combinedToStdio({
-      ...serverOf(argv, logger),
+      ...source,
       // The library's message hook, on the combined server's peer.
       hooks: { message: lifecycle.message },
       logger,
       lifecycle,
     })
-  else await bridge[input as keyof typeof bridge](argv, logger, lifecycle)
+  } else await bridge[input as keyof typeof bridge](argv, logger, lifecycle)
 }

@@ -1,10 +1,10 @@
 import { type Cli, sessionTimeoutOf } from './cli.js'
 import type { ChildCommand } from './lib/childCommand.js'
 import type { Logger } from './types.js'
-import type { ServerSource } from './lib/serverSource.js'
+import { remotesOf, type ServerSource } from './lib/serverSource.js'
 import type { MemberServer } from './config/cliConfig.js'
 import type { ServerHooks } from './lib/hooks.js'
-import type { UrlLimits } from './config/cliForEntry.js'
+import type { EntryOAuth, UrlLimits } from './config/cliForEntry.js'
 import type { ProcessOptions } from './config/configTypes.js'
 import { parseUpstreamUrl } from './lib/urlCredentials.js'
 import { headers } from './lib/headers.js'
@@ -79,6 +79,7 @@ const sourceOf = (argv: Cli, logger: Logger): ServerSource => {
       url: parseUpstreamUrl(url),
       type: argv.sse ? 'sse' : 'streamableHttp',
       headers: headers({ argv, logger }),
+      ...(argv.oauth ? { oauth: argv.oauth as EntryOAuth } : {}),
     },
     toolNames,
   }
@@ -155,6 +156,7 @@ const listenerArgs = (
   }: ServerOptions,
 ) => {
   const source = { ...serverOf(argv, logger), hooks }
+  for (const remote of remotesOf(source)) remote.onLogin = hooks?.login
   return {
     source,
     shared: {

@@ -51,7 +51,9 @@ export async function streamableHttpToStdio(args: StreamableHttpToStdioArgs) {
     lifecycle.exit,
     (message) => void lifecycle.message?.('toClient', message),
     oauth,
+    lifecycle.login,
   )
+  lifecycle.signsIn?.(oauth && (() => ({ [oauth.server]: upstream.login() })))
 
   // A stateful upstream keeps this session, and the server process behind it,
   // until the session is ended or times out (30 minutes by default). Ending

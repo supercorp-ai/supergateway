@@ -1,4 +1,6 @@
 import type { EntryOAuth } from '../config/cliForEntry.js'
+import type { LoginEvent, LoginStatus } from './loginDenial.js'
+import type { UpstreamAuth } from './upstreamAuth.js'
 import type { Logger } from '../types.js'
 import { redactUrl } from './urlCredentials.js'
 
@@ -15,7 +17,12 @@ export interface UpstreamFetchOptions {
   logger: Logger
   /** How to sign in to it, if configured. */
   oauth?: EntryOAuth
+  /** Told each login that needs the user. */
+  onLogin?: (event: LoginEvent) => void
 }
+
+/** A remote server's `send`, and, where signing in is configured, how it stands. */
+export type RemoteSend = Fetch & { login?: () => LoginStatus }
 
 // The servers already warned about, by URL: once each per process.
 const warned = new Set<string>()
@@ -27,19 +34,28 @@ const warned = new Set<string>()
  * Without it, a 401 from a server sent no token is passed on as before,
  * after a warning that says how to sign in.
  */
-export function upstreamFetch(send: Fetch, options: UpstreamFetchOptions) {
+export function upstreamFetch(
+  send: Fetch,
+  options: UpstreamFetchOptions,
+): RemoteSend {
   const { oauth } = options
   if (!oauth) return warnOn401(send, options)
+  let auth: UpstreamAuth | undefined
   let wrapped: Promise<Fetch> | undefined
-  return async (input: string | URL, init?: RequestInit) => {
+  const fetch = async (input: string | URL, init?: RequestInit) => {
     wrapped ??= Promise.all([
       import('./upstreamAuth.js'),
       import('./openBrowser.js'),
-    ]).then(([{ UpstreamAuth }, { openBrowser }]) =>
-      new UpstreamAuth({ ...options, oauth, openBrowser }).wrap(send),
-    )
+    ]).then(([{ UpstreamAuth }, { openBrowser }]) => {
+      auth = new UpstreamAuth({ ...options, oauth, openBrowser })
+      return auth.wrap(send)
+    })
     return (await wrapped)(input, init)
   }
+  // Until the first request, nothing is known.
+  return Object.assign(fetch, {
+    login: () => auth?.status() ?? { state: 'none' as const },
+  })
 }
 
 function warnOn401(

@@ -144,3 +144,11 @@ function serverPeer(
     processStartTimeout,
   )
 }
+
+/** The remote servers a source reaches: itself, or its combined members. */
+export const remotesOf = (source: ServerSource): RemoteServer[] =>
+  source.combined
+    ? source.combined.members.flatMap(remotesOf)
+    : source.upstream
+      ? [source.upstream]
+      : []

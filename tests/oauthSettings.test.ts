@@ -4,6 +4,7 @@ import { loadConfig, type Config } from '../src/config/configFile.js'
 import { cliForEntry } from '../src/config/cliForEntry.js'
 import { servedEntries } from '../src/invocation.js'
 import { mergeOAuth, readOAuth } from '../src/config/oauthSettings.js'
+import type { InnerServer } from '../src/config/configTypes.js'
 
 // A remote server's `oauth` block in a config file. A file that loads today
 // keeps loading, whatever its `oauth` holds: what is wrong is said when that
@@ -289,32 +290,55 @@ test('a setting that cannot work never fails the load', () => {
   ])
 })
 
-test('oauth anywhere else is set aside as before', () => {
+test('oauth on a local or combined entry is set aside as before; remote servers served over HTTP, and combined ones, take theirs', () => {
   const { config, warnings } = loaded({
-    oauth: {},
+    oauth: { scopes: 'read' },
     mcpServers: {
       a: { ...local, outputTransport: 'sse', oauth: {} },
       b: {
         ...remote,
         outputTransport: 'streamableHttp',
         path: '/b',
-        oauth: {},
+        oauth: { clientId: 'gw' },
       },
       c: { ...remote, outputTransport: 'sse', path: '/c' },
       d: {
         outputTransport: 'ws',
         path: '/d',
-        mcpServers: { inner: { ...remote, oauth: {} } },
+        oauth: {},
+        mcpServers: {
+          inner: { ...remote, oauth: { loginMethod: 'device' } },
+          plain: remote,
+          off: { ...remote, oauth: false },
+          proc: { ...local, oauth: {} },
+        },
       },
     },
   })
   assert.deepEqual(warnings, [
     'Ignored mcpServers.a.oauth: it is a setting for the client app, not the gateway',
-    'Ignored mcpServers.b.oauth: signing in to a remote server applies only when it is bridged to stdio in this version',
-    'Ignored mcpServers.d.mcpServers.inner.oauth: it is a setting for the client app, not the gateway',
+    'Ignored mcpServers.d.oauth: it is a setting for the client app, not the gateway',
+    'Ignored mcpServers.d.mcpServers.proc.oauth: it is a setting for the client app, not the gateway',
   ])
+  const [a, b, c, d] = config.entries
+  assert.equal(a.oauth, undefined)
+  assert.deepEqual(b.oauth!.settings, { scopes: 'read', clientId: 'gw' })
+  assert.deepEqual(c.oauth!.settings, { scopes: 'read' })
+  assert.equal(d.oauth, undefined)
+  const members = (d.server as { members: InnerServer[] }).members
   assert.deepEqual(
-    config.entries.map((entry) => entry.oauth),
-    [undefined, undefined, undefined, undefined],
+    members.map((member) => member.oauth?.settings),
+    [
+      { scopes: 'read', loginMethod: 'device' },
+      { scopes: 'read' },
+      undefined,
+      undefined,
+    ],
+  )
+  // Each member's own name, under its entry's, in the run it is given.
+  const run = cliForEntry(config, d, [], [])
+  assert.deepEqual(
+    run.members!.map((member) => member.upstream?.oauth?.server),
+    ['d/inner', 'd/plain', undefined, undefined],
   )
 })

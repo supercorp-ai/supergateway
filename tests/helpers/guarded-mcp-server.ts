@@ -1,5 +1,6 @@
 // An MCP server that wants a token, for the tests of signing in to one:
-// Streamable HTTP at /mcp (stateless) and SSE at /sse, in this process. Every
+// Streamable HTTP at /mcp (stateless), SSE at /sse, and a 2026-07-28 server
+// at /modern (discovery and the `echo` tool only), in this process. Every
 // request without a token `valid` takes is answered 401, with the challenge
 // `challenge` gives. One tool, `echo`.
 import { createServer, type IncomingMessage } from 'node:http'
@@ -64,6 +65,39 @@ export async function startGuardedMcp(
         if ((body as { method?: string } | undefined)?.method === 'initialize')
           state.initializes++
         return transport.handleRequest(req, res, body)
+      }
+      if (url.pathname === '/modern') {
+        const { id, method, params } = (await bodyOf(req)) as {
+          id: number
+          method: string
+          params: { arguments?: { text?: string } }
+        }
+        const answer =
+          method === 'server/discover'
+            ? { result: { supportedVersions: ['2026-07-28'] } }
+            : method === 'tools/list'
+              ? {
+                  result: {
+                    tools: [
+                      {
+                        name: 'echo',
+                        inputSchema: {
+                          type: 'object',
+                          properties: { text: { type: 'string' } },
+                        },
+                      },
+                    ],
+                  },
+                }
+              : method === 'tools/call'
+                ? {
+                    result: {
+                      content: [{ type: 'text', text: params.arguments?.text }],
+                    },
+                  }
+                : { error: { code: -32601, message: 'Method not found' } }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        return res.end(JSON.stringify({ jsonrpc: '2.0', id, ...answer }))
       }
       if (url.pathname === '/sse') {
         const transport = new SSEServerTransport('/messages', res)

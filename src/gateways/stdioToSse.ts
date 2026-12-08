@@ -280,7 +280,7 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
   })
 
   return {
-    status: () => serverStatus(children, sessions.size, health),
+    status: () => serverStatus(children, sessions.size, health, args),
     app,
     path,
     listening: (listenHost, listenPort) => {

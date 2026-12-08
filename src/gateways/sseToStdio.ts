@@ -57,6 +57,7 @@ export async function sseToStdio(args: SseToStdioArgs) {
     transport: sseTransport,
     stream,
     stop,
+    send,
   } = openSseTransport(
     upstreamUrl,
     headers,
@@ -64,7 +65,9 @@ export async function sseToStdio(args: SseToStdioArgs) {
     lifecycle.exit,
     (message) => void lifecycle.message?.('toClient', message),
     oauth,
+    lifecycle.login,
   )
+  lifecycle.signsIn?.(oauth && (() => ({ [oauth.server]: send.login!() })))
   const upstream = new Upstream(sseTransport, stream, upstreamUrl, logger)
 
   const stdioServer = new Server(

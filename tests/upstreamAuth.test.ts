@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { EntryOAuth } from '../src/config/cliForEntry.js'
 import type { OAuthSettings } from '../src/config/oauthSettings.js'
 import { LoginDenialError } from '../src/lib/loginDenial.js'
+import { probing } from '../src/lib/serverHealth.js'
 import type { GrantValue } from '../src/lib/oauthGrant.js'
 import {
   defaultOAuthDir,
@@ -1085,7 +1086,10 @@ test('upstreamFetch signs in with one UpstreamAuth for every request', async (t)
       tokenDir,
     },
   })
+  // Nothing asked yet: nothing known.
+  assert.deepEqual(fetch.login!(), { state: 'none' })
   await assert.rejects(fetch(setup.as.resource), denied('loginRequired'))
+  assert.equal(fetch.login!().state, 'loginRequired')
   for (let i = 0; i < 300 && !/ABCD-EFGH/.test(logs.join('')); i++)
     await delay(10)
   setup.as.approveDevices()
@@ -1113,4 +1117,240 @@ test('a refresh asks for the scopes configured when the server never said which 
   )
   assert.equal(refresh.length, 1)
   assert.equal(new URLSearchParams(refresh[0].body).get('scope'), 'read')
+})
+
+test('status says where signing in stands, from what is known', async (t) => {
+  const events: unknown[] = []
+  const setup = await setUp(t, {
+    signIn: false,
+    settings: { loginMethod: 'device', loginWait: 50 },
+  })
+  const auth = new UpstreamAuth({
+    url: new URL(setup.as.resource),
+    headers: {},
+    logger: { info: () => {}, error: () => {} },
+    oauth: {
+      settings: { clientId: 'gw', loginMethod: 'device', loginWait: 50 },
+      problems: [],
+      server: 'remote',
+    },
+    storage: setup.storage,
+    openBrowser: async () => true,
+    onLogin: (event) => events.push(event),
+  })
+  const send: Fetch = async (_input, init = {}) => {
+    const token = new Headers(init.headers).get('authorization')?.slice(7)
+    return token && setup.as.valid.has(token)
+      ? new Response('ok')
+      : new Response(null, {
+          status: 401,
+          headers: { 'www-authenticate': challenge(setup.as) },
+        })
+  }
+  const fetch = auth.wrap(send)
+  assert.deepEqual(auth.status(), { state: 'none' })
+  await assert.rejects(fetch(setup.as.resource), denied('loginRequired'))
+  const pending = auth.status()
+  assert.equal(pending.state, 'loginRequired')
+  assert.equal(pending.userCode, 'ABCD-EFGH')
+  assert.match(pending.url!, /activate\?user_code=ABCD-EFGH$/)
+  assert.equal(events.length, 1)
+  const [event] = events as {
+    server: string
+    url: string
+    userCode: string
+    verificationUri: string
+    expiresAt: string
+  }[]
+  assert.equal(event.server, 'remote')
+  assert.equal(event.url, pending.url)
+  assert.equal(event.userCode, 'ABCD-EFGH')
+  assert.match(event.verificationUri, /\/activate$/)
+  assert.ok(Date.parse(event.expiresAt) > Date.now())
+  setup.as.approveDevices()
+  for (let i = 0; i < 300 && !(await grantOf(setup)); i++) await delay(10)
+  assert.equal((await fetch(setup.as.resource)).status, 200)
+  // The login's own end (its record let go) may come just after.
+  for (let i = 0; i < 250 && auth.status().state !== 'authorized'; i++)
+    await delay(10)
+  const now = auth.status()
+  assert.equal(now.state, 'authorized')
+  const grant = (await grantOf(setup))!
+  assert.equal(now.expiresAt, new Date(grant.expiresAt!).toISOString())
+  // Refreshing, while a refused token is refreshed.
+  setup.as.valid.clear()
+  let during: string | undefined
+  setup.as.options.tokenFailures = [{ hang: true }]
+  const refreshing = fetch(setup.as.resource).catch(() => undefined)
+  for (let i = 0; i < 200 && during !== 'refreshing'; i++) {
+    during = auth.status().state
+    await delay(5)
+  }
+  assert.equal(during, 'refreshing')
+  void refreshing
+})
+
+test('a server whose token says no expiry is authorized without one', async (t) => {
+  const setup = await setUp(t, { as: { expiresIn: undefined } })
+  const auth = new UpstreamAuth({
+    url: new URL(setup.as.resource),
+    headers: {},
+    logger: { info: () => {}, error: () => {} },
+    oauth: { settings: { clientId: 'gw' }, problems: [], server: 'remote' },
+    storage: setup.storage,
+    openBrowser: async (url) => {
+      void browse(url).catch(() => {})
+      return true
+    },
+  })
+  const send: Fetch = async (_input, init = {}) => {
+    const token = new Headers(init.headers).get('authorization')?.slice(7)
+    return token && setup.as.valid.has(token)
+      ? new Response('ok')
+      : new Response(null, {
+          status: 401,
+          headers: { 'www-authenticate': challenge(setup.as) },
+        })
+  }
+  assert.equal((await auth.wrap(send)(setup.as.resource)).status, 200)
+  assert.deepEqual(auth.status(), { state: 'authorized' })
+})
+
+test('a login that cannot work is said in status, with why', async (t) => {
+  const setup = await setUp(t, {
+    as: { tokenFailures: [{ status: 400, body: { error: 'invalid_grant' } }] },
+  })
+  await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
+  const said = setup.auth.status()
+  assert.equal(said.state, 'loginRequired')
+  assert.match(said.error!, /^remote: /)
+})
+
+test('a request given up on stops waiting for the login, which goes on', async (t) => {
+  const setup = await setUp(t, { signIn: false, settings: { loginWait: 5000 } })
+  const controller = new AbortController()
+  const asked = setup.fetch(setup.as.resource, { signal: controller.signal })
+  for (let i = 0; i < 200 && !setup.opened.length; i++) await delay(10)
+  const reason = new Error('given up')
+  controller.abort(reason)
+  await assert.rejects(asked, (error) => error === reason)
+  assert.equal(setup.auth.status().state, 'loginRequired')
+  // One given up already never waits.
+  await assert.rejects(
+    setup.fetch(setup.as.resource, { signal: AbortSignal.abort(reason) }),
+    (error) => error === reason,
+  )
+  assert.equal(setup.opened.length, 1)
+  await browse(setup.opened[0])
+  for (let i = 0; i < 200 && !(await grantOf(setup)); i++) await delay(10)
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+})
+
+test('a health check uses a token kept, but never starts a login', async (t) => {
+  const setup = await setUp(t, { signIn: false, settings: { loginWait: 50 } })
+  const probe = () => probing.run(true, () => setup.fetch(setup.as.resource))
+  await assert.rejects(
+    probe(),
+    denied('loginRequired', /: a client's request starts the login$/),
+  )
+  assert.equal(setup.opened.length, 0)
+  assert.deepEqual(setup.auth.status(), { state: 'none' })
+  // A client's request starts one; a check is then told where, at once.
+  await assert.rejects(setup.fetch(setup.as.resource), denied('loginRequired'))
+  assert.equal(setup.opened.length, 1)
+  await assert.rejects(probe(), denied('loginRequired', /: open http\S+$/))
+  assert.equal(setup.opened.length, 1)
+  await browse(setup.opened[0])
+  for (let i = 0; i < 300 && !(await grantOf(setup)); i++) await delay(10)
+  // A token the server stops taking is refreshed for a check too.
+  setup.as.valid.clear()
+  assert.equal((await probe()).status, 200)
+  assert.equal(setup.opened.length, 1)
+})
+
+// A store whose grant reads can be held, or come back empty, at a moment a
+// test picks.
+class Watched extends FileOAuthStorage {
+  before?: (record: OAuthRecord) => Promise<void> | undefined
+  gone?: (record: OAuthRecord) => boolean
+  override async read(record: OAuthRecord) {
+    await this.before?.(record)
+    return this.gone?.(record) ? undefined : super.read(record)
+  }
+}
+
+const watched = (t: TestContext) => {
+  const dir = mkdtempSync(join(tmpdir(), 'upstream-auth-watched-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return new Watched(dir, { lock: { poll: 5 } })
+}
+
+test('a login that has not shown its address yet is said without one', async (t) => {
+  const storage = watched(t)
+  const setup = await setUp(t, { storage, settings: { loginWait: 50 } })
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  // The login's first look at the store waits.
+  storage.before = (record) =>
+    record.kind === 'grant' && setup.auth.status().state === 'loginRequired'
+      ? held
+      : undefined
+  await assert.rejects(
+    setup.fetch(setup.as.resource),
+    denied('loginRequired', /: the address is in the gateway's log$/),
+  )
+  assert.deepEqual(setup.auth.status(), { state: 'loginRequired' })
+  release()
+  for (let i = 0; i < 300 && !(await grantOf(setup)); i++) await delay(10)
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+})
+
+test('a grant gone between its token and its expiry is authorized without one', async (t) => {
+  const storage = watched(t)
+  const setup = await setUp(t, { storage })
+  await setup.fetch(setup.as.resource)
+  assert.ok(setup.auth.status().expiresAt)
+  // Another gateway's refresh replaces the token kept.
+  setup.as.valid.clear()
+  assert.equal((await another(setup, {})(setup.as.resource)).status, 200)
+  // This one finds the new token; the grant is gone when it looks again.
+  let reads = 0
+  storage.gone = (record) => record.kind === 'grant' && ++reads === 3
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  assert.equal(reads >= 3, true)
+  assert.deepEqual(setup.auth.status(), { state: 'authorized' })
+})
+
+test('a browser login is told to onLogin by its address alone', async (t) => {
+  const setup = await setUp(t, { signIn: false })
+  const events: unknown[] = []
+  const opened: string[] = []
+  const auth = new UpstreamAuth({
+    url: new URL(setup.as.resource),
+    headers: {},
+    logger: { info: () => {}, error: () => {} },
+    oauth: { settings: { clientId: 'gw' }, problems: [], server: 'remote' },
+    storage: setup.storage,
+    openBrowser: async (url) => {
+      opened.push(url)
+      void browse(url).catch(() => {})
+      return true
+    },
+    onLogin: (event) => events.push(event),
+  })
+  const send: Fetch = async (_input, init = {}) => {
+    const token = new Headers(init.headers).get('authorization')?.slice(7)
+    return token && setup.as.valid.has(token)
+      ? new Response('ok')
+      : new Response(null, {
+          status: 401,
+          headers: { 'www-authenticate': challenge(setup.as) },
+        })
+  }
+  assert.equal((await auth.wrap(send)(setup.as.resource)).status, 200)
+  assert.equal(events.length, 1)
+  const [event] = events as Record<string, string>[]
+  assert.deepEqual(Object.keys(event).sort(), ['expiresAt', 'server', 'url'])
+  assert.equal(event.server, 'remote')
+  assert.equal(event.url, opened[0])
 })

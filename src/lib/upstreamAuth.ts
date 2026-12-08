@@ -5,6 +5,8 @@ import {
   LOGIN_WAIT,
   LoginDenialError,
   type LoginDenial,
+  type LoginEvent,
+  type LoginStatus,
 } from './loginDenial.js'
 import { grantClient, type ClientSettings } from './oauthClient.js'
 import { discover, type Discovered } from './oauthDiscovery.js'
@@ -28,6 +30,7 @@ import {
   type OAuthRecord,
   type OAuthStorage,
 } from './oauthStorage.js'
+import { probing } from './serverHealth.js'
 import type { Fetch } from './upstreamFetch.js'
 import { redactUrl } from './urlCredentials.js'
 
@@ -43,6 +46,8 @@ export interface UpstreamAuthOptions {
   oauth: EntryOAuth
   storage?: OAuthStorage
   openBrowser: (url: string) => Promise<boolean>
+  /** Told each login that needs the user: observe-only. */
+  onLogin?: (event: LoginEvent) => void
   /** The Node version; OAuth needs 20 or later. */
   node?: string
 }
@@ -80,6 +85,10 @@ export class UpstreamAuth {
   // The login whose tokens the server refused: tried again only once
   // another login replaces it.
   private rejected?: number
+  // The token last sent, and when it expires: for status().
+  private current?: string
+  private expiresAt?: number
+  private refreshing = 0
 
   constructor(private readonly options: UpstreamAuthOptions) {
     const { oauth, headers } = options
@@ -104,7 +113,7 @@ export class UpstreamAuth {
       )
     if (oauth.settings.loginMethod === 'paste')
       this.problems.push(
-        '"loginMethod": "paste" needs a terminal to paste into, and stdio carries the protocol: use "browser" or "device"',
+        '"loginMethod": "paste" needs a terminal to paste into, which a running gateway does not read: use "browser" or "device"',
       )
   }
 
@@ -122,7 +131,7 @@ export class UpstreamAuth {
           return response
         }
         await response.body?.cancel()
-        sent = await this.next(challenge, sent)
+        sent = await this.next(challenge, sent, init.signal ?? undefined)
         response = await send(input, withToken(init, sent))
       }
       return response
@@ -132,7 +141,7 @@ export class UpstreamAuth {
   // The token kept, if any; undefined where a login is needed first.
   private async token() {
     try {
-      return await accessToken(await this.context())
+      return await this.using(await accessToken(await this.context()))
     } catch (error) {
       if (error instanceof LoginRequiredError) return undefined
       throw this.failure(error)
@@ -140,7 +149,11 @@ export class UpstreamAuth {
   }
 
   // The token to send after `challenge`: refreshed, or from a login.
-  private async next(challenge: Challenge, sent: string | undefined) {
+  private async next(
+    challenge: Challenge,
+    sent: string | undefined,
+    signal: AbortSignal | undefined,
+  ) {
     if (this.problems.length)
       throw this.denial('loginFailed', this.problems.join('; '))
     if (this.lasting) throw new LoginDenialError(this.lasting)
@@ -149,21 +162,64 @@ export class UpstreamAuth {
       const grant = await this.grant(found)
       if (sent !== undefined && loginOf(grant) === this.rejected)
         throw this.tokenRejected(found)
+      this.refreshing++
       try {
         const token = await accessToken(await this.context(), sent)
-        if (token !== sent) return token
+        if (token !== sent) return await this.using(token)
       } catch (error) {
         if (!(error instanceof LoginRequiredError)) throw this.failure(error)
+      } finally {
+        this.refreshing--
       }
     }
-    return this.afterLogin(found, challenge)
+    // A health check is told, and starts nothing.
+    if (probing.getStore())
+      throw this.loginRequired(found, this.running?.prompt)
+    return this.afterLogin(found, challenge, signal)
+  }
+
+  // The token sent from now on; its expiry is read once per token.
+  private async using(token: string) {
+    if (token !== this.current) {
+      this.current = token
+      this.expiresAt = (await this.grant(await this.found!))?.expiresAt
+    }
+    return token
+  }
+
+  /** Where signing in stands: from what this gateway knows, never asked. */
+  status(): LoginStatus {
+    const prompt = this.running?.prompt
+    if (this.running)
+      return {
+        state: 'loginRequired',
+        ...(prompt && {
+          url: prompt.verificationUriComplete ?? prompt.url,
+          ...(prompt.userCode && { userCode: prompt.userCode }),
+        }),
+      }
+    if (this.lasting)
+      return { state: 'loginRequired', error: this.lasting.message }
+    if (this.refreshing) return { state: 'refreshing' }
+    if (this.current === undefined) return { state: 'none' }
+    return {
+      state: 'authorized',
+      ...(this.expiresAt !== undefined && {
+        expiresAt: new Date(this.expiresAt).toISOString(),
+      }),
+    }
   }
 
   // A login, waited for up to `loginWait`.
-  private async afterLogin(found: Discovered, challenge: Challenge) {
+  private async afterLogin(
+    found: Discovered,
+    challenge: Challenge,
+    signal: AbortSignal | undefined,
+  ) {
     const running = this.login(found, challenge)
     const wait = this.options.oauth.settings.loginWait ?? LOGIN_WAIT
     let timer: NodeJS.Timeout | undefined
+    let stop: (() => void) | undefined
     const waited = await Promise.race([
       running.done.then(
         () => true,
@@ -174,10 +230,19 @@ export class UpstreamAuth {
       new Promise<false>((resolve) => {
         timer = setTimeout(() => resolve(false), wait)
       }),
-    ]).finally(() => clearTimeout(timer))
+      // A request given up on stops waiting; the login goes on.
+      new Promise<never>((_, reject) => {
+        stop = () => reject(signal!.reason)
+        signal?.addEventListener('abort', stop, { once: true })
+        if (signal?.aborted) stop()
+      }),
+    ]).finally(() => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', stop!)
+    })
     if (!waited) throw this.loginRequired(found, running.prompt)
     try {
-      return await accessToken(await this.context())
+      return await this.using(await accessToken(await this.context()))
     } catch (error) {
       throw this.failure(error)
     }
@@ -254,7 +319,16 @@ export class UpstreamAuth {
   }
 
   private show(prompt: LoginPrompt) {
-    const { logger, oauth } = this.options
+    const { logger, oauth, onLogin } = this.options
+    onLogin?.({
+      server: oauth.server,
+      url: prompt.verificationUriComplete ?? prompt.url,
+      ...(prompt.userCode && {
+        userCode: prompt.userCode,
+        verificationUri: prompt.url,
+      }),
+      expiresAt: new Date(prompt.expiresAt).toISOString(),
+    })
     const where = prompt.userCode
       ? `open ${prompt.url} and enter ${prompt.userCode}`
       : `open ${prompt.url}`
@@ -397,7 +471,9 @@ export class UpstreamAuth {
       ? prompt.userCode
         ? `open ${prompt.url} and enter ${prompt.userCode}`
         : `open ${prompt.url}`
-      : "the address is in the gateway's log"
+      : this.running
+        ? "the address is in the gateway's log"
+        : "a client's request starts the login"
     return new LoginDenialError({
       reason: 'loginRequired',
       message: `Login required: sign in to ${found.authServer.issuer} for ${this.options.oauth.server}: ${where}`,

@@ -73,6 +73,8 @@ export interface OAuthServerOptions {
   scopes?: string[]
   /** How long a device code lasts, in seconds (600 unless set). */
   deviceExpiresIn?: number
+  /** How long a device login waits between polls, in seconds (1 unless set). */
+  deviceInterval?: number
   /** Leaves `verification_uri_complete` out of a device login (as GitHub does). */
   deviceWithoutComplete?: boolean
   /** Paths answered with a status of their own (a 503, say), as they are. */
@@ -542,7 +544,7 @@ export async function startOAuthServer(
           verification_uri_complete: `${state.origin}${path}/activate?user_code=ABCD-EFGH`,
         }),
         expires_in: options.deviceExpiresIn ?? 600,
-        interval: 1,
+        interval: options.deviceInterval ?? 1,
       })
     }
 

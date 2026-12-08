@@ -1154,6 +1154,8 @@ test('a device login shows the code and page, polls until approved, and keeps th
         { status: 503, body: { error: 'temporarily_unavailable' } },
         { status: 502, body: 'down', type: 'text/plain' },
       ],
+      // Not PEEK, so the polls are told from the looks for another login.
+      deviceInterval: 2,
     },
     { method: 'device' },
   )
@@ -1176,9 +1178,13 @@ test('a device login shows the code and page, polls until approved, and keeps th
   assert.equal(result.clientId, 'gw')
   assert.ok(setup.as.valid.has((await grantOf(setup))!.accessToken))
   assert.equal(await pendingOf(setup), undefined)
-  // A look for another process's login, then the server's interval, five
-  // seconds more once it asked to slow down.
-  assert.deepEqual(waits.slice(0, 4), [PEEK, 1000, 6000, 6000])
+  // The server's interval, then five seconds more once it asked to slow
+  // down, until approved. Between them, looks for another process's login,
+  // as many as the lock and the polls took.
+  const [first, ...rest] = waits.filter((ms) => ms !== PEEK)
+  assert.equal(first, 2000)
+  assert.ok(rest.length >= 2, String(waits))
+  assert.deepEqual(new Set(rest), new Set([7000]))
   const start = setup.as.requests.find((one) => one.path.endsWith('/device'))!
   const form = new URLSearchParams(start.body)
   assert.equal(form.get('scope'), 'read')
@@ -1195,7 +1201,9 @@ test('a device login cut short is resumed with the same code', async (t) => {
   })
   const kept = (await pendingOf(setup))!
   assert.equal(kept.userCode, 'ABCD-EFGH')
-  setup.context.timeout = undefined
+  // Approved at once: a login still polling long after has missed it, and
+  // fails then, not at the code's end ten minutes on.
+  setup.context.timeout = 20_000
   setup.context.onPrompt = (prompt) => {
     setup.prompts.push(prompt)
     setup.as.approveDevices()
@@ -1221,7 +1229,7 @@ test('a device login cut short is resumed with the same code', async (t) => {
     )
     await assert.rejects(login(again.context))
     change(again)
-    again.context.timeout = undefined
+    again.context.timeout = 20_000
     again.context.onPrompt = (prompt) => {
       again.prompts.push(prompt)
       again.as.approveDevices()

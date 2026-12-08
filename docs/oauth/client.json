@@ -1,12 +1,12 @@
 {
-  "client_id": "https://supercorp-ai.github.io/supergateway/oauth/client-metadata.json",
+  "client_id": "https://supercorp-ai.github.io/supergateway/oauth/client.json",
   "client_name": "supergateway",
   "client_uri": "https://github.com/supercorp-ai/supergateway",
   "application_type": "native",
   "redirect_uris": [
-    "http://127.0.0.1:33418/callback",
-    "http://[::1]:33418/callback",
-    "http://localhost:33418/callback"
+    "http://localhost/callback",
+    "http://127.0.0.1/callback",
+    "http://[::1]/callback"
   ],
   "grant_types": ["authorization_code", "refresh_token"],
   "response_types": ["code"],

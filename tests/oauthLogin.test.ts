@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as timers from 'node:timers/promises'
@@ -1806,6 +1806,48 @@ test('the redirect’s host can be an address, and the listener somewhere else',
       .port,
     redirect(0).port,
   )
+})
+
+test('where the server takes a metadata document, a login signs in as supergateway’s own, at a redirect it lists', async (t) => {
+  const published = JSON.parse(
+    readFileSync(
+      join(import.meta.dirname, '..', 'docs', 'oauth', 'client.json'),
+      'utf8',
+    ),
+  ) as { client_id: string; redirect_uris: string[] }
+  for (const callbackHost of [undefined, '127.0.0.1']) {
+    const setup = await setUp(
+      t,
+      {
+        // Known to it as a public client, at any redirect.
+        clients: { [published.client_id]: '' },
+        metadataChange: (metadata) => ({
+          ...metadata,
+          client_id_metadata_document_supported: true,
+        }),
+      },
+      // Bounded only so a document that drifts fails rather than hangs.
+      { clientSettings: {}, callbackHost, timeout: 30000 },
+    )
+    const grant = await login(setup.context)
+    assert.equal(grant.clientId, published.client_id)
+    const asked = new URL(setup.prompts[0].url).searchParams
+    assert.equal(asked.get('client_id'), published.client_id)
+    // The redirect is one the document lists, but for its port.
+    const redirect = new URL(asked.get('redirect_uri')!)
+    assert.notEqual(redirect.port, '')
+    redirect.port = ''
+    assert.ok(
+      published.redirect_uris.includes(redirect.href),
+      `${redirect.href} is not in the document`,
+    )
+    // Nothing registered, nothing kept but the grant.
+    assert.equal(
+      setup.as.requests.filter((one) => one.path.endsWith('/register')).length,
+      0,
+    )
+    assert.deepEqual(await setup.storage.list('client'), [])
+  }
 })
 
 test('an IPv6 host is written in brackets, and the listener listens where it is told', async (t) => {

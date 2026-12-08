@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { readOAuth } from '../src/config/oauthSettings.js'
 import { isLoopback } from '../src/lib/oauthHttp.js'
 import {
+  DEFAULT_CLIENT,
   clientFor,
   forgetClient,
   grantClient,
@@ -106,12 +107,6 @@ test('a metadata document is the client id where the server accepts one', async 
     {
       name: 'OAuthClientError',
       message: `The authorization server ${as.issuer} does not accept client metadata documents; leave registration out, or set clientId`,
-    },
-  )
-  await assert.rejects(
-    clientFor(cimd, { registration: 'cimd' }, needs, storage),
-    {
-      message: 'registration "cimd" needs clientMetadataUrl',
     },
   )
   // Told to register: registered, though the document would do.
@@ -648,14 +643,96 @@ test('a client configured with a key signs with it, at a server registered or no
 // The client metadata document kept in the repository, for hosting at its
 // own `client_id` (draft-ietf-oauth-client-id-metadata-document): what a
 // gateway configured with it would send must be what it lists.
-test('the hosted client metadata document describes the client a gateway is with it', () => {
+test('supergateway’s own document is the client where the server takes one and nothing else is set; else a registration', async (t) => {
+  const { as, authServer, storage } = await setUp(t)
+  const cimd = { ...authServer, acceptsClientUrl: true }
+  const own = { clientId: DEFAULT_CLIENT.clientId, authMethod: 'none' }
+  // Each loopback host the callback may be at, at any port, or none.
+  for (const redirectUri of [
+    'http://localhost:4321/callback',
+    'http://127.0.0.1:1/callback',
+    'http://[::1]:65535/callback',
+    'http://localhost/callback',
+  ]) {
+    const code = { ...needs, redirectUri }
+    assert.deepEqual(await clientFor(cimd, {}, code, storage), own)
+    assert.deepEqual(
+      await clientFor(cimd, { registration: 'cimd' }, code, storage),
+      own,
+    )
+  }
+  assert.equal(as.requests.length, 0)
+  assert.deepEqual(await storage.list('client'), [])
+  // A login it does not list: registered instead, or, told to use a
+  // document, refused, saying why.
+  const device = {
+    grantTypes: [
+      'urn:ietf:params:oauth:grant-type:device_code',
+      'refresh_token',
+    ],
+  }
+  const others: ClientNeeds[] = [
+    { ...needs, redirectUri: 'https://gw.example/callback' },
+    { ...needs, redirectUri: 'http://localhost:4321/oauth/callback' },
+    { ...needs, redirectUri: 'http://localhost:4321/callback?x=1' },
+    { ...needs, redirectUri: 'http://10.0.0.1:4321/callback' },
+    { ...needs, grantTypes: [...needs.grantTypes, device.grantTypes[0]] },
+    { grantTypes: needs.grantTypes },
+    device,
+  ]
+  for (const other of others) {
+    const registered = await clientFor(cimd, {}, other, storage)
+    assert.match(registered.clientId, /^dyn-/, JSON.stringify(other))
+    await assert.rejects(
+      clientFor(cimd, { registration: 'cimd' }, other, storage),
+      {
+        name: 'OAuthClientError',
+        message: `supergateway's own client metadata document is for signing in in the browser, with a redirect to http://localhost, 127.0.0.1 or [::1] at /callback (any port), not ${other.redirectUri ?? 'a device login'}: set clientMetadataUrl to a document of your own, or leave registration out`,
+      },
+    )
+  }
+  // One for each redirect (the last two have none, so share one).
+  assert.equal(registrations(as).length, others.length - 1)
+  // A document of one's own is used whatever the login.
+  const url = 'https://gw.example/oauth/client.json'
+  assert.deepEqual(
+    await clientFor(cimd, { clientMetadataUrl: url }, device, storage),
+    { clientId: url, authMethod: 'none' },
+  )
+  // A server that takes no document, or "dcr": registered.
+  const plain = await clientFor(authServer, {}, needs, storage)
+  assert.match(plain.clientId, /^dyn-/)
+  assert.deepEqual(
+    await clientFor(cimd, { registration: 'dcr' }, needs, storage),
+    plain,
+  )
+  await assert.rejects(
+    clientFor(authServer, { registration: 'cimd' }, needs, storage),
+    /does not accept client metadata documents/,
+  )
+  // A grant issued to supergateway's own is refreshed as it, a public
+  // client; one issued to a registration made before, as that one still.
+  assert.deepEqual(
+    await grantClient(cimd, {}, DEFAULT_CLIENT.clientId, storage),
+    { client: own },
+  )
+  assert.deepEqual(
+    (await grantClient(cimd, {}, plain.clientId, storage)).client,
+    plain,
+  )
+  assert.equal(registeredBy({}, DEFAULT_CLIENT.clientId), 'cimd')
+  assert.equal(registeredBy({}, plain.clientId), 'dcr')
+})
+
+test('the published client metadata document is the client the code signs in as', () => {
   const document = JSON.parse(
     readFileSync(
-      join(import.meta.dirname, '..', 'docs', 'oauth', 'client-metadata.json'),
+      join(import.meta.dirname, '..', 'docs', 'oauth', 'client.json'),
       'utf8',
     ),
   ) as Record<string, unknown>
-  // Its URL is one `clientMetadataUrl` takes.
+  // Its URL, which is its client id, is one `clientMetadataUrl` takes.
+  assert.equal(document.client_id, DEFAULT_CLIENT.clientId)
   const warnings: string[] = []
   const block = readOAuth(
     { clientMetadataUrl: document.client_id },
@@ -664,27 +741,25 @@ test('the hosted client metadata document describes the client a gateway is with
   )
   assert.deepEqual(block?.problems, [])
   assert.deepEqual(warnings, [])
-  // A public native client: nothing secret, nothing it does not use.
+  // What the code takes it to list.
+  assert.deepEqual(document.redirect_uris, DEFAULT_CLIENT.redirectUris)
+  assert.deepEqual(document.grant_types, DEFAULT_CLIENT.grantTypes)
+  assert.equal(document.token_endpoint_auth_method, DEFAULT_CLIENT.authMethod)
+  assert.deepEqual(document.token_endpoint_auth_methods_supported, [
+    DEFAULT_CLIENT.authMethod,
+  ])
+  // A public native client (servers match a native client's loopback
+  // redirects at any port): nothing secret, nothing it does not use.
   assert.equal(document.application_type, 'native')
-  assert.equal(document.token_endpoint_auth_method, 'none')
-  assert.deepEqual(document.token_endpoint_auth_methods_supported, ['none'])
+  assert.deepEqual(document.response_types, ['code'])
   for (const secret of ['client_secret', 'jwks', 'jwks_uri'])
     assert.equal(secret in document, false, secret)
-  assert.deepEqual(document.grant_types, [
-    'authorization_code',
-    'refresh_token',
-  ])
-  assert.deepEqual(document.response_types, ['code'])
-  // The redirects a gateway makes with "callbackPort": 33418, at each
-  // loopback host (RFC 8252 §7.3), and nothing else.
-  assert.deepEqual(document.redirect_uris, [
-    'http://127.0.0.1:33418/callback',
-    'http://[::1]:33418/callback',
-    'http://localhost:33418/callback',
-  ])
   for (const uri of document.redirect_uris as string[]) {
     const url = new URL(uri)
     assert.equal(url.protocol, 'http:')
+    assert.equal(url.port, '')
     assert.ok(isLoopback(url.hostname), uri)
   }
+  // Well under the 5 KB servers read (CIMD -03 §10.11).
+  assert.ok(JSON.stringify(document).length < 2000)
 })

@@ -19,7 +19,10 @@ export interface ClientSettings {
   /** Its private key, for `private_key_jwt`. */
   privateKey?: ClientKey
   authMethod?: AuthMethod
-  /** The URL of a Client ID Metadata Document that names this gateway. */
+  /**
+   * The URL of a Client ID Metadata Document that names this gateway;
+   * supergateway's own (DEFAULT_CLIENT) where none is set.
+   */
   clientMetadataUrl?: string
   /** Force one way of registering. */
   registration?: 'auto' | 'cimd' | 'dcr'
@@ -58,6 +61,50 @@ export interface Registration {
   metadata?: Record<string, unknown>
 }
 
+/**
+ * The Client ID Metadata Document supergateway publishes, for every gateway
+ * that has none of its own [L]: docs/oauth/client.json, deployed to GitHub
+ * Pages by .github/workflows/client-metadata.yaml, whose URL is its client
+ * id. A public native client that signs in in the browser and listens on
+ * this machine: every loopback host the callback may be at, path
+ * `/callback`, with no port, since servers take any port for a loopback
+ * redirect (CIMD -03 §4.2; RFC 8252 §7.3), and those that match a document
+ * by its host and path need the port left out. A test keeps the document
+ * and this in step.
+ */
+export const DEFAULT_CLIENT = {
+  clientId: 'https://supercorp-ai.github.io/supergateway/oauth/client.json',
+  redirectUris: [
+    'http://localhost/callback',
+    'http://127.0.0.1/callback',
+    'http://[::1]/callback',
+  ],
+  grantTypes: ['authorization_code', 'refresh_token'],
+  authMethod: 'none',
+} as const
+
+// Whether a login can be done as DEFAULT_CLIENT: a redirect it lists, at
+// any port, and grants it may ask for (a device login can't).
+function defaultFits(needs: ClientNeeds) {
+  if (
+    needs.redirectUri === undefined ||
+    needs.grantTypes.some(
+      (one) => !(DEFAULT_CLIENT.grantTypes as readonly string[]).includes(one),
+    )
+  )
+    return false
+  const redirect = new URL(needs.redirectUri)
+  redirect.port = ''
+  return (DEFAULT_CLIENT.redirectUris as readonly string[]).includes(
+    redirect.href,
+  )
+}
+
+/** Whether a client id is a metadata document's: the one set, or ours. */
+const isDocument = (settings: ClientSettings, clientId: string) =>
+  clientId === settings.clientMetadataUrl ||
+  clientId === DEFAULT_CLIENT.clientId
+
 const clientRecord = (server: AuthServer, needs: ClientNeeds): OAuthRecord => ({
   kind: 'client',
   key: { issuer: server.issuer, redirectUri: needs.redirectUri ?? '' },
@@ -66,7 +113,10 @@ const clientRecord = (server: AuthServer, needs: ClientNeeds): OAuthRecord => ({
 /**
  * The client to use with `server`, in the order the MCP spec gives:
  * one registered in advance; else a metadata document, where the server
- * accepts one; else one registered now (RFC 7591), kept for next time.
+ * accepts one (`clientMetadataUrl`, else DEFAULT_CLIENT where the login
+ * fits it); else one registered now (RFC 7591), kept for next time.
+ * `registration: "cimd"` takes only a document, and `"dcr"` only a
+ * registration.
  */
 export async function clientFor(
   server: AuthServer,
@@ -77,17 +127,22 @@ export async function clientFor(
 ): Promise<OAuthClientInfo> {
   if (settings.clientId) return configuredClient(settings)
   const how = settings.registration ?? 'auto'
+  const document =
+    settings.clientMetadataUrl ??
+    (defaultFits(needs) ? DEFAULT_CLIENT.clientId : undefined)
   if (
     how === 'cimd' ||
-    (how === 'auto' && settings.clientMetadataUrl && server.acceptsClientUrl)
+    (how === 'auto' && document && server.acceptsClientUrl)
   ) {
-    if (!settings.clientMetadataUrl)
-      throw new OAuthClientError('registration "cimd" needs clientMetadataUrl')
+    if (!document)
+      throw new OAuthClientError(
+        `supergateway's own client metadata document is for signing in in the browser, with a redirect to http://localhost, 127.0.0.1 or [::1] at /callback (any port), not ${needs.redirectUri ?? 'a device login'}: set clientMetadataUrl to a document of your own, or leave registration out`,
+      )
     if (!server.acceptsClientUrl)
       throw new OAuthClientError(
         `The authorization server ${server.issuer} does not accept client metadata documents; leave registration out, or set clientId`,
       )
-    return { clientId: settings.clientMetadataUrl, authMethod: 'none' }
+    return { clientId: document, authMethod: 'none' }
   }
   if (!server.registrationEndpoint)
     throw new OAuthClientError(
@@ -258,7 +313,7 @@ export async function grantClient(
   storage: OAuthStorage,
 ): Promise<{ client: OAuthClientInfo; forget?: () => Promise<void> }> {
   if (settings.clientId) return { client: configuredClient(settings) }
-  if (clientId === settings.clientMetadataUrl)
+  if (isDocument(settings, clientId))
     return { client: { clientId, authMethod: 'none' } }
   const kept =
     [...unkeptOf(storage).values()].find(
@@ -306,7 +361,7 @@ export const registeredBy = (
 ): Registered =>
   settings.clientId === clientId
     ? 'preRegistered'
-    : clientId === settings.clientMetadataUrl
+    : isDocument(settings, clientId)
       ? 'cimd'
       : 'dcr'
 

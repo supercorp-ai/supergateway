@@ -194,11 +194,6 @@ export const cli = (args: string[]) =>
       description:
         'OAuth: a file holding the client secret, read when used. Also SUPERGATEWAY_OAUTH_CLIENT_SECRET_FILE',
     })
-    .option('oauthGrant', {
-      type: 'string',
-      description:
-        'OAuth: authorization_code (default: a user signs in) or client_credentials (the client is its own account)',
-    })
     .option('oauthLoginMethod', {
       type: 'string',
       description:

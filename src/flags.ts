@@ -55,7 +55,6 @@ export const LIBRARY_FLAGS = [
   'oauthClientId',
   'oauthClientSecret',
   'oauthClientSecretFile',
-  'oauthGrant',
   'oauthLoginMethod',
   'oauthScopes',
   'oauthResource',

@@ -421,26 +421,6 @@ test("a URL without a file is signed in to with the gateway's --oauth flags, so 
   )
   assert.equal(await svc.code, EXIT.done, svc.said())
   assert.equal((await grantOf(setup))!.clientId, 'svc')
-  // A client that is its own account needs the issuer its credentials go
-  // to, which only a file names.
-  const own = run(
-    [
-      'login',
-      url,
-      '--tokenDir',
-      setup.tokens,
-      '--oauthClientId',
-      'svc',
-      '--oauthGrant',
-      'client_credentials',
-    ],
-    { env: { SUPERGATEWAY_OAUTH_CLIENT_SECRET: 's3cret' } },
-  )
-  assert.equal(await own.code, EXIT.failed, own.said())
-  assert.match(
-    own.said(),
-    /"grant": "client_credentials" needs issuer or tokenUrl/,
-  )
   // Turned off, the flags are said to be ignored: the login has the
   // client registered, as none is configured.
   const off = run([

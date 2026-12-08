@@ -20,7 +20,6 @@ export const OAUTH_FLAGS = {
   oauthClientId: 'clientId',
   oauthClientSecret: 'clientSecret',
   oauthClientSecretFile: 'clientSecretFile',
-  oauthGrant: 'grant',
   oauthLoginMethod: 'loginMethod',
   oauthScopes: 'scopes',
   oauthResource: 'resource',

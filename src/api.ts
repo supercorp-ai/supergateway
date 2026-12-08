@@ -103,7 +103,6 @@ export interface SupergatewayFlags {
   oauthClientId?: string
   oauthClientSecret?: string
   oauthClientSecretFile?: string
-  oauthGrant?: string
   oauthLoginMethod?: string
   oauthScopes?: string
   oauthResource?: string

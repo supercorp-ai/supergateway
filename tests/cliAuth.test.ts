@@ -63,8 +63,6 @@ test('each --oauth<Field> is that field of "oauth", and turns it on', () => {
     'gw',
     '--oauthClientSecretFile',
     '/run/secret',
-    '--oauthGrant',
-    'authorization_code',
     '--oauthLoginMethod',
     'browser',
     '--oauthScopes',
@@ -79,7 +77,6 @@ test('each --oauth<Field> is that field of "oauth", and turns it on', () => {
   const written = {
     clientId: 'gw',
     clientSecretFile: '/run/secret',
-    grant: 'authorization_code',
     loginMethod: 'browser',
     scopes: 'read write',
     resource: 'https://mcp.example',
@@ -104,6 +101,7 @@ test('each --oauth<Field> is that field of "oauth", and turns it on', () => {
 
 test('a setting with no flag is an unknown option, as on 4.4.0, and turns nothing on', () => {
   for (const flag of [
+    '--oauthGrant',
     '--oauthTokenUrl',
     '--oauthIssuer',
     '--oauthRedirectUrl',
@@ -133,11 +131,17 @@ test('--oauth alone is "oauth": {}; false, or a local server, has none, and says
 
   assert.deepEqual(read([...remote, '--no-oauth']), { warnings: [] })
   assert.deepEqual(
-    read([...remote, '--oauth=false', '--oauthScopes', 'a', '--oauthGrant=x']),
+    read([
+      ...remote,
+      '--oauth=false',
+      '--oauthScopes',
+      'a',
+      '--oauthResource=x',
+    ]),
     {
       warnings: [
-        'Ignored --oauthGrant: --oauth is false',
         'Ignored --oauthScopes: --oauth is false',
+        'Ignored --oauthResource: --oauth is false',
       ],
     },
   )
@@ -212,16 +216,12 @@ test("what is wrong with --oauth is the login's failure, never the start's", () 
   assert.deepEqual(
     read([
       ...remote,
-      '--oauthGrant',
-      'client_credentials',
-      '--oauthLoginMethod',
-      'device',
+      '--oauthClientSecret',
+      'a',
+      '--oauthClientSecretFile',
+      '/run/secret',
     ]).oauth!.problems,
-    [
-      '"grant": "client_credentials" needs issuer or tokenUrl, so its credentials go only to the server meant',
-      '"grant": "client_credentials" needs clientId, and clientSecret or clientPrivateKey',
-      '"grant": "client_credentials" has no one to sign in: leave loginMethod out',
-    ],
+    ['Set clientSecret or clientSecretFile, not both'],
   )
 })
 

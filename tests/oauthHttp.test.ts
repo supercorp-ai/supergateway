@@ -345,6 +345,10 @@ test('a request that fails while a proxy is set that fetch passes by says so', a
   delete process.env.https_proxy
   delete process.env.NODE_USE_ENV_PROXY
   process.env.HTTPS_PROXY = 'http://proxy.example:3128'
+  // AbortSignal.timeout does not keep the process alive, and nothing else
+  // here does while the request waits for it.
+  const alive = setInterval(() => {}, 1000)
+  t.after(() => clearInterval(alive))
   const hint =
     '. HTTPS_PROXY is set, but Node uses it only with NODE_USE_ENV_PROXY=1 (Node 22.21+ or 24+)'
   t.mock.method(globalThis, 'fetch', async (_: unknown, init: RequestInit) => {

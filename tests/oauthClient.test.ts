@@ -320,6 +320,58 @@ test('a registration is kept whole, as the server answered it; one this version 
   assert.equal(registrations(as).length, 3)
 })
 
+test('a registration still being made in memory is no client yet: a grant is not refreshed as it, nor is it forgotten', async (t) => {
+  const { authServer, storage } = await setUp(t)
+  // A registration endpoint that answers only when the test says.
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  let asked!: () => void
+  const reached = new Promise<void>((resolve) => (asked = resolve))
+  const { createServer } = await import('node:http')
+  let registered = 0
+  const endpoint = createServer((req, res) => {
+    registered++
+    asked()
+    void held.then(() => {
+      res.writeHead(201, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ client_id: 'held' }))
+    })
+  })
+  await new Promise<void>((resolve) => endpoint.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise((resolve) => endpoint.close(resolve)))
+  const server = {
+    ...authServer,
+    registrationEndpoint: new URL(
+      `http://127.0.0.1:${(endpoint.address() as { port: number }).port}/register`,
+    ),
+  }
+  const record = {
+    kind: 'client' as const,
+    key: { issuer: server.issuer, redirectUri: needs.redirectUri! },
+  }
+  await storage.write(
+    record,
+    { clientId: 'later', authMethod: 'tls_client_auth' },
+    0,
+  )
+  const making = clientFor(server, {}, needs, storage)
+  await reached
+  assert.deepEqual(await grantClient(server, {}, 'held', storage), {
+    client: { clientId: 'held', authMethod: 'none' },
+  })
+  await forgetClient(server, needs, storage, 'held')
+  release()
+  assert.equal((await making).clientId, 'held')
+  // Made now: found, and the same one for the next login, made once.
+  assert.equal(
+    (await grantClient(server, {}, 'held', storage)).client.clientId,
+    'held',
+  )
+  assert.equal((await clientFor(server, {}, needs, storage)).clientId, 'held')
+  assert.equal(registered, 1)
+  assert.equal((await storage.read(record))?.generation, 1)
+})
+
 test('a registration in a format only a later version reads is left as it is: one is made, in memory only', async (t) => {
   let refuse = false
   const { as, authServer, storage } = await setUp(t, {

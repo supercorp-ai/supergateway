@@ -102,14 +102,14 @@ test('who signed in is the principal a `jwt` server gives their tokens', async (
       principal: principalOf(as.issuer, 'bob'),
     },
   )
-  // Made from the issuer as configured, however the ID token spells it: as
-  // the access-token check makes it.
+  // Made from the issuer as configured, as the access-token check makes
+  // it: one trailing slash is no other issuer, nor another user.
   assert.deepEqual(
     await identityOf(request, await answer(), {
       ...CHECK,
       issuer: `${as.issuer}/`,
     }),
-    { principal: principalOf(`${as.issuer}/`, 'bob') },
+    { principal: principalOf(as.issuer, 'bob') },
   )
   // The code was exchanged with the verifier and redirect sent.
   const exchange = as.requests.filter((r) => r.path === '/token').at(-1)!

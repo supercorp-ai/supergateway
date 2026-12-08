@@ -11,6 +11,7 @@ import {
 } from './loginDenial.js'
 import {
   grantClient,
+  issuerKey,
   registeredBy,
   type ClientSettings,
 } from './oauthClient.js'
@@ -43,8 +44,8 @@ import {
 import {
   tokenDirOf,
   FileOAuthStorage,
-  OAuthConflictError,
   OAuthStorageError,
+  racing,
   type OAuthRecord,
   type OAuthStorage,
   type Stored,
@@ -754,7 +755,7 @@ export class UpstreamAuth {
       })
     const grant = (await this.grant(found))!
     return {
-      issuer: record.key.issuer,
+      issuer: found.authServer.issuer,
       resource: record.key.resource,
       clientId: grant.clientId,
       scope: grant.scope,
@@ -982,7 +983,7 @@ export class UpstreamAuth {
       kind: 'grant',
       key: {
         principal: this.options.user?.id ?? 'local',
-        issuer: found.authServer.issuer,
+        issuer: issuerKey(found.authServer.issuer),
         resource: found.resourceId,
         ...(this.isClient && {
           clientId: this.options.oauth.settings.clientId!,
@@ -1044,6 +1045,7 @@ export class UpstreamAuth {
       authMethod: settings.tokenEndpointAuthMethod,
       clientMetadataUrl: this.clientDocument(),
       registration: settings.registration,
+      warn: (message) => this.options.logger.error(message),
     }
   }
 
@@ -1273,8 +1275,9 @@ export async function signOut(
 ) {
   const warnings: string[] = []
   const read: GrantValue[] = []
-  const take = async (): Promise<boolean> => {
-    for (let attempt = 0; ; attempt++) {
+  // Written meanwhile: read again, and decided on.
+  const take = () =>
+    racing(async (): Promise<boolean> => {
       let kept: Stored | undefined
       try {
         kept = await storage.read(record)
@@ -1295,15 +1298,9 @@ export async function signOut(
         return true
       }
       read.push(value)
-      try {
-        await storage.remove(record, kept.generation)
-        return true
-      } catch (error) {
-        // Written meanwhile: read again, and decided on.
-        if (!(error instanceof OAuthConflictError) || attempt === 4) throw error
-      }
-    }
-  }
+      await storage.remove(record, kept.generation)
+      return true
+    })
   // A login under way is held for as long as it waits: not waited for, and
   // holds no tokens.
   if (record.kind !== 'grant') return { removed: await take(), warnings }

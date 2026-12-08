@@ -24,6 +24,8 @@ import {
   FileOAuthStorage,
   OAuthConflictError,
   OAuthStorageError,
+  RACES,
+  racing,
   recordId,
   type OAuthRecord,
 } from '../src/lib/oauthStorage.js'
@@ -284,7 +286,21 @@ test('a record that is there but wrong is an error, never “no record”', asyn
     else tamper(storage.dir, change)
     await assert.rejects(
       storage.read(grant),
-      { name: 'OAuthStorageError', message },
+      (error: OAuthStorageError) => {
+        assert.equal(error.name, 'OAuthStorageError', what)
+        assert.match(error.message, message, what)
+        // Unreadable by this version, and why; another record is not.
+        assert.equal(
+          error.unreadable,
+          /newer/.test(message.source)
+            ? 'newer'
+            : /another/.test(message.source)
+              ? undefined
+              : 'format',
+          what,
+        )
+        return true
+      },
       what,
     )
     // Nor is it written over: a newer supergateway's record stays as it is.
@@ -302,6 +318,8 @@ test('a record file that cannot be read is an error that says why', async (t) =>
     assert.equal(error.name, 'OAuthStorageError')
     assert.match(error.message, /^Could not read /)
     assert.equal((error.cause as NodeJS.ErrnoException).code, 'EISDIR')
+    // Not one this version can't read: one it could not read now.
+    assert.equal(error.unreadable, undefined)
     return true
   })
 })
@@ -877,7 +895,7 @@ test('a record written while it is discarded is discarded too; one that keeps ch
   assert.equal(races, -1)
 
   await storage.write(grant, tokens, 0)
-  races = 5
+  races = RACES
   await assert.rejects(storage.discard(grant), OAuthConflictError)
   // The record is the last one written, untouched.
   assert.deepEqual((await storage.read(grant))?.value, { meanwhile: 0 })
@@ -910,7 +928,7 @@ test('an unreadable record written past while it is discarded is discarded past 
   assert.equal(await storage.write(grant, tokens, 0), 5)
 
   tamper(storage.dir, (s) => ({ ...s, format: 2 }))
-  races = 5
+  races = RACES
   await assert.rejects(storage.discard(grant), OAuthConflictError)
   await assert.rejects(storage.read(grant), OAuthStorageError)
 })
@@ -961,4 +979,44 @@ test('a record remembered absent that another process has since written twice: t
   await assert.rejects(mine.write(record, { n: 'mine' }, 0), OAuthConflictError)
   assert.deepEqual(await mine.read(record), { value: { n: 3 }, generation: 3 })
   assert.equal(await mine.write(record, { n: 'mine' }, 3), 4)
+})
+
+test('a step lost to another process is tried again, after a pause that grows, at most RACES times; any other failure is not', async () => {
+  const conflict = new OAuthConflictError(
+    { kind: 'user', key: { user: 'user:a' } },
+    1,
+  )
+  // Lost twice, then done: the pauses between grow.
+  const at: number[] = []
+  const done = await racing(async () => {
+    at.push(performance.now())
+    if (at.length < 4) throw conflict
+    return 'done'
+  })
+  assert.equal(done, 'done')
+  const pauses = at.slice(1).map((one, index) => one - at[index])
+  // 5 * 2 ** attempt ms, from half to one and a half times that.
+  for (const [index, pause] of pauses.entries())
+    assert.ok(pause >= 5 * 2 ** (index + 1) * 0.5 - 1, String(pauses))
+  // Lost every time: given up on after RACES tries, the conflict said.
+  let tries = 0
+  await assert.rejects(
+    racing(async () => {
+      tries++
+      throw conflict
+    }),
+    (error) => error === conflict,
+  )
+  assert.equal(tries, RACES)
+  // Any other failure is said at once.
+  tries = 0
+  const broken = new Error('disk')
+  await assert.rejects(
+    racing(async () => {
+      tries++
+      throw broken
+    }),
+    (error) => error === broken,
+  )
+  assert.equal(tries, 1)
 })

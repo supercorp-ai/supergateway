@@ -2,7 +2,6 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { setTimeout as delay } from 'node:timers/promises'
 import type { OidcSettings, PrincipalClaims } from '../config/jwtSettings.js'
 import type { InboundJwt } from './inboundAuth.js'
 import type { Logger } from '../types.js'
@@ -16,6 +15,7 @@ import {
   FileOAuthStorage,
   OAuthConflictError,
   OAuthStorageError,
+  racing,
   tokenDirOf,
   type OAuthRecord,
   type OAuthStorage,
@@ -1245,27 +1245,6 @@ export async function forgetUser(
     else await storage.discard(record)
   })
   return removed
-}
-
-/** How many times a step that loses to another process is run, at most. */
-export const RACES = 8
-
-/**
- * Runs `step`, which reads a record and writes what follows from it, again
- * while another process wrote it first (a conflict): a little later each
- * time, at random, so that two that keep meeting stop meeting. Past RACES
- * the conflict is the caller's, as a failure of the store would be.
- */
-export async function racing<T>(step: () => Promise<T>): Promise<T> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await step()
-    } catch (error) {
-      if (!(error instanceof OAuthConflictError) || attempt === RACES)
-        throw error
-      await delay(Math.min(5 * 2 ** attempt, 200) * (0.5 + Math.random()))
-    }
-  }
 }
 
 /**

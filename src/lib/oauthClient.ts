@@ -6,9 +6,13 @@ import {
   type OAuthRequestOptions,
 } from './oauthHttp.js'
 import {
+  FileOAuthStorage,
   OAuthConflictError,
+  OAuthStorageError,
+  recordId,
   type OAuthRecord,
   type OAuthStorage,
+  type Stored,
 } from './oauthStorage.js'
 import type { AuthMethod, ClientKey, OAuthClientInfo } from './oauthTokens.js'
 
@@ -20,10 +24,15 @@ export interface ClientSettings {
   /** Its private key, for `private_key_jwt`. */
   privateKey?: ClientKey
   authMethod?: AuthMethod
-  /** The URL of a Client ID Metadata Document that names this gateway. */
+  /**
+   * The URL of a Client ID Metadata Document that names this gateway;
+   * supergateway's own (DEFAULT_CLIENT) where none is set.
+   */
   clientMetadataUrl?: string
   /** Force one way of registering. */
   registration?: 'auto' | 'cimd' | 'dcr'
+  /** Told what the user should know of, such as a registration not kept. */
+  warn?(message: string): void
 }
 
 export interface ClientNeeds {
@@ -65,15 +74,80 @@ export interface Registration {
   metadata?: Record<string, unknown>
 }
 
+/**
+ * The Client ID Metadata Document supergateway publishes, for every gateway
+ * that has none of its own [L]: docs/oauth/v1/client.json, deployed to
+ * GitHub Pages by .github/workflows/client-metadata.yaml, whose URL is its
+ * client id. Its versions are kept as docs/oauth/README.md says: a version
+ * only ever gains things (redirects, grants, display fields), never loses or
+ * changes what a release using it needs, and stays published forever; a
+ * change that would break one is a new version (`v2`), for new releases,
+ * while grants already issued keep refreshing as the client they were
+ * issued to. Its URL never moves: no custom domain on these Pages, the
+ * organization and repository never renamed nor made private, and no
+ * other Pages deployment without every version. A public native client that signs in in the browser and listens on
+ * this machine: every loopback host the callback may be at, path
+ * `/callback`, with no port, since servers take any port for a loopback
+ * redirect (CIMD -03 §4.2; RFC 8252 §7.3), and those that match a document
+ * by its host and path need the port left out. A test keeps the document
+ * and this in step.
+ */
+export const DEFAULT_CLIENT = {
+  clientId: 'https://supercorp-ai.github.io/supergateway/oauth/v1/client.json',
+  redirectUris: [
+    'http://localhost/callback',
+    'http://127.0.0.1/callback',
+    'http://[::1]/callback',
+  ],
+  grantTypes: ['authorization_code', 'refresh_token'],
+  authMethod: 'none',
+} as const
+
+// Whether a login can be done as DEFAULT_CLIENT: a redirect it lists, at
+// any port, and grants it may ask for (a device login can't).
+function defaultFits(needs: ClientNeeds) {
+  if (
+    needs.redirectUri === undefined ||
+    needs.grantTypes.some(
+      (one) => !(DEFAULT_CLIENT.grantTypes as readonly string[]).includes(one),
+    )
+  )
+    return false
+  const redirect = new URL(needs.redirectUri)
+  redirect.port = ''
+  return (DEFAULT_CLIENT.redirectUris as readonly string[]).includes(
+    redirect.href,
+  )
+}
+
+/** Whether a client id is a metadata document's: the one set, or ours. */
+const isDocument = (settings: ClientSettings, clientId: string) =>
+  clientId === settings.clientMetadataUrl ||
+  clientId === DEFAULT_CLIENT.clientId
+
 const clientRecord = (server: AuthServer, needs: ClientNeeds): OAuthRecord => ({
   kind: 'client',
-  key: { issuer: server.issuer, redirectUri: needs.redirectUri ?? '' },
+  key: {
+    issuer: issuerKey(server.issuer),
+    redirectUri: needs.redirectUri ?? '',
+  },
 })
+
+/**
+ * An issuer as the key of what is kept for it: one trailing slash left
+ * out, as `sameIssuer` and the principal take it, so its grants and clients
+ * are one however its metadata or configuration spells it. So from the
+ * first release that keeps them: none was kept under another spelling.
+ */
+export const issuerKey = (issuer: string) => issuer.replace(/\/$/, '')
 
 /**
  * The client to use with `server`, in the order the MCP spec gives:
  * one registered in advance; else a metadata document, where the server
- * accepts one; else one registered now (RFC 7591), kept for next time.
+ * accepts one (`clientMetadataUrl`, else DEFAULT_CLIENT where the login
+ * fits it); else one registered now (RFC 7591), kept for next time.
+ * `registration: "cimd"` takes only a document, and `"dcr"` only a
+ * registration.
  */
 export async function clientFor(
   server: AuthServer,
@@ -84,26 +158,55 @@ export async function clientFor(
 ): Promise<OAuthClientInfo> {
   if (settings.clientId) return configuredClient(settings)
   const how = settings.registration ?? 'auto'
+  const document =
+    settings.clientMetadataUrl ??
+    (defaultFits(needs) ? DEFAULT_CLIENT.clientId : undefined)
   if (
     how === 'cimd' ||
-    (how === 'auto' && settings.clientMetadataUrl && server.acceptsClientUrl)
+    (how === 'auto' && document && server.acceptsClientUrl)
   ) {
-    if (!settings.clientMetadataUrl)
-      throw new OAuthClientError('registration "cimd" needs clientMetadataUrl')
+    if (!document)
+      throw new OAuthClientError(
+        `supergateway's own client metadata document is for signing in in the browser, with a redirect to http://localhost, 127.0.0.1 or [::1] at /callback (any port), not ${needs.redirectUri ?? 'a device login'}: set clientMetadataUrl to a document of your own, or leave registration out`,
+      )
     if (!server.acceptsClientUrl)
       throw new OAuthClientError(
         `The authorization server ${server.issuer} does not accept client metadata documents; leave registration out, or set clientId`,
       )
-    return { clientId: settings.clientMetadataUrl, authMethod: 'none' }
+    return { clientId: document, authMethod: 'none' }
   }
   if (!server.registrationEndpoint)
     throw new OAuthClientError(
       `The authorization server ${server.issuer} does not let clients register themselves. Register supergateway with it, and set clientId (and clientSecret, if it gives one)`,
     )
   const record = clientRecord(server, needs)
-  const kept = await storage.read(record)
+  const instead = (why: string) =>
+    unkept(storage, record, () => {
+      settings.warn?.(
+        `Signing in to ${server.issuer} as a client registered for this process only: the one kept for ${needs.redirectUri ?? 'logins without a redirect'} ${why}, and is left as it is`,
+      )
+      return register(server, needs, options)
+    })
+  let kept: Stored | undefined
+  try {
+    kept = await storage.read(record)
+  } catch (error) {
+    // One this version can't read, a later version's as likely as not:
+    // never written over. One it could not read now (no permission, a
+    // file busy) is an error, as ever.
+    if (!(error instanceof OAuthStorageError) || !error.unreadable) throw error
+    return instead(
+      error.unreadable === 'newer'
+        ? 'was written by a newer supergateway'
+        : 'is not a record this version can read',
+    )
+  }
   const usable = kept && fresh(kept.value)
   if (usable) return usable
+  // One this version can't use, not only one whose secret ran out: never
+  // written over, or two versions sharing a store would each register
+  // again at every login, and take each other's client away.
+  if (kept && !ours(kept.value)) return instead("is one this version can't use")
   const registration = await register(server, needs, options)
   try {
     await storage.write(record, registration, kept?.generation ?? 0)
@@ -120,6 +223,57 @@ export async function clientFor(
 }
 
 /**
+ * Registrations kept in this process only, by store and record id: made
+ * where the record kept is one this version can't use (written by a later
+ * one, in a way it can't read or with a method it lacks), which is left as
+ * it is. One is made per record for the process's life, not per login. A
+ * file store is known by its directory, since each server entry has its
+ * own; any other by itself, held weakly, so stores made and dropped (one a
+ * request, in a library) are let go with what they kept.
+ */
+interface Unkept {
+  key: Record<string, string>
+  registering: Promise<Registration>
+  /** Once it is made. */
+  registration?: Registration
+}
+const unkeptByDir = new Map<string, Map<string, Unkept>>()
+const unkeptByStore = new WeakMap<OAuthStorage, Map<string, Unkept>>()
+
+const unkeptOf = (storage: OAuthStorage) => {
+  const dir = storage instanceof FileOAuthStorage ? storage.dir : undefined
+  const found =
+    dir === undefined ? unkeptByStore.get(storage) : unkeptByDir.get(dir)
+  if (found) return found
+  const made = new Map<string, Unkept>()
+  if (dir === undefined) unkeptByStore.set(storage, made)
+  else unkeptByDir.set(dir, made)
+  return made
+}
+
+// The registration kept in memory for `record`, made if there is none yet
+// (or its secret ran out); one being made is waited for, not made again,
+// and fails for all its waiters if it fails (the next login tries again).
+async function unkept(
+  storage: OAuthStorage,
+  record: OAuthRecord,
+  register: () => Promise<Registration>,
+): Promise<OAuthClientInfo> {
+  const mine = unkeptOf(storage)
+  const id = recordId(record)
+  const known = mine.get(id)
+  const client = known && fresh(await known.registering)
+  if (client) return client
+  const entry: Unkept = { key: record.key, registering: register() }
+  mine.set(id, entry)
+  entry.registering.then(
+    (registration) => (entry.registration = registration),
+    () => mine.delete(id),
+  )
+  return asClient(await entry.registering)
+}
+
+/**
  * Forgets a registration the server no longer knows (it answered
  * `invalid_client`), so the next login registers again.
  */
@@ -130,6 +284,12 @@ export async function forgetClient(
   clientId: string,
 ) {
   const record = clientRecord(server, needs)
+  const mine = unkeptOf(storage)
+  const id = recordId(record)
+  if (mine.get(id)?.registration?.clientId === clientId) {
+    mine.delete(id)
+    return
+  }
   const kept = await storage.read(record)
   if (!kept || (kept.value as Registration).clientId !== clientId) return
   await storage.remove(record, kept.generation).catch((error) => {
@@ -210,15 +370,23 @@ export async function grantClient(
   storage: OAuthStorage,
 ): Promise<{ client: OAuthClientInfo; forget?: () => Promise<void> }> {
   if (settings.clientId) return { client: configuredClient(settings) }
-  if (clientId === settings.clientMetadataUrl)
+  if (isDocument(settings, clientId))
     return { client: { clientId, authMethod: 'none' } }
-  const kept = (await storage.list('client', { issuer: server.issuer })).find(
-    (one) => (one.value as Registration).clientId === clientId,
-  )
+  const kept =
+    [...unkeptOf(storage).values()].find(
+      (one) =>
+        one.key.issuer === issuerKey(server.issuer) &&
+        one.registration?.clientId === clientId,
+    ) ??
+    (await storage.list('client', { issuer: issuerKey(server.issuer) })).find(
+      (one) => (one.value as Registration).clientId === clientId,
+    )
   // Forgotten already: refreshing as a public client is all that is left.
   if (!kept) return { client: { clientId, authMethod: 'none' } }
   return {
-    client: asClient(kept.value as Registration),
+    client: asClient(
+      ('value' in kept ? kept.value : kept.registration) as Registration,
+    ),
     forget: () =>
       forgetClient(
         server,
@@ -250,7 +418,7 @@ export const registeredBy = (
 ): Registered =>
   settings.clientId === clientId
     ? 'preRegistered'
-    : clientId === settings.clientMetadataUrl
+    : isDocument(settings, clientId)
       ? 'cimd'
       : 'dcr'
 
@@ -265,17 +433,23 @@ const askedMethod = (server: AuthServer): AuthMethod => {
   return 'none'
 }
 
-// A kept registration, unless its secret has expired (or nearly), or it
-// authenticates in a way this version cannot (one a later version
-// registered): either way, it is registered again.
+// Whether a kept registration is one this version can use, its secret
+// aside: a client id, and a way to authenticate it knows (a later version
+// may register with one it doesn't).
+function ours(value: unknown) {
+  const registration = value as Registration
+  return (
+    typeof registration?.clientId === 'string' &&
+    (registration.authMethod === undefined ||
+      authMethodOf(registration.authMethod) !== undefined)
+  )
+}
+
+// A kept registration, if it is ours and its secret has not expired (or
+// nearly): one whose secret has is registered again, in its place.
 function fresh(value: unknown): OAuthClientInfo | undefined {
   const registration = value as Registration
-  if (typeof registration?.clientId !== 'string') return undefined
-  if (
-    registration.authMethod !== undefined &&
-    !authMethodOf(registration.authMethod)
-  )
-    return undefined
+  if (!ours(registration)) return undefined
   if (
     registration.secretExpiresAt !== undefined &&
     registration.secretExpiresAt - Date.now() < 60000

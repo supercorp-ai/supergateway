@@ -40,6 +40,28 @@ import { busy, untilFree } from './busyFile.js'
  * find the lock gone. It is told: `signal` aborts once it notices, and
  * `check()` asks now. The store's generations catch whatever slips past both
  * (oauthStorage.ts): the lock keeps refreshes apart, fencing keeps writes.
+ *
+ * The protocol is locked [L]: every version sharing a store (unpinned
+ * `npx` runs do, for years) must keep to it, or one takes another's live
+ * lock. What it fixes:
+ * - the lock is the directory `<path>`, made whole as `<path>.<id>.new` and
+ *   renamed into place; taken over to `<path>.<name>.gone`, released
+ *   through `<path>.<id>.done`; what is left of those is cleared after a day;
+ * - in it, `owner` is JSON `{id, lease, beat}`, written once, never changed:
+ *   the holder's id, its lease and how often it beats, in ms. Readers keep
+ *   to the fields they know, so later versions may add more;
+ * - `beat.<id>` holds the holder's count, a decimal number it raises, the
+ *   file replaced whole, at least every `beat` ms;
+ * - a waiter takes the lock over only after the count stayed the same for
+ *   a lease: its own or the holder's, whichever is longer (the holder's up
+ *   to MAX_LEASE), and its own if the owner file names none (as 4.5.0's
+ *   pre-releases wrote it). So a later version may lengthen its lease, for
+ *   a slow network volume, without older waiters taking its locks; it must
+ *   still beat at least every 10 s, which those pre-releases expect. Past
+ *   its wait, a waiter goes on waiting for a holder with a longer lease
+ *   only while that holder has stopped beating, until it takes it over;
+ * - a holder beats at least three times a lease, so a beat late by one
+ *   interval never makes a live lock look abandoned.
  */
 export interface FileLockOptions {
   /** How long the owner file may stay unchanged before the lock is taken over, in ms. */
@@ -66,8 +88,9 @@ export interface HeldLock {
 
 /** Another holder kept the lock for as long as this one was to wait. */
 export class LockBusyError extends Error {
-  constructor(path: string, wait: number) {
-    super(`Waited ${wait} ms for the lock ${path}`)
+  /** `waited`: how long it was waited for, in ms. */
+  constructor(path: string, waited: number) {
+    super(`Waited ${waited} ms for the lock ${path}`)
     this.name = 'LockBusyError'
   }
 }
@@ -80,10 +103,29 @@ export class LockLostError extends Error {
   }
 }
 
-interface Owner {
+/** The owner file, as a holder writes it [L]. */
+interface OwnerFile {
   id: string
+  /** The holder's lease, in ms: how long its count may stay the same. */
+  lease: number
+  /** How often it raises its count, in ms. */
   beat: number
 }
+
+/** What a waiter sees of a holder: its owner file's id and lease, and its count. */
+interface Owner {
+  id: unknown
+  count: number
+  lease: unknown
+  beat: unknown
+}
+
+/**
+ * The longest lease a waiter gives a holder that asks for more than its
+ * own, in ms: an owner file that says more (by mistake, or garbled) holds
+ * everyone up no longer than this.
+ */
+export const MAX_LEASE = 10 * 60 * 1000
 
 // Callers in this process take turns here, so they never poll each other.
 const turns = new Map<string, Promise<unknown>>()
@@ -157,11 +199,16 @@ async function take<T>(
   const id = randomUUID()
   const watch = new Watch(settings)
   const { signal } = settings
-  while (!(await made(path, id))) {
+  while (!(await made(path, id, settings.lease))) {
     if (watch.abandoned(await ownerOf(path, settings.lease / 3)))
       await takeOver(path, watch.observed, settings)
-    if (settings.clock() >= deadline)
-      throw new LockBusyError(path, settings.wait)
+    // Past the wait, a holder with a longer lease is waited for only while
+    // it has stopped beating: else a waiter that gives up first would never
+    // take over its lock, should it be abandoned. One seen beating is live,
+    // and refused then.
+    const now = settings.clock()
+    if (now >= deadline && !watch.stopped(deadline))
+      throw new LockBusyError(path, Math.round(now - deadline + settings.wait))
     await delay(settings.poll, undefined, { signal }).catch(() => {
       throw signal!.reason
     })
@@ -205,11 +252,22 @@ async function take<T>(
 // none (a crash, a hand-made directory) is taken over after a lease too.
 class Watch {
   observed: Partial<Owner> | undefined
+  /** The lease given the holder last seen. */
+  lease: number
+  /** How often the holder last seen beats, as far as is believed. */
+  private beat: number
   private seen: string | undefined
   private since = 0
   private last = 0
+  /** How many owners and counts it has seen, the first included. */
+  private states = 0
+  /** When it last saw the owner or its count change. */
+  private changed = 0
 
-  constructor(private readonly settings: Settings) {}
+  constructor(private readonly settings: Settings) {
+    this.lease = settings.lease
+    this.beat = settings.lease / 3
+  }
 
   // Whether the same owner, at the same count, has been seen for a lease.
   // A waiter that was itself asleep saw nothing meanwhile, and starts over.
@@ -219,23 +277,54 @@ class Watch {
     this.last = now
     const seen = said(owner)
     if (away || seen !== this.seen) {
+      // Away, it starts the lease over, but has not seen the holder beat.
+      if (seen !== this.seen) {
+        this.states++
+        this.changed = now
+      }
       this.observed = owner
       this.seen = seen
       this.since = now
+      this.lease = honoured(owner?.lease, this.settings.lease)
+      this.beat = beating(owner?.beat, this.lease)
       return false
     }
-    return now - this.since >= this.settings.lease
+    return now - this.since >= this.lease
+  }
+
+  // Whether a holder given a longer lease than the waiter's own had stopped
+  // beating by `deadline`: not seen to beat since the first look, or not
+  // for longer than it beats.
+  stopped(deadline: number) {
+    return (
+      this.lease > this.settings.lease &&
+      (this.states === 1 || this.changed <= deadline - this.beat)
+    )
   }
 }
+
+// The lease a waiter gives a holder: the one in its owner file where that
+// is longer than the waiter's own, up to MAX_LEASE; else its own, as for
+// an owner file that names none.
+const honoured = (theirs: unknown, own: number) =>
+  typeof theirs === 'number' && theirs > own ? Math.min(theirs, MAX_LEASE) : own
+
+// How often a holder beats: as its owner file says, up to three times its
+// lease, which every holder beats at least; else (none said, as by 4.5.0's
+// pre-releases, or one that is no length) three times its lease. Only how
+// long a waiter goes on past its wait hangs on it, never a takeover.
+const beating = (said: unknown, lease: number) =>
+  typeof said === 'number' && said > 0 ? Math.min(said, lease / 3) : lease / 3
 
 // Makes the lock whole, owner file and all, aside, then renames it into
 // place: renaming a directory onto one that exists, and is not empty, fails
 // everywhere, so only one maker gets it and no one sees it half made.
-async function made(path: string, id: string) {
+async function made(path: string, id: string, lease: number) {
   const staging = `${path}.${id}.new`
   await mkdir(staging)
+  const owner: OwnerFile = { id, lease, beat: lease / 3 }
   try {
-    await writeFile(join(staging, 'owner'), JSON.stringify({ id }))
+    await writeFile(join(staging, 'owner'), JSON.stringify(owner))
     await writeBeat(staging, id, 0)
     await rename(staging, path)
     return true
@@ -355,15 +444,23 @@ async function writeBeat(dir: string, id: string, beat: number) {
   await rename(temporary, join(dir, `beat.${id}`))
 }
 
-// Who holds the lock and its count, or undefined if there is no owner. A
-// count that is missing is one more state a waiter watches. A file there
-// that cannot be read (busy on Windows past `budget`, too many files open)
-// throws: it is no answer either way.
-async function ownerOf(dir: string, budget: number) {
+// Who holds the lock, its lease and its count, or undefined if there is no
+// owner. A count that is missing is one more state a waiter watches. A file
+// there that cannot be read (busy on Windows past `budget`, too many files
+// open) throws: it is no answer either way.
+async function ownerOf(
+  dir: string,
+  budget: number,
+): Promise<Partial<Owner> | undefined> {
   const owner = parseOwner(await readIfThere(join(dir, 'owner'), budget))
-  if (typeof owner?.id !== 'string') return owner
+  if (typeof owner?.id !== 'string') return owner && { id: owner.id }
   const beat = await readIfThere(join(dir, `beat.${owner.id}`), budget)
-  return { id: owner.id, beat: beat === '' ? undefined : Number(beat) }
+  return {
+    id: owner.id,
+    count: beat === '' ? undefined : Number(beat),
+    lease: owner.lease,
+    beat: owner.beat,
+  }
 }
 
 // Who holds the lock, read at once. No owner file throws, as any failure to
@@ -383,9 +480,9 @@ const readIfThere = (path: string, budget: number) =>
 // What an owner file says. It is only compared with what a holder wrote,
 // never trusted, so it is not checked: one of another shape matches no
 // holder, and is taken over after a lease like any other.
-function parseOwner(text: string): Partial<Owner> | undefined {
+function parseOwner(text: string): Partial<OwnerFile> | undefined {
   try {
-    return Object(JSON.parse(text)) as Partial<Owner>
+    return Object(JSON.parse(text)) as Partial<OwnerFile>
   } catch {
     return undefined
   }
@@ -394,7 +491,7 @@ function parseOwner(text: string): Partial<Owner> | undefined {
 // What a waiter compares: a count that is not a number (NaN) still equals
 // itself here, so a lock with a garbled count is taken over too.
 const said = (owner: Partial<Owner> | undefined) =>
-  owner ? `${owner.id} ${owner.beat}` : ''
+  owner ? `${String(owner.id)} ${owner.count}` : ''
 
 const yes = () => true
 const no = () => false

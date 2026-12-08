@@ -4,6 +4,7 @@ import { sameIssuer, type AuthServer } from './oauthDiscovery.js'
 import {
   OAuthConflictError,
   OAuthStorageError,
+  racing,
   recordId,
   type OAuthRecord,
   type OAuthStorage,
@@ -283,23 +284,19 @@ export async function saveLogin(
   context: Pick<GrantContext, 'storage' | 'record' | 'client' | 'requested'>,
   tokens: TokenSet,
 ) {
-  for (let attempt = 0; ; attempt++) {
+  return racing(async () => {
     const kept = await context.storage.read(context.record)
-    try {
-      return await context.storage.write(
-        context.record,
-        {
-          ...unknownOf(kept?.value),
-          ...fromTokens(context.client.clientId, tokens),
-          loggedInAt: Date.now(),
-          ...(context.requested && { requested: context.requested }),
-        },
-        kept?.generation ?? 0,
-      )
-    } catch (error) {
-      if (!(error instanceof OAuthConflictError) || attempt === 4) throw error
-    }
-  }
+    return context.storage.write(
+      context.record,
+      {
+        ...unknownOf(kept?.value),
+        ...fromTokens(context.client.clientId, tokens),
+        loggedInAt: Date.now(),
+        ...(context.requested && { requested: context.requested }),
+      },
+      kept?.generation ?? 0,
+    )
+  })
 }
 
 /** When to refresh ahead of expiry, in ms from now; undefined: never. */

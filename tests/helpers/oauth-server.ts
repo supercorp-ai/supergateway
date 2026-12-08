@@ -22,6 +22,8 @@ import { createLocalJWKSet, jwtVerify, type JWK } from 'jose'
 export interface OAuthServerOptions {
   /** The issuer's path: '' (the root) or e.g. '/tenant-a'. */
   issuerPath?: string
+  /** The issuer spelled with a trailing slash, as Auth0's is. */
+  issuerSlash?: boolean
   /** Where the resource's metadata (RFC 9728) is served, if anywhere. */
   prm?: 'path' | 'root' | 'none' | 'html'
   /** Which metadata document the issuer serves. */
@@ -79,8 +81,15 @@ export interface OAuthServerOptions {
   scopes?: string[]
   /** How long a device code lasts, in seconds (600 unless set). */
   deviceExpiresIn?: number
+  /** How long a device login waits between polls, in seconds (1 unless set). */
+  deviceInterval?: number
   /** Leaves `verification_uri_complete` out of a device login (as GitHub does). */
   deviceWithoutComplete?: boolean
+  /**
+   * Gives each device login a user code of its own, as servers do
+   * (ABCD-EFGH, then ABCD-EFG2, ...); else every one is ABCD-EFGH.
+   */
+  deviceUserCodes?: 'each'
   /** Paths answered with a status of their own (a 503, say), as they are. */
   failing?: Record<string, number>
   /** Paths that redirect to another site (never followed there). */
@@ -226,6 +235,7 @@ export async function startOAuthServer(
 ): Promise<OAuthServer> {
   const codes = new Map<string, Code>()
   const refreshes = new Map<string, Refresh>()
+  let devicesStarted = 0
   const devices = new Map<
     string,
     { clientId: string; scope: string; approved: boolean; polls: number }
@@ -594,6 +604,11 @@ export async function startOAuthServer(
       const id = await client(req, form)
       if (!id) return json(res, 401, { error: 'invalid_client' })
       const deviceCode = `dc-${randomBytes(8).toString('hex')}`
+      const started = devicesStarted++
+      const userCode =
+        options.deviceUserCodes === 'each' && started > 0
+          ? `ABCD-EFG${started + 1}`
+          : 'ABCD-EFGH'
       devices.set(deviceCode, {
         clientId: id,
         scope: form.get('scope') ?? '',
@@ -602,13 +617,13 @@ export async function startOAuthServer(
       })
       return json(res, 200, {
         device_code: deviceCode,
-        user_code: 'ABCD-EFGH',
+        user_code: userCode,
         verification_uri: `${state.origin}${path}/activate`,
         ...(!options.deviceWithoutComplete && {
-          verification_uri_complete: `${state.origin}${path}/activate?user_code=ABCD-EFGH`,
+          verification_uri_complete: `${state.origin}${path}/activate?user_code=${userCode}`,
         }),
         expires_in: options.deviceExpiresIn ?? 600,
-        interval: 1,
+        interval: options.deviceInterval ?? 1,
       })
     }
 
@@ -759,7 +774,7 @@ export async function startOAuthServer(
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address() as AddressInfo
   state.origin = `http://127.0.0.1:${port}`
-  state.issuer = `${state.origin}${path}`
+  state.issuer = `${state.origin}${path}${options.issuerSlash ? '/' : ''}`
   state.resource = `${state.origin}/mcp`
   state.close = () =>
     new Promise((resolve) => {

@@ -540,7 +540,7 @@ test(
 
 test(
   'an issuer configured with or without its trailing slash is one issuer: each user keeps their grant, and logout --user finds them by either spelling',
-  { ...options, todo: 'passes once feat/oauth-hardening is merged' },
+  options,
   async (t) => {
     // As Auth0 names itself, with the slash, beside a gateway configured
     // without it; the same tokens reach both, on one token store.

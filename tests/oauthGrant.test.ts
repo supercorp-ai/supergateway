@@ -25,6 +25,7 @@ import {
 import {
   FileOAuthStorage,
   OAuthConflictError,
+  RACES,
   type OAuthRecord,
   type OAuthStorage,
 } from '../src/lib/oauthStorage.js'
@@ -758,7 +759,7 @@ test('a login is saved over whatever was there, and gives up only on a store tha
     ),
     OAuthConflictError,
   )
-  assert.equal(writes, 5)
+  assert.equal(writes, RACES)
   const failing = {
     read: async () => undefined,
     write: async () => {

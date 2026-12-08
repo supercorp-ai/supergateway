@@ -116,11 +116,51 @@ export class OAuthConflictError extends Error {
   }
 }
 
+/** How many times a step that loses to another process is run, at most. */
+export const RACES = 8
+
+// Conflicts a `racing` gave up on: one that a step inside another `racing`
+// passes on is that one's to say too, not run RACES times again.
+const givenUp = new WeakSet<OAuthConflictError>()
+
+/**
+ * Runs `step`, which reads a record and writes what follows from it, again
+ * while another process wrote it first (a conflict): a little later each
+ * time, at random, so that two that keep meeting stop meeting. Past RACES
+ * the conflict is the caller's, as a failure of the store would be.
+ */
+export async function racing<T>(step: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await step()
+    } catch (error) {
+      if (!(error instanceof OAuthConflictError) || givenUp.has(error))
+        throw error
+      if (attempt === RACES) {
+        givenUp.add(error)
+        throw error
+      }
+      await delay(Math.min(5 * 2 ** attempt, 200) * (0.5 + Math.random()))
+    }
+  }
+}
+
 /** A record that is there but cannot be used as it is: never "no record". */
 export class OAuthStorageError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
+  /**
+   * Why, when this version can't read the record at all: `newer`, written
+   * by a later version; `format`, not a record it knows. Undefined when it
+   * could not be read now (no permission, a file busy), or holds another.
+   */
+  readonly unreadable?: 'newer' | 'format'
+
+  constructor(
+    message: string,
+    options?: ErrorOptions & { unreadable?: 'newer' | 'format' },
+  ) {
     super(message, options)
     this.name = 'OAuthStorageError'
+    this.unreadable = options?.unreadable
   }
 }
 
@@ -248,7 +288,8 @@ export class FileOAuthStorage implements OAuthStorage {
   }
 
   async discard(record: OAuthRecord) {
-    for (let attempt = 0; ; attempt++) {
+    // Written meanwhile: whatever it is now goes too.
+    return racing(async () => {
       let stored: Stored | undefined
       try {
         stored = await this.read(record)
@@ -259,31 +300,22 @@ export class FileOAuthStorage implements OAuthStorage {
       }
       // Never there, or removed already: nothing to remove.
       if (!stored) return false
-      try {
-        await this.remove(record, stored.generation)
-        return true
-      } catch (error) {
-        // Written meanwhile: whatever it is now goes too.
-        if (!(error instanceof OAuthConflictError) || attempt === 4) throw error
-      }
-    }
+      await this.remove(record, stored.generation)
+      return true
+    })
   }
 
   // A removal past the newest generation there is, read or not: what the
   // record holds is never parsed, and what it supersedes is cleared.
   private async discardUnreadable(record: OAuthRecord) {
     const base = this.base(record)
-    for (let attempt = 0; ; attempt++) {
+    return racing(async () => {
       const newest = (await this.generations(base))[0].generation
-      try {
-        const generation = await this.commit(record, base, newest, newest, {
-          removed: true,
-        })
-        return this.forgetRemoved(base, generation)
-      } catch (error) {
-        if (!(error instanceof OAuthConflictError) || attempt === 4) throw error
-      }
-    }
+      const generation = await this.commit(record, base, newest, newest, {
+        removed: true,
+      })
+      return this.forgetRemoved(base, generation)
+    })
   }
 
   async list(
@@ -726,7 +758,9 @@ export class FileOAuthStorage implements OAuthStorage {
     }
     if (!stored && passable) return null
     if (!stored)
-      throw new OAuthStorageError(`${path} is not a record this can read`)
+      throw new OAuthStorageError(`${path} is not a record this can read`, {
+        unreadable: 'format',
+      })
     // A later version may encrypt values, or add features a reader must
     // understand (`requires`, written only when there are any): either way
     // this one cannot use the record, and must not write over it.
@@ -737,6 +771,7 @@ export class FileOAuthStorage implements OAuthStorage {
     )
       throw new OAuthStorageError(
         `${path} was written by a newer supergateway; it is left as it is`,
+        { unreadable: 'newer' },
       )
     if (
       record &&

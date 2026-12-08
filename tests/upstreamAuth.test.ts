@@ -497,9 +497,53 @@ test('metadata that cannot be reached fails the request as a server that cannot 
       .length,
     2,
   )
-  // Down for now: nothing to mend, nobody to sign in. Status stays as it
-  // was (nothing found yet, so nothing known of the resource).
-  assert.deepEqual(setup.auth.status(), { state: 'none' })
+  // Down for now: nothing to mend. But the server asked, and nothing is
+  // kept for it: nobody is signed in, reachable or not.
+  assert.deepEqual(setup.auth.status(), {
+    state: 'loginRequired',
+    reason: 'notLoggedIn',
+  })
+  // What is kept decides: another server's grant, a client's of its own,
+  // or a login under way, is not one; one under the resource its metadata
+  // named (its origin) may be, and whether it is still good cannot be told.
+  const value = {
+    accessToken: 'at',
+    tokenType: 'Bearer',
+    clientId: 'gw',
+    issuedAt: Date.now(),
+  }
+  for (const [records, state] of [
+    [
+      [
+        { kind: 'grant', resource: '/other' },
+        { kind: 'grant', resource: '', clientId: 'svc' },
+        { kind: 'pending', resource: '' },
+      ],
+      { state: 'loginRequired', reason: 'notLoggedIn' },
+    ],
+    [[{ kind: 'grant', resource: '' }], { state: 'none' }],
+  ] as const) {
+    const kept = await setUp(t, {
+      settings: { authServerMetadataUrl: 'http://127.0.0.1:1/nothing' },
+    })
+    const origin = new URL(kept.as.resource).origin
+    for (const { kind, resource, ...more } of records)
+      await kept.storage.write(
+        {
+          kind,
+          key: {
+            principal: 'local',
+            issuer: kept.as.issuer,
+            resource: `${origin}${resource}`,
+            ...more,
+          },
+        },
+        value,
+        0,
+      )
+    await assert.rejects(kept.fetch(kept.as.resource), unreachable)
+    assert.deepEqual(kept.auth.status(), state, JSON.stringify(records))
+  }
 })
 
 test('an authorization server configured that the resource does not name is warned about, and used', async (t) => {

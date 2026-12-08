@@ -14,6 +14,7 @@ import {
   type ClientSettings,
 } from './oauthClient.js'
 import {
+  covers,
   withoutQuery,
   discover,
   type AuthServer,
@@ -254,9 +255,17 @@ export class UpstreamAuth {
     if (this.lasting) throw new LoginDenialError(this.lasting)
     // Not found for now (a server down, or busy): as a server that cannot
     // be reached is, the request fails as it is. Asked again by the next.
-    const found = await this.discovered(challenge).catch((error: unknown) => {
-      throw mayPass(error) ? error : this.failure(error)
-    })
+    // The server asked all the same: with no token, and nothing kept for
+    // it, nobody is signed in, whether or not its server answers now.
+    const found = await this.discovered(challenge).catch(
+      async (error: unknown) => {
+        if (!mayPass(error)) throw this.failure(error)
+        // (Never with a token in use: it was had once the server was found,
+        // and what was found is kept.)
+        if (!(await this.anyKept())) this.reason = 'notLoggedIn'
+        throw error
+      },
+    )
     if (this.isClient) return this.clientNext(found, challenge, sent)
     if (challenge.status === 401) {
       const grant = await this.grant(found)
@@ -611,6 +620,19 @@ export class UpstreamAuth {
       if (out.removed) removed++
     }
     return { removed, warnings }
+  }
+
+  // Whether a grant may be kept for this server, found without asking
+  // anyone: any whose resource is this URL or above it (as metadata may
+  // name it), for a client that is its own account its own client's.
+  private async anyKept() {
+    const { clientId } = this.options.oauth.settings
+    return (await localLogins(this.storage)).some(
+      (one) =>
+        one.kind === 'grant' &&
+        covers(one.key.resource, this.options.url.href) &&
+        one.key.clientId === (this.isClient ? clientId : undefined),
+    )
   }
 
   // The logins kept for this server, found without asking anyone: those a

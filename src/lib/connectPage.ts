@@ -351,12 +351,11 @@ export class ConnectPage {
     )
     const waiter = this.waiting.get(state)
     if (!flow) return void page(res, 400, { lines: [NOT_THIS] })
-    // Its login gave up waiting.
+    // Its login gave up waiting, or was answered already: each waiter
+    // takes one answer.
     if (!waiter) return this.ended(res, flow, 400, { lines: [NOT_THIS] })
     const { site, login } = flow
     const { done } = flow.upstream!
-    // Taken once.
-    flow.upstream = undefined
     // What the authorization server sent, at the address it was sent to.
     waiter.resolve(
       `${site.baseUrl.replace(/\/+$/, '')}${CONNECT_PATH}/oauth/callback${url.search}`,

@@ -294,6 +294,15 @@ for (const output of ['stateless', 'stateful', 'sse', 'ws'] as const)
       assert.equal(visit.response.status, 200, visit.body)
       assert.match(visit.body, /You are signed in to remote/)
       assert.deepEqual(await whoami(setup, output, alice), { text: 'alice@up' })
+      // Registered at the server as a web client, its answers coming back
+      // to the connect page.
+      const registered = setup.as.requests.filter((r) => r.path === '/register')
+      assert.equal(registered.length, 1)
+      const asked = JSON.parse(registered[0].body)
+      assert.equal(asked.application_type, 'web')
+      assert.deepEqual(asked.redirect_uris, [
+        `${BASE}/.supergateway/oauth/callback`,
+      ])
       // Bob is not sent Alice's grant: he is still told to connect.
       assert.equal(linkOf(await whoami(setup, output, bob)), bobsLink)
       await setup.browser('bob').connect(bobsLink)
@@ -626,15 +635,21 @@ test(
       startSupergateway({
         config: { host: '127.0.0.1', port: 0, baseUrl: BASE, ...config },
       })
+    // A gateway that starts anyway is stopped, and the start fails the test.
+    const refused = (config: Record<string, unknown>) =>
+      start(config).then(async (gateway) => {
+        await gateway.close()
+        assert.fail('started')
+      })
     await assert.rejects(
-      start({
+      refused({
         jwt: { issuer: idp.issuer },
         mcpServers: { a: remote, b: { ...local, path: '/.supergateway' } },
       }),
       /\/\.supergateway is where the gateway's connect page is, for "tokenSharing": "user": give this server another path/,
     )
     await assert.rejects(
-      start({
+      refused({
         jwt: { issuer: idp.issuer },
         healthEndpoint: ['/.supergateway/health'],
         mcpServers: { a: remote, b: local },
@@ -642,7 +657,7 @@ test(
       /The gateway's health endpoint \/\.supergateway\/health is where its connect page is/,
     )
     await assert.rejects(
-      start({
+      refused({
         jwt: { issuer: idp.issuer },
         mcpServers: {
           a: { ...remote, path: '/', streamableHttpPath: '/.supergateway/mcp' },

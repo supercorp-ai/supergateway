@@ -407,6 +407,16 @@ test('the issuer’s answer is taken once, and only in the browser that started 
     headers: { cookie: `${name}=${'x'.repeat(43)}` },
   })
   assert.equal(forged.status, 400)
+  // As is the right value under another name: the cookie is the flow's.
+  const fourth = await toIssuerAnswer(setup)
+  const [[ownName, ownValue]] = [...setup.browser.cookies('gw.example')].slice(
+    -1,
+  )
+  const renamed = await other.request(fourth, {
+    headers: { cookie: `sg-connect-0000000000000000=${ownValue}` },
+  })
+  assert.equal(renamed.status, 400, ownName)
+  assert.match(await renamed.text(), /was started in another browser/)
 
   // Proven once, a replay finds nothing.
   const third = await toIssuerAnswer(setup)
@@ -525,6 +535,9 @@ test('links, and sign-ins under way, are bounded in all and per user', async (t)
   })
   assert.equal(busy.status, 429)
   assert.match(await busy.text(), /Too many sign-ins of yours are under way/)
+  // Refused, the link is left for when there is room.
+  assert.equal((await setup.browser.request(twice.url)).status, 200)
+  assert.equal(setup.connect.link(setup.login()).fresh, false)
   // Two in all.
   const bob = setup.connect.link(setup.login('bob'))
   const posted = await setup.browser.request(bob.url, {
@@ -539,6 +552,7 @@ test('links, and sign-ins under way, are bounded in all and per user', async (t)
   })
   assert.equal(full.status, 503)
   assert.match(await full.text(), /too many sign-ins under way/)
+  assert.equal((await setup.browser.request(carol.url)).status, 200)
 })
 
 for (const [name, idp, said] of [
@@ -763,8 +777,14 @@ test('stopping ends every login waiting on the page, and the next is refused', a
   const waiting = setup.connect.answer('s', new AbortController().signal)
   setup.page.close()
   await assert.rejects(waiting, /The gateway is stopping/)
+  // Refused at once, never left waiting.
   await assert.rejects(
-    setup.connect.answer('t', new AbortController().signal),
+    Promise.race([
+      setup.connect.answer('t', new AbortController().signal),
+      new Promise((_resolve, reject) =>
+        setTimeout(() => reject(new Error('left waiting')), 1000),
+      ),
+    ]),
     /The gateway is stopping/,
   )
 })

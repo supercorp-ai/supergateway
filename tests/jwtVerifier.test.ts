@@ -353,6 +353,94 @@ test('the id is made from the configured issuer: either spelling, configured or 
     }
 })
 
+test('an ID token is refused, said outright or by what only it carries', async (t) => {
+  const setup = await setUp(t)
+  const key = setup.as.keys.at(-1)!
+  // Signed with the issuer's own key, with the header given whole: Okta's
+  // and Cognito's tokens have no `typ`.
+  const signed = async (
+    header: Record<string, unknown>,
+    changes: Record<string, unknown>,
+  ) => {
+    const now = Math.floor(Date.now() / 1000)
+    return new SignJWT({
+      iss: setup.as.issuer,
+      sub: 'alice',
+      aud: setup.as.resource,
+      iat: now,
+      exp: now + 3600,
+      ...changes,
+    })
+      .setProtectedHeader({ alg: 'ES256', kid: key.kid, ...header })
+      .sign(key.privateKey)
+  }
+  const verdict = async (
+    header: Record<string, unknown>,
+    changes: Record<string, unknown> = {},
+  ) => setup.verifier.verify(bearer(await signed(header, changes)))
+  const idToken = async (
+    header: Record<string, unknown>,
+    changes: Record<string, unknown> = {},
+  ) =>
+    assert.deepEqual(
+      await verdict(header, changes),
+      { refusal: invalid('the token is an ID token, not an access token') },
+      JSON.stringify({ header, changes }),
+    )
+  const accessToken = async (
+    header: Record<string, unknown>,
+    changes: Record<string, unknown> = {},
+  ) =>
+    assert.ok(
+      'auth' in (await verdict(header, changes)),
+      JSON.stringify({ header, changes }),
+    )
+  // Said outright, whatever else it says: the header's type, in any case,
+  // "application/" or not; Keycloak's typ claim; Cognito's token_use.
+  await idToken({ typ: 'id_token+jwt' })
+  await idToken({ typ: 'application/ID_TOKEN+JWT' })
+  await idToken({ typ: 'JWT' }, { typ: 'ID' })
+  await idToken({}, { token_use: 'id' })
+  await idToken({ typ: 'at+jwt' }, { typ: 'ID' })
+  await idToken({ typ: 'at+jwt' }, { token_use: 'id' })
+  await idToken({}, { typ: 'Bearer', token_use: 'id' })
+  // What only an ID token carries, on a token that does not say it is an
+  // access token (Entra's and Auth0's header JWT; Okta's none).
+  for (const claim of ['nonce', 'at_hash', 'c_hash', 's_hash']) {
+    await idToken({ typ: 'JWT' }, { [claim]: 'x' })
+    await idToken({}, { [claim]: 'x' })
+  }
+  // Keycloak's access tokens may carry the nonce: each way a token says it
+  // is an access token is taken at its word.
+  await accessToken({ typ: 'JWT' }, { typ: 'Bearer', nonce: 'n' })
+  await accessToken({ typ: 'application/at+jwt' }, { nonce: 'n' })
+  await accessToken({}, { token_use: 'access', nonce: 'n' })
+  // Real providers' access tokens, as each documents them. Entra v2: header
+  // JWT, and `aud` the API's client id, as an ID token's is.
+  const guid = '00000000-0000-0000-0000-000000000001'
+  const entra = new JwtVerifier(
+    { ...setup.jwt, audiences: [guid] },
+    { info() {}, error() {} },
+    () => setup.at.now,
+  )
+  const v2 = await signed(
+    { typ: 'JWT' },
+    { aud: guid, azp: 'client', scp: 'read', ver: '2.0', oid: 'o' },
+  )
+  assert.ok('auth' in (await entra.verify(bearer(v2))))
+  // Okta: no typ; Cognito: no typ, token_use access; Auth0's RFC 9068
+  // profile: at+jwt; Keycloak: typ claim Bearer; a typ that is no string.
+  await accessToken({}, { cid: 'c', uid: 'u', scp: ['read'], ver: 1 })
+  await accessToken({}, { token_use: 'access', client_id: 'c' })
+  await accessToken({ typ: 'at+jwt' }, { client_id: 'c' })
+  await accessToken({ typ: 'JWT' }, { typ: 'Bearer', azp: 'c' })
+  await accessToken({ typ: 7 })
+  // The header's own nonce (Microsoft Graph's) is not looked at.
+  await accessToken({ typ: 'JWT', nonce: 'n' })
+  // Logged as any refusal is, by inboundAuth: nothing here.
+  assert.deepEqual(setup.lines, [])
+})
+
 test('the token must be for this server: aud missing, wrong, or not a string', async (t) => {
   const setup = await setUp(t)
   for (const aud of [

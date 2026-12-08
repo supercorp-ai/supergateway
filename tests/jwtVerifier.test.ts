@@ -677,17 +677,22 @@ test('keys that can’t be had: 503 with Retry-After, said once, never let in; r
     `Could not fetch the keys to check access tokens with from ${setup.as.issuer}/jwks: The JWKS at ${new URL(setup.as.issuer).origin} answered 500: try again later`,
   ])
   setup.at.now += KEYS_RETRY
+  // An answer that is not 200 is no key set, whatever its body says.
+  setup.as.options.jwksFailures = [{ status: 404, body: { keys: [] } }]
+  assert.equal((await refusal(setup, bearer(token))).status, 503)
+  assert.match(setup.lines[1], /: it answered 404 without a key set$/)
+  setup.at.now += KEYS_RETRY
   // A body that is no key set is as bad, and, being another failure, said.
   setup.as.options.jwksFailures = [{ status: 200 }]
   assert.equal((await refusal(setup, bearer(token))).status, 503)
-  assert.match(setup.lines[1], /: it answered 200 without a key set$/)
+  assert.match(setup.lines[2], /: it answered 200 without a key set$/)
   setup.at.now += KEYS_RETRY
   assert.ok('auth' in (await setup.verifier.verify(bearer(token))))
   // Once it works, the same failure as before is said again.
   setup.at.now += KEYS_MAX_AGE
   setup.as.options.jwksFailures = [{ status: 200 }]
   assert.ok('auth' in (await setup.verifier.verify(bearer(token))))
-  await eventually(() => setup.lines.length === 3)
+  await eventually(() => setup.lines.length === 4)
 })
 
 test('keys past their age are used while the issuer can’t be reached, for a day', async (t) => {

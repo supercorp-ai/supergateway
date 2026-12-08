@@ -945,10 +945,23 @@ test(
   },
 )
 
-// A token that expires in a few seconds, with no skew to wait out: minted
-// once the gateway is up, so a slow start can't use it up.
-const shortLived = (as: OAuthServer) =>
-  as.mint({ exp: Math.floor(Date.now() / 1000) + 4 })
+// A token that expires in ten seconds, with no skew to wait out. The first
+// token a gateway checks loads its verifier and fetches the issuer's
+// metadata and keys: a request with a long-lived one does that first, so a
+// slow runner can't spend the short one's life on it.
+const shortLived = async (as: OAuthServer, url: string) => {
+  const warm = await fetch(`${url}/warm-up`, {
+    headers: bearer(await as.mint()),
+    signal: AbortSignal.timeout(requestTimeout(10000)),
+  })
+  await warm.text()
+  assert.equal(warm.status, 404)
+  return as.mint({ exp: Math.floor(Date.now() / 1000) + 10 })
+}
+
+// The time a token stops being taken, with no skew.
+const expiryOf = (token: string) =>
+  JSON.parse(atob(token.split('.')[1])).exp * 1000
 
 test(
   'SSE: the stream ends when the token that opened it expires',
@@ -962,7 +975,7 @@ test(
         files: { ...mock, path: '/', jwt: jwtFor(as, { clockSkew: 0 }) },
       },
     })
-    const token = await shortLived(as)
+    const token = await shortLived(as, setup.url)
     const controller = new AbortController()
     t.after(() => controller.abort())
     const stream = await fetch(`${setup.url}/sse`, {
@@ -978,7 +991,7 @@ test(
       text += new TextDecoder().decode(value)
     }
     assert.match(text, /sessionId=/)
-    assert.ok(Date.now() >= JSON.parse(atob(token.split('.')[1])).exp * 1000)
+    assert.ok(Date.now() >= expiryOf(token))
     assert.ok(
       setup.lines.some((line) =>
         /The access token of session \S+ has expired: closing it/.test(line),
@@ -1000,7 +1013,7 @@ test(
         files: { ...mock, path: '/', jwt: jwtFor(as, { clockSkew: 0 }) },
       },
     })
-    const token = await shortLived(as)
+    const token = await shortLived(as, setup.url)
     const socket = new WebSocket(`${setup.url.replace('http', 'ws')}/message`, {
       headers: bearer(token),
     })
@@ -1012,7 +1025,7 @@ test(
       },
     )
     assert.deepEqual([code, reason], [1008, 'The access token has expired'])
-    assert.ok(Date.now() >= JSON.parse(atob(token.split('.')[1])).exp * 1000)
+    assert.ok(Date.now() >= expiryOf(token))
     assert.ok(
       setup.lines.some((line) =>
         /The access token of client \S+ has expired: closing its connection/.test(
@@ -1036,7 +1049,7 @@ test(
         files: { ...mock, path: '/', jwt: jwtFor(as, { clockSkew: 0 }) },
       },
     })
-    const token = await shortLived(as)
+    const token = await shortLived(as, setup.url)
     const endpoint = `${setup.url}/mcp`
     const opened = await post(endpoint, initialize(), bearer(token))
     assert.equal(opened.status, 200)
@@ -1061,5 +1074,193 @@ test(
     })
     assert.equal(again.status, 200)
     assert.ok((await messagesOf(again))[0].result.tools.length > 0)
+  },
+)
+
+test(
+  'Streamable HTTP: a long response ends when its token expires; never one an API key opened',
+  options,
+  async (t) => {
+    const as = await issuerOf(t, `${BASE}/mcp`)
+    const setup = await started(t, as, {
+      baseUrl: BASE,
+      stateful: true,
+      mcpServers: {
+        slow: {
+          command: process.execPath,
+          args: ['tests/helpers/slow-peer.mjs'],
+          path: '/',
+          apiKey: 'k',
+          jwt: jwtFor(as, { clockSkew: 0 }),
+        },
+      },
+    })
+    const endpoint = `${setup.url}/mcp`
+    const token = await shortLived(as, setup.url)
+    const controller = new AbortController()
+    t.after(() => controller.abort())
+    const open = (headers: Record<string, string>, body?: object) =>
+      fetch(endpoint, {
+        method: body ? 'POST' : 'GET',
+        signal: controller.signal,
+        headers: {
+          accept: 'application/json, text/event-stream',
+          ...(body && { 'content-type': 'application/json' }),
+          ...headers,
+        },
+        body: body && JSON.stringify(body),
+      })
+    const sessionOf = async (headers: Record<string, string>) => {
+      const opened = await post(endpoint, initialize(), headers)
+      assert.equal(opened.status, 200)
+      await opened.text()
+      return {
+        ...headers,
+        'mcp-session-id': opened.headers.get('mcp-session-id')!,
+      }
+    }
+    const slow = (id: number) => ({
+      jsonrpc: '2.0',
+      id,
+      method: 'tools/call',
+      params: { name: 'slow', arguments: { ms: 120000 } },
+    })
+    // When a response ends, or is cut: its headers may not have been sent.
+    const ending = async (response: Promise<Response>) => {
+      try {
+        const reader = (await response).body!.getReader()
+        while (!(await reader.read()).done);
+      } catch {}
+      return Date.now()
+    }
+    // Whether it ended before `ms` more have passed.
+    const endsWithin = async (ended: Promise<number>, ms: number) => {
+      let timer!: ReturnType<typeof setTimeout>
+      const late = new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), ms)
+      })
+      const result = await Promise.race([ended.then(() => true), late])
+      clearTimeout(timer)
+      return result
+    }
+    const withToken = await sessionOf(bearer(token))
+    const withKey = await sessionOf({ 'x-api-key': 'k' })
+    const streams = {
+      // A session's own stream, for what the server says unasked.
+      get: ending(open(withToken)),
+      // A call answered as events, not yet answered.
+      post: ending(open(withToken, slow(2))),
+      // A 2026-07-28 call, with no session.
+      modern: ending(
+        open(
+          {
+            ...bearer(token),
+            'mcp-protocol-version': '2026-07-28',
+            'mcp-method': 'tools/call',
+            'mcp-name': 'slow',
+          },
+          {
+            ...slow(3),
+            params: {
+              ...slow(3).params,
+              _meta: {
+                'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+                'io.modelcontextprotocol/clientInfo': {
+                  name: 'jwt',
+                  version: '1',
+                },
+                'io.modelcontextprotocol/clientCapabilities': {},
+              },
+            },
+          },
+        ),
+      ),
+    }
+    const keyed = {
+      get: ending(open(withKey)),
+      post: ending(open(withKey, slow(4))),
+    }
+    // Each ends once the token has expired, not before.
+    for (const [name, ended] of Object.entries(streams)) {
+      assert.ok(await endsWithin(ended, 45000), name)
+      assert.ok((await ended) >= expiryOf(token), name)
+    }
+    for (const [method, count] of [
+      ['GET', 1],
+      ['POST', 2],
+    ] as const)
+      assert.equal(
+        setup.lines.filter((line) =>
+          line.includes(
+            `The access token of a ${method} /mcp request has expired: closing its response`,
+          ),
+        ).length,
+        count,
+        setup.lines.join('\n'),
+      )
+    // What an API key opened goes on.
+    for (const [name, ended] of Object.entries(keyed))
+      assert.equal(await endsWithin(ended, 1000), false, name)
+  },
+)
+
+test(
+  'the hooks’ auth is read-only to TypeScript as well',
+  options,
+  async (t) => {
+    const ts = (await import('typescript')).default
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+    const { join, resolve } = await import('node:path')
+    const { tmpdir } = await import('node:os')
+    const dir = mkdtempSync(join(tmpdir(), 'auth-types-'))
+    t.after(() => {
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+      } catch {}
+    })
+    const file = join(dir, 'snippet.ts')
+    writeFileSync(
+      file,
+      [
+        "import type { SupergatewayAuth, SupergatewayOptions } from 'supergateway'",
+        'declare const auth: SupergatewayAuth',
+        "auth.principal.id = 'x'",
+        "auth.scopes.push('x')",
+        "auth.principal.claims!.sub = 'x'",
+        'export const options: SupergatewayOptions = {',
+        '  onRequest(request) {',
+        '    request.auth = undefined',
+        '  },',
+        '  serverProcess(request) {',
+        '    request.auth = undefined',
+        '  },',
+        '}',
+        'export const type: string = auth.principal.type',
+      ].join('\n'),
+    )
+    const program = ts.createProgram([file], {
+      strict: true,
+      noEmit: true,
+      module: ts.ModuleKind.NodeNext,
+      moduleResolution: ts.ModuleResolutionKind.NodeNext,
+      target: ts.ScriptTarget.ES2022,
+      skipLibCheck: true,
+      types: [],
+      paths: { supergateway: [resolve('dist/api.d.ts')] },
+    })
+    const found = ts
+      .getPreEmitDiagnostics(program)
+      .map((diagnostic) => [
+        diagnostic.file!.getLineAndCharacterOfPosition(diagnostic.start!).line,
+        diagnostic.code,
+      ])
+    // Each change refused, on its own line; nothing else.
+    assert.deepEqual(found, [
+      [2, 2540],
+      [3, 2339],
+      [4, 2542],
+      [7, 2540],
+      [10, 2540],
+    ])
   },
 )

@@ -885,28 +885,53 @@ test('the client: client_id, else azp, else none', async (t) => {
   assert.equal(await clientOf({ client_id: 7, azp: 'z' }), 'z')
 })
 
-test('a service: a token whose sub is its client_id (RFC 9068), with the id a user would have', async (t) => {
+test('a service: each issuer’s documented marker; a user otherwise; the same id either way', async (t) => {
   const setup = await setUp(t)
   const principalOf = async (changes: Record<string, unknown>) => {
     const verdict = await setup.verifier.verify(
-      bearer(await setup.as.mint(changes)),
+      bearer(await setup.as.mint({ client_id: undefined, ...changes })),
     )
     assert.ok('auth' in verdict)
     return verdict.auth.principal
   }
-  const service = await principalOf({ sub: 'bot', client_id: 'bot' })
-  assert.equal(service.type, 'service')
+  const typeOf = async (changes: Record<string, unknown>) =>
+    (await principalOf({ sub: 'bot', ...changes })).type
+  // Each marker alone.
+  for (const [issuer, marker] of [
+    ['RFC 9068', { client_id: 'bot' }],
+    ['Okta', { cid: 'bot' }],
+    ['Auth0', { gty: 'client-credentials' }],
+    ['Auth0, RFC 9068 profile', { sub: 'app1@clients', client_id: 'app1' }],
+    ['Entra', { idtyp: 'app' }],
+    ['Entra, without idtyp', { oid: 'bot' }],
+  ] as const)
+    assert.equal(await typeOf(marker), 'service', issuer)
+  // A user's token, as each of them issues one: the client it was issued
+  // to (`azp`, `client_id`, `cid`), its grant, its object id, all another
+  // than its subject.
+  for (const [issuer, claims] of [
+    ['none', {}],
+    ['OpenID Connect', { azp: 'app1' }],
+    ['RFC 9068', { client_id: 'app1' }],
+    ['Okta', { cid: 'app1', uid: 'bot' }],
+    ['Auth0', { gty: 'password', azp: 'app1' }],
+    ['Auth0, RFC 9068 profile', { client_id: 'app1', sub: 'auth0|1' }],
+    [
+      'Auth0, a client named as the user is',
+      { client_id: 'auth0', sub: 'auth0@client' },
+    ],
+    ['Entra', { azp: 'app1', oid: 'object-1', idtyp: 'user' }],
+    ['no client, a subject that looks like one', { sub: 'undefined@clients' }],
+  ] as const)
+    assert.equal(await typeOf(claims), 'user', issuer)
+  assert.equal(await typeOf({ azp: 'bot' }), 'user', 'azp is never a marker')
   // Whatever the type, one issuer and subject are one id: a claim that
   // changes never changes who someone is.
-  const asUser = await principalOf({ sub: 'bot', client_id: 'other' })
-  assert.equal(asUser.type, 'user')
-  assert.equal(service.id, asUser.id)
+  const service = await principalOf({ sub: 'bot', cid: 'bot' })
+  const user = await principalOf({ sub: 'bot' })
+  assert.deepEqual([service.type, user.type], ['service', 'user'])
+  assert.equal(service.id, user.id)
   assert.match(service.id, /^user:[0-9a-f]{64}$/)
-  // azp is the client a user signed in to; only client_id says it is one.
-  assert.equal(
-    (await principalOf({ sub: 'bot', client_id: undefined, azp: 'bot' })).type,
-    'user',
-  )
 })
 
 test('no refusal says anything of the token itself', async (t) => {

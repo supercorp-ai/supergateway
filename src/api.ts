@@ -171,11 +171,12 @@ export type SupergatewayJwtConfig = JwtSettings
 /**
  * Who sent a request, when its access token let it in (`jwt`): the
  * principal, the token's scopes, and the client it was issued to. A request
- * an API key let in has none.
+ * an API key let in has none. Read-only, and frozen all the way down: who
+ * sent a request is the gateway's to say, and no hook can change it.
  */
 export type SupergatewayAuth = InboundAuth
 
-/** The user a valid access token is for: see `SupergatewayAuth`. */
+/** Who a valid access token is for: see `SupergatewayAuth`. */
 export type SupergatewayPrincipal = Principal
 
 /** One entry of `mcpServers`: a server, or several combined on one URL. */
@@ -245,8 +246,8 @@ export interface SupergatewayHooks {
     path: string
     headers: Record<string, string | string[] | undefined>
     remoteAddress: string | undefined
-    /** With `jwt`: who sent it, if its access token is valid. */
-    auth?: SupergatewayAuth
+    /** With `jwt`: who sent it, if its access token is valid; read-only. */
+    readonly auth?: SupergatewayAuth
   }): SupergatewayVerdict | Promise<SupergatewayVerdict>
   /**
    * Every JSON-RPC message between a client and a server, both ways, as the
@@ -305,8 +306,8 @@ export interface SupergatewayHooks {
     path: string
     headers: Record<string, string | string[] | undefined>
     remoteAddress: string | undefined
-    /** With `jwt`: who sent it, if its access token is valid. */
-    auth?: SupergatewayAuth
+    /** With `jwt`: who sent it, if its access token is valid; read-only. */
+    readonly auth?: SupergatewayAuth
   }): { env?: Record<string, string>; key?: string } | void
 }
 

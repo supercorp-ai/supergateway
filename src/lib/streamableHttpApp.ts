@@ -7,6 +7,7 @@ import { jsonBodyErrors } from './jsonBodyErrors.js'
 import {
   type JwtGuard,
   corsOptionsOf,
+  endAtExpiry,
   requireAuth,
   serveMetadata,
 } from './inboundAuth.js'
@@ -78,6 +79,7 @@ export function streamableHttpApp(
   // After CORS and the health endpoints, which stay open; before POST, GET
   // and DELETE on the path, modern 2026-07-28 requests included.
   app.use(requireAuth(apiKeys, guard, logger))
+  if (guard) app.use(endAtExpiry(logger))
   if (guarded) app.use(parseJson)
   return app
 }

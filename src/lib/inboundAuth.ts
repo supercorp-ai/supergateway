@@ -48,12 +48,13 @@ export interface InboundJwt {
 /**
  * What a passed check tells the library's hooks: who, with which scopes,
  * through which client. Set only for a request a token let in; one an API
- * key let in has none in this version (keys have no names yet).
+ * key let in has none in this version (keys have no names yet). Read-only:
+ * a hook is given it frozen, all the way down.
  */
 export interface InboundAuth {
-  principal: Principal
-  scopes: string[]
-  clientId?: string
+  readonly principal: Principal
+  readonly scopes: readonly string[]
+  readonly clientId?: string
 }
 
 // The path every resource's metadata is under (RFC 9728 §3).
@@ -278,6 +279,27 @@ export function onExpiry(request: object, expired: () => void) {
   wait()
   return () => clearTimeout(timer)
 }
+
+/**
+ * Ends a Streamable HTTP response a token let in when the token expires,
+ * the skew past: a session's GET stream, a POST answered with events, a
+ * 2026-07-28 stream, any of which can outlast it. One an API key let in,
+ * or that ends first, never.
+ */
+export const endAtExpiry =
+  (logger: Logger): RequestHandler =>
+  (req, res, next) => {
+    res.on(
+      'close',
+      onExpiry(req, () => {
+        logger.info(
+          `The access token of a ${req.method} ${req.path} request has expired: closing its response`,
+        )
+        res.destroy()
+      }),
+    )
+    next()
+  }
 
 /**
  * A server's CORS options: with `jwt`, a browser client may read the

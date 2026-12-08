@@ -312,8 +312,7 @@ export class JwtVerifier {
       auth: {
         principal: {
           id: userId(payload.iss!, payload.sub!),
-          // RFC 9068 §2.2: a token with no user names its client as `sub`.
-          type: payload.sub === payload.client_id ? 'service' : 'user',
+          type: isService(payload) ? 'service' : 'user',
           issuer: payload.iss!,
           subject: payload.sub!,
           claims: payload,
@@ -337,6 +336,38 @@ export function bearerOf(authorization: string | undefined) {
   )
   if (!match || match[1].toLowerCase() !== 'bearer') return undefined
   return (match[2] ?? '').trim() || undefined
+}
+
+/**
+ * Whether a token is one a client got for itself, with no user (a client
+ * credentials grant), as each issuer documents marking one: each a claim of
+ * the signed token, so no client can forge it. A hint, not a check: an
+ * issuer not known here gives `user`. Keycloak is not among them: it marks
+ * a service account only by convention (a `service-account-` user name).
+ */
+function isService(payload: JWTPayload) {
+  const { sub, client_id } = payload
+  return (
+    // RFC 9068 §2.2: "the value of 'sub' SHOULD correspond to an identifier
+    // the authorization server uses to indicate the client application".
+    client_id === sub ||
+    // Okta: `cid` is "Client ID of the client that requested the access
+    // token", and a client credentials token's `sub` is that client ID.
+    // developer.okta.com/docs/api/openapi/okta-oauth/guides/overview
+    payload.cid === sub ||
+    // Auth0's own profile: `gty`, the grant type. Its RFC 9068 profile has
+    // no `gty`, and for a client credentials token `sub` is the client ID
+    // with "@clients". auth0.com/docs/secure/tokens/access-tokens/access-token-profiles
+    payload.gty === 'client-credentials' ||
+    (typeof client_id === 'string' && sub === `${client_id}@clients`) ||
+    // Entra: `idtyp` "is `app` when the token is an app-only token", where
+    // the API asked for it; without it, Microsoft's own check: `oid` (the
+    // caller) is `sub` only in an app-only token, a user's `sub` being
+    // pairwise. learn.microsoft.com/entra/identity-platform/optional-claims-reference,
+    // learn.microsoft.com/entra/identity-platform/scenario-protected-web-api-verification-scope-app-roles
+    payload.idtyp === 'app' ||
+    payload.oid === sub
+  )
 }
 
 // Scopes as RFC 9068 (`scope`, space-separated) or Entra (`scp`) say them.

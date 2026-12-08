@@ -6,9 +6,7 @@ import { createHash } from 'node:crypto'
  * the same user arriving with another kind of token later keeps it. Never
  * an email, a session id or a token.
  *
- * `type` says what kind of principal: `service` for a token a client got
- * for itself, with no user (its `sub` is its `client_id`, RFC 9068 §2.2),
- * else `user`. `anonymous` is reserved: no version gives it yet.
+ * The gateway's to say: a hook is given it frozen, and can't change it.
  */
 export interface Principal {
   /**
@@ -16,14 +14,21 @@ export interface Principal {
    * a claim that changes never changes who someone is. Its prefix names how
    * it was made (see userId), not the type.
    */
-  id: string
-  type: 'user' | 'service' | 'anonymous'
+  readonly id: string
+  /**
+   * A hint, best effort: `service` for a token a client got for itself, with
+   * no user, as the issuers this version knows mark one; else `user`. Later
+   * versions may recognize more issuers' markers, and add types
+   * (`anonymous` is reserved), so a hook should treat a type it doesn't
+   * know as no one in particular, and never decide access by it alone.
+   */
+  readonly type: 'user' | 'service' | 'anonymous' | (string & {})
   /** The token's `iss`. */
-  issuer: string
+  readonly issuer: string
   /** Its `sub`: unique only per issuer. */
-  subject: string
+  readonly subject: string
   /** The token's claims, as verified. */
-  claims?: Record<string, unknown>
+  readonly claims?: Readonly<Record<string, unknown>>
 }
 
 /**

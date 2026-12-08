@@ -284,15 +284,6 @@ test(
   },
 )
 
-test('a command line it does not take exits 1 with how to use it', async (t) => {
-  const child = cli(t, ['logout', '--stdio', 'node server.js'])
-  assert.equal(await child.exited, 1)
-  assert.match(
-    child.stderr(),
-    /^Error: Unknown option --stdio\n\nUsage:\n {2}supergateway login /,
-  )
-})
-
 test('login or logout anywhere but first is a stray argument, warned about and ignored, as before', async (t) => {
   for (const word of ['login', 'logout']) {
     const child = spawn(
@@ -314,4 +305,63 @@ test('login or logout anywhere but first is a stray argument, warned about and i
       mcpServers: { default: { stdio: 'node x.js', path: '/' } },
     })
   }
+})
+
+// The same command line run to its end: how it exited and all it wrote.
+const ran = async (args: string[]) => {
+  const child = spawn(process.execPath, ['dist/index.js', ...args], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  let stdout = ''
+  let stderr = ''
+  child.stdout.on('data', (chunk) => (stdout += chunk))
+  child.stderr.on('data', (chunk) => (stderr += chunk))
+  const code = await new Promise((resolve) => child.on('exit', resolve))
+  return { code, stdout, stderr }
+}
+
+test('login or logout first, with an option only the gateway takes, is the gateway’s command line as before', async (t) => {
+  const setup = await setUp(t)
+  for (const word of ['login', 'logout'])
+    for (const rest of [
+      ['--stdio', 'node x.js', '--printConfig'],
+      // --config is both commands'; --port only the gateway's.
+      ['--config', setup.config, '--port', '0', '--printConfig'],
+      ['--config', setup.config, '-p', '0', '--printConfig'],
+      // Two names are not one login.
+      ['remote', 'other', '--config', setup.config, '--printConfig'],
+    ]) {
+      const first = await ran([word, ...rest])
+      const last = await ran([...rest, word])
+      // As it always ran: the word a stray argument, warned about (in the
+      // order the arguments came).
+      const lines = (run: { stderr: string }) => run.stderr.split('\n').sort()
+      assert.deepEqual(
+        [first.code, first.stdout, lines(first)],
+        [last.code, last.stdout, lines(last)],
+        [word, ...rest].join(' '),
+      )
+      assert.match(
+        first.stderr,
+        new RegExp(`Ignored unexpected argument ${word} `),
+      )
+      assert.ok(first.stdout.startsWith('{'), first.stderr)
+    }
+  // Only its own options (and at most one name): the command.
+  const command = await ran([
+    'logout',
+    '--config',
+    setup.config,
+    '--prune',
+    '--tokenDir',
+    setup.tokens,
+  ])
+  assert.equal(command.code, 0, command.stderr)
+  assert.doesNotMatch(command.stderr, /Ignored/)
+  const help = await ran(['login', '-h'])
+  assert.equal(help.code, 0)
+  assert.match(help.stderr, /^Usage:\n {2}supergateway login /)
+  const usage = await ran(['login', '--no-browser', '--config', setup.config])
+  assert.equal(usage.code, 1)
+  assert.match(usage.stderr, /^Error: login takes one server: /)
 })

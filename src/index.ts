@@ -26,17 +26,18 @@ import { hideBin } from 'yargs/helpers'
 import { parseCli, unknownArguments } from './cli.js'
 import { getLogger } from './lib/getLogger.js'
 import { invocation } from './invocation.js'
+import { isLoginCommand } from './loginArguments.js'
 import { type Host, isOnStdio, launch, prepare } from './launch.js'
 import { exitWithError } from './exits.js'
 import { watchProcess } from './lib/exitWithProcess.js'
 import { onSignals, requestShutdown } from './lib/onSignals.js'
 
 /**
- * `supergateway login …` and `supergateway logout …`. Only as the first
- * argument: anywhere else a stray `login` is warned about and ignored, as
- * before. Its locks are let go on the way out, as the gateway's are: the
- * process exits through `process.exit`, after a signal too. A first signal
- * cancels a login under way; a second does not wait for it.
+ * `supergateway login …` and `supergateway logout …` (isLoginCommand says
+ * when a command line is one). Its locks are let go on the way out, as the
+ * gateway's are: the process exits through `process.exit`, after a signal
+ * too. A first signal cancels a login under way; a second does not wait for
+ * it.
  */
 async function account(args: string[]) {
   const { runLoginCommand } = await import('./loginCommand.js')
@@ -64,7 +65,7 @@ async function account(args: string[]) {
 
 async function main() {
   const args = hideBin(process.argv)
-  if (args[0] === 'login' || args[0] === 'logout') return account(args)
+  if (isLoginCommand(args)) return account(args)
   const cli = parseCli(args)
   const cliLogger = getLogger({
     logLevel: cli.logLevel,

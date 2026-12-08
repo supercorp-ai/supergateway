@@ -1,11 +1,11 @@
 import { resolve } from 'node:path'
 import { createInterface } from 'node:readline'
-import { Parser } from 'yargs/helpers'
 import type { Readable } from 'node:stream'
 import { cliForEntry, type EntryOAuth } from './config/cliForEntry.js'
 import { loadConfig, type Config } from './config/configFile.js'
 import { mergeOAuth } from './config/oauthSettings.js'
 import { parseCli } from './cli.js'
+import { parseLoginArguments, unknownLoginOptions } from './loginArguments.js'
 import { headers as headersOf } from './lib/headers.js'
 import { authServerAt, covers } from './lib/oauthDiscovery.js'
 import type { GrantValue } from './lib/oauthGrant.js'
@@ -83,11 +83,6 @@ top-level "oauth" settings, if a file is given.
   --prune       logout: remove the logins of every server not in the file
 `
 
-const OPTIONS = {
-  string: ['config', 'tokenDir'],
-  boolean: ['noBrowser', 'deviceCode', 'prune', 'help'],
-}
-
 /** Runs `login` or `logout` (`args[0]`), and says how it ended. */
 export async function runLoginCommand(
   args: string[],
@@ -95,18 +90,10 @@ export async function runLoginCommand(
 ): Promise<number> {
   const [command, ...rest] = args
   const say = (line: string) => io.stderr.write(`${line}\n`)
-  // `--no-browser` is `--noBrowser`, not "browser: false".
-  const parsed = Parser(rest, {
-    ...OPTIONS,
-    alias: { help: ['h'] },
-    configuration: {
-      'strip-dashed': true,
-      'strip-aliased': true,
-      'boolean-negation': false,
-    },
-  })
-  const known = new Set(['_', ...OPTIONS.string, ...OPTIONS.boolean])
-  const unknown = Object.keys(parsed).filter((key) => !known.has(key))
+  const parsed = parseLoginArguments(rest)
+  // Only when called directly: from the CLI, another option makes it the
+  // gateway's command line (isLoginCommand).
+  const unknown = unknownLoginOptions(parsed)
   const loginOnly = ['noBrowser', 'deviceCode'].filter(
     (key) => command === 'logout' && parsed[key] !== undefined,
   )

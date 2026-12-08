@@ -1,0 +1,42 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { isLoginCommand } from '../src/loginArguments.js'
+
+test('login or logout is the command only first, and with nothing after it the command does not take', () => {
+  const command = [
+    ['login'],
+    ['logout'],
+    ['login', 'remote'],
+    ['login', 'https://r.example/mcp', '--config', 'f.json'],
+    ['login', 'x', '--config', 'f'],
+    ['login', 'x', '--noBrowser', '--deviceCode', '--tokenDir', 'd'],
+    ['login', 'x', '--no-browser', '--device-code', '--token-dir=d'],
+    ['logout', '--prune', '--config', 'f'],
+    ['login', '-h'],
+    ['login', '--help'],
+    // Taken by the command, which says what is wrong with it.
+    ['logout', 'x', '--noBrowser'],
+    ['login', '--prune'],
+  ]
+  const gateway = [
+    [],
+    ['--stdio', 'node x.js', 'login'],
+    ['remote', 'login'],
+    ['Login', 'x'],
+    // An option only the gateway takes, however spelled.
+    ['login', '--stdio', 'node x.js'],
+    ['logout', '--sse', 'https://r.example/sse'],
+    ['login', '--config', 'f', '--port', '0'],
+    ['login', 'x', '--config', 'f', '-p', '0'],
+    ['login', 'x', '--outputTransport', 'sse'],
+    ['login', 'x', '--printConfig'],
+    ['login', 'x', '--browser'],
+    // More than one name.
+    ['login', 'a', 'b'],
+    ['login', 'a', '--', 'b'],
+  ]
+  for (const args of command)
+    assert.equal(isLoginCommand(args), true, args.join(' '))
+  for (const args of gateway)
+    assert.equal(isLoginCommand(args), false, args.join(' '))
+})

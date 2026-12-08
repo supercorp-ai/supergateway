@@ -33,7 +33,13 @@ import express from 'express'
 import { escapeSseJsonSeparators } from '../lib/escapeSseJsonSeparators.js'
 import bodyParser from 'body-parser'
 import { setResponseHeaders } from '../lib/headers.js'
-import { requireApiKey } from '../lib/apiKey.js'
+import {
+  type InboundJwt,
+  guardedMount,
+  jwtGuardOf,
+  requireAuth,
+  serveMetadata,
+} from '../lib/inboundAuth.js'
 import { refuseRebinding } from '../lib/browserGuard.js'
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
@@ -51,6 +57,8 @@ interface StdioToSseOptions extends ListenerOptions {
   headers: Record<string, string>
   // The keys a client must present; none, or left out, means no check.
   apiKeys?: string[]
+  /** The access tokens a client may present instead, from a `jwt`. */
+  jwt?: InboundJwt
   /** A config file's limits on the entry's URL. */
   limits?: UrlLimits
 }
@@ -95,9 +103,11 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
     healthCheck,
     headers,
     apiKeys = [],
+    jwt,
     path = '/',
     limits = {},
   } = args
+  const guard = jwtGuardOf(apiKeys, jwt, logger)
 
   announceGateway(logger, {
     headers,
@@ -113,6 +123,7 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
     healthEndpoints,
     healthCheck,
     apiKeys,
+    jwt,
   })
 
   const children = new OwnedChildProcesses(logger, args.hooks?.processExit)
@@ -147,7 +158,8 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
 
   const app = express()
   // First: a page reaching this machine by DNS rebinding gets nothing.
-  app.use(refuseRebinding({ cors: corsOrigin, baseUrl, apiKeys, logger }))
+  app.use(refuseRebinding({ cors: corsOrigin, baseUrl, apiKeys, jwt, logger }))
+  serveMetadata(app, jwt)
   app.use((_req, res, next) => {
     escapeSseJsonSeparators(res)
     next()
@@ -170,7 +182,7 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
 
   // After CORS and the health endpoints, which stay open; before the stream
   // and the message endpoint.
-  app.use(requireApiKey(apiKeys, logger))
+  app.use(requireAuth(apiKeys, guard, logger))
 
   // A new connection's transport and the session's own `Server`, connected; or
   // nothing, when either failed or the client was gone before it finished.
@@ -270,7 +282,7 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
 
     const session = sessions.get(sessionId)
     // A session is stored with its transport, and kept only while it is
-    // open; another key's is not this client's to use.
+    // open; another key's or user's is not this client's to use.
     if (session && belongs(session.transport, req)) {
       logger.info(`POST to SSE transport (session ${sessionId})`)
       await session.transport.handlePostMessage(req, res)
@@ -292,5 +304,6 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
       )
     },
     close: () => children.close(),
+    ...guardedMount(guard),
   }
 }

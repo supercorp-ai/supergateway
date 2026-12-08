@@ -37,6 +37,9 @@ import type {
   ServerHooks,
 } from './lib/hooks.js'
 import type { OAuthSettings } from './config/oauthSettings.js'
+import type { JwtSettings } from './config/jwtSettings.js'
+import type { InboundAuth } from './lib/inboundAuth.js'
+import type { Principal } from './lib/principal.js'
 import { streamableHttpToStdio as streamableHttpBridge } from './gateways/streamableHttpToStdio.js'
 import { sseToStdio as sseBridge } from './gateways/sseToStdio.js'
 import type { Logger } from './types.js'
@@ -110,6 +113,8 @@ export interface SupergatewayEndpointConfig
   oauth2Bearer?: string
   apiKey?: string | string[]
   apiKeyFile?: string
+  /** The access tokens clients may present instead: see `SupergatewayJwtConfig`. */
+  jwt?: SupergatewayJwtConfig
   stateful?: boolean
   sessionTimeout?: number
   protocolVersion?: string
@@ -155,6 +160,23 @@ export interface SupergatewayServerSource extends SupergatewayProcessConfig {
  * at the top level for every one): see the README's "Signing in".
  */
 export type SupergatewayOAuthConfig = OAuthSettings
+
+/**
+ * Which OAuth access tokens (JWTs) a server takes from its clients, as an
+ * OAuth protected resource: on a listening entry, or at the top level for
+ * every one.
+ */
+export type SupergatewayJwtConfig = JwtSettings
+
+/**
+ * Who sent a request, when its access token let it in (`jwt`): the
+ * principal, the token's scopes, and the client it was issued to. A request
+ * an API key let in has none.
+ */
+export type SupergatewayAuth = InboundAuth
+
+/** The user a valid access token is for: see `SupergatewayAuth`. */
+export type SupergatewayPrincipal = Principal
 
 /** One entry of `mcpServers`: a server, or several combined on one URL. */
 export interface SupergatewayServerConfig
@@ -223,6 +245,8 @@ export interface SupergatewayHooks {
     path: string
     headers: Record<string, string | string[] | undefined>
     remoteAddress: string | undefined
+    /** With `jwt`: who sent it, if its access token is valid. */
+    auth?: SupergatewayAuth
   }): SupergatewayVerdict | Promise<SupergatewayVerdict>
   /**
    * Every JSON-RPC message between a client and a server, both ways, as the
@@ -281,6 +305,8 @@ export interface SupergatewayHooks {
     path: string
     headers: Record<string, string | string[] | undefined>
     remoteAddress: string | undefined
+    /** With `jwt`: who sent it, if its access token is valid. */
+    auth?: SupergatewayAuth
   }): { env?: Record<string, string>; key?: string } | void
 }
 

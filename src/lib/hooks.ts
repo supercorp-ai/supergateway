@@ -9,6 +9,7 @@ import type { Mount } from './serve.js'
 import type { ServerSource } from './serverSource.js'
 import type { LoginEvent } from './loginDenial.js'
 import { withEnv } from './childCommand.js'
+import { type InboundAuth, authOf } from './inboundAuth.js'
 
 /**
  * The library's hooks, as one server sees them: bound to its name, with the
@@ -101,8 +102,12 @@ const sourceFor = (source: ServerSource, client: Client): ServerSource => {
   return source
 }
 
-// Who owns a session, by the partition of the client that opened it.
+// Who owns a session: the partition of the client that opened it, and,
+// with `jwt`, the principal whose token it opened it with.
 const owners = new WeakMap<object, string>()
+
+const ownerOf = (request: object) =>
+  JSON.stringify([partitionOf(request), authOf(request)?.principal.id ?? ''])
 
 /** A request's partition: '' unless the serverProcess hook chose one. */
 export const partitionOf = (request: object) =>
@@ -113,19 +118,20 @@ export const partitionOf = (request: object) =>
  * a kept 2026-07-28 child) is the client of `request`'s.
  */
 export const claim = (session: object, request: object) => {
-  owners.set(session, partitionOf(request))
+  owners.set(session, ownerOf(request))
 }
 
 /**
  * Whether `request` may use `session`: only a client of the partition that
- * opened it. Someone who learns another key's session id is told it does
- * not exist, as for any id that doesn't. Without the hook, everyone is in
- * one partition, as always.
+ * opened it, with a token for the same principal if it opened it with one.
+ * Someone who learns another key's or user's session id is told it does
+ * not exist, as for any id that doesn't. Without the hook or `jwt`,
+ * everyone is in one partition, as always.
  */
 export const belongs = (session: object, request: object) =>
   // Every session is claimed before its id is out; one that somehow is not
   // belongs to no one.
-  owners.get(session) === partitionOf(request)
+  owners.get(session) === ownerOf(request)
 
 /**
  * The server as a process for this request's client starts it: `source`
@@ -146,6 +152,8 @@ export interface HookRequest {
   path: string
   headers: IncomingMessage['headers']
   remoteAddress: string | undefined
+  /** With `jwt`: who sent it, if its access token is valid. */
+  auth?: InboundAuth
 }
 
 /** Why a request or message is refused, as the client is told. */
@@ -284,12 +292,16 @@ export class HookedModernChild implements ModernChild {
   }
 }
 
-const requestOf = (req: IncomingMessage): HookRequest => ({
+const requestOf = (
+  req: IncomingMessage,
+  auth: InboundAuth | undefined,
+): HookRequest => ({
   method: req.method!,
   path: req.url!.split('?')[0],
-  // A copy: what a hook does with it never changes the request.
+  // Copies: what a hook does with them never changes the request.
   headers: structuredClone(req.headers),
   remoteAddress: req.socket.remoteAddress,
+  ...(auth && { auth: structuredClone(auth) }),
 })
 
 // What a refused request is answered: JSON-RPC, as the gateway's own refusals.
@@ -302,7 +314,10 @@ const refusalBody = (refusal: Refusal) =>
 
 /**
  * A mount whose requests pass the `request` hook first: its HTTP requests,
- * and its WebSocket upgrades, which never reach its app.
+ * and its WebSocket upgrades, which never reach its app. With `jwt`, the
+ * token is checked first, so the hooks know who sent it; a request it
+ * doesn't let in still reaches them, as one without its API key does, and
+ * is refused after, by the mount.
  */
 export function hookedMount(
   mount: Mount,
@@ -310,14 +325,21 @@ export function hookedMount(
   /** Its health endpoints, never shown to the hooks: probes aren't clients. */
   healthEndpoints: string[],
 ): Mount {
+  // Nor is a client's reading of its resource metadata, public and the
+  // gateway's own: a hook that refuses what has no token would hide it.
+  const open = (req: express.Request) =>
+    (req.method === 'GET' && healthEndpoints.includes(req.path)) ||
+    ((req.method === 'GET' || req.method === 'OPTIONS') &&
+      mount.metadataPaths?.includes(req.path))
   // Whether the request goes on: refused by the request hook, or by a
   // serverProcess hook that failed; otherwise its answer is kept for it.
   const check = async (req: IncomingMessage) => {
-    const asked = requestOf(req)
-    const refusal = await request(asked)
+    const auth = await mount.authenticate?.(req)
+    const refusal = await request(requestOf(req, auth))
     if (refusal || !serverProcess) return refusal
     try {
-      const choice = serverProcess(asked)
+      // Its own copy: what the request hook did to its own is not this one's.
+      const choice = serverProcess(requestOf(req, auth))
       const client = choice && clientOf(choice)
       if (client) clients.set(req, client)
       return undefined
@@ -330,7 +352,7 @@ export function hookedMount(
   }
   const app = express()
   app.use((req, res, next) => {
-    if (req.method === 'GET' && healthEndpoints.includes(req.path)) {
+    if (open(req)) {
       void mount.app(req, res, next)
       return
     }

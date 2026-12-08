@@ -11,6 +11,7 @@ import type { ProcessOptions } from './configTypes.js'
 import { PROCESS_KEYS } from './configKeys.js'
 import { processSettings, URL_SETTINGS } from './configProcesses.js'
 import type { OAuthBlock } from './oauthSettings.js'
+import type { JwtSettings } from './jwtSettings.js'
 
 /**
  * The command line one entry is equivalent to, and how to start its server.
@@ -36,6 +37,8 @@ export function cliForEntry(
   limits?: UrlLimits
   /** How to sign in to its remote server: only a file gives this. */
   oauth?: EntryOAuth
+  /** The access tokens its clients may present: only a file gives these. */
+  jwt?: JwtSettings
 } {
   const { gateway, defaults } = config
   const pick = <K extends keyof EndpointOptions>(key: K) =>
@@ -103,6 +106,7 @@ export function cliForEntry(
   flag('protocolVersion', pick('protocolVersion'))
   // Only a file renames tools: there is no flag to carry it.
   const toolNames = pick('toolNames')
+  const jwt = pick('jwt')
   const top = processOptions(defaults)
   const limits = urlLimits(entry, defaults)
   return {
@@ -127,6 +131,7 @@ export function cliForEntry(
               )),
         }),
     ...(toolNames ? { toolNames } : {}),
+    ...(jwt && { jwt }),
     ...nonEmpty('limits', limits),
     ...(entry.oauth && {
       oauth: { ...entry.oauth, server: entry.name, tokenDir: gateway.tokenDir },

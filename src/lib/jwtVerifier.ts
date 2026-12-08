@@ -1,0 +1,353 @@
+import {
+  createLocalJWKSet,
+  decodeJwt,
+  decodeProtectedHeader,
+  errors,
+  jwtVerify,
+  type JSONWebKeySet,
+  type JWTPayload,
+} from 'jose'
+import type { Logger } from '../types.js'
+import type { InboundJwt, Refusal, TokenVerdict } from './inboundAuth.js'
+import { getJson } from './oauthHttp.js'
+import { authServerMetadata, sameIssuer } from './oauthDiscovery.js'
+import { userId } from './principal.js'
+
+/**
+ * Checks the access tokens a `jwt` server is sent, with `jose`, loaded only
+ * when one is configured. A token passes only if every check does:
+ *
+ * - a JWT, of a sane size, signed with an allowed asymmetric algorithm by a
+ *   key the issuer publishes (never a key the token carries or points at);
+ * - from a configured issuer (`iss`, compared as discovery compares, a
+ *   trailing slash aside), for this server (`aud`), with an expiry (`exp`)
+ *   that has not passed, not before its `nbf` or issued in the future (each
+ *   within `clockSkew`), naming a subject (`sub`);
+ * - with every required scope (else 403 `insufficient_scope`, so the client
+ *   can ask for more).
+ *
+ * When the issuer's keys can't be had, the answer is 503, not 401: a 401
+ * tells clients to throw away tokens that may be good and sign in again.
+ */
+
+/** The longest token looked at; Node refuses headers past 16 KiB anyway. */
+export const MAX_TOKEN = 8192
+/** ms a fetched key set is used before it is fetched again. */
+export const KEYS_MAX_AGE = 600000
+/** ms between fetches for a key not in the set (RFC 7517 rotation). */
+export const KEYS_COOLDOWN = 30000
+/** ms between attempts while no keys have been had at all. */
+export const KEYS_RETRY = 5000
+/** ms keys may be used past their age while the issuer can't be reached. */
+export const KEYS_STALE = 86400000
+/** Seconds a client is told to wait when keys can't be had. */
+export const RETRY_AFTER = 30
+
+// Three base64url parts, the signature never empty: anything else is no
+// signed JWT (an opaque token, a key, a JWE), and costs no key fetch.
+const COMPACT = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/
+
+const invalid = (reason: string): { refusal: Refusal } => ({
+  refusal: { status: 401, error: 'invalid_token', reason },
+})
+
+const unavailable = (reason: string): { refusal: Refusal } => ({
+  refusal: { status: 503, reason, retryAfter: RETRY_AFTER },
+})
+
+/** A key set could not be had, and none is kept that may still be used. */
+class KeysUnavailable extends Error {}
+
+/** A token refused by a check of ours, for the reason given. */
+class Refused extends Error {}
+
+type Keys = ReturnType<typeof createLocalJWKSet>
+
+/**
+ * One issuer's published keys (JWKS), fetched as every OAuth request is
+ * (oauthHttp.ts), and kept per URL.
+ */
+class KeySet {
+  private keys?: { set: Keys; at: number }
+  private tried = -Infinity
+  private fetching?: Promise<void>
+  /** Why the last fetch failed; undefined after one that worked. */
+  failure?: string
+
+  constructor(
+    private readonly url: URL,
+    private readonly logger: Logger,
+  ) {}
+
+  /**
+   * The keys to check with: fetched again when older than their age, or
+   * when a token names a key not among them (`unknown`), but never sooner
+   * than the cooldown since the last try, however many tokens ask; kept
+   * past their age while fetching fails, for a day.
+   */
+  async lookup(now: number, unknown = false): Promise<Keys> {
+    const fresh = this.keys && now - this.keys.at < KEYS_MAX_AGE
+    const wait = this.keys ? KEYS_COOLDOWN : KEYS_RETRY
+    if ((!fresh || unknown) && now - this.tried >= wait) {
+      this.tried = now
+      this.fetching ??= this.fetch(now).finally(() => {
+        this.fetching = undefined
+      })
+    }
+    await this.fetching
+    // Only after a fetch that failed: one is always tried without keys, and
+    // keys a day old are always past the cooldown.
+    if (!this.keys || now - this.keys.at >= KEYS_STALE)
+      throw new KeysUnavailable(this.failure!)
+    return this.keys.set
+  }
+
+  private async fetch(now: number) {
+    try {
+      const answer = await getJson(this.url, 'JWKS')
+      if (answer.status !== 200 || !Array.isArray(answer.body?.keys))
+        throw new Error(`it answered ${answer.status} without a key set`)
+      this.keys = {
+        set: createLocalJWKSet(answer.body as unknown as JSONWebKeySet),
+        at: now,
+      }
+      this.failure = undefined
+    } catch (error) {
+      const failure = (error as Error).message
+      // Said once until it changes or a fetch works: not per request.
+      if (failure !== this.failure)
+        this.logger.error(
+          `Could not fetch the keys to check access tokens with from ${this.url.href}: ${failure}`,
+        )
+      this.failure = failure
+    }
+  }
+}
+
+/** One server's check, with the keys it has fetched. */
+export class JwtVerifier {
+  // Key sets by URL, and each issuer's key set URL as its metadata says,
+  // once found (a new jwks_uri is rare enough to take a restart), with the
+  // last failure to find it, said once.
+  private readonly keySets = new Map<string, KeySet>()
+  private readonly issuerKeys = new Map<
+    string,
+    { found: Promise<URL>; failedAt: number }
+  >()
+  private readonly told = new Map<string, string>()
+
+  constructor(
+    private readonly jwt: InboundJwt,
+    private readonly logger: Logger,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  async verify(authorization: string | undefined): Promise<TokenVerdict> {
+    const token = bearerOf(authorization)
+    // No token: the challenge alone, which says where to get one.
+    if (token === undefined)
+      return { refusal: { status: 401, reason: 'no access token was sent' } }
+    if (token.length > MAX_TOKEN) return invalid('the token is too long')
+    let header: ReturnType<typeof decodeProtectedHeader>
+    let claims: JWTPayload
+    try {
+      if (!COMPACT.test(token)) throw new Error()
+      header = decodeProtectedHeader(token)
+      claims = decodeJwt(token)
+    } catch {
+      return invalid('the token is not a signed JWT')
+    }
+    // Checked before any key is fetched for it: what is plainly not for
+    // this server costs nothing more.
+    if (
+      typeof header.alg !== 'string' ||
+      !this.jwt.algorithms.includes(header.alg)
+    )
+      return invalid('the token is signed with an algorithm not accepted')
+    const iss = claims.iss
+    const issuer =
+      typeof iss === 'string'
+        ? this.jwt.issuers.find((one) => sameIssuer(one, iss))
+        : undefined
+    if (issuer === undefined)
+      return invalid('the token is from an issuer not accepted')
+    if (!this.forUs(claims.aud))
+      return invalid('the token is not for this server')
+    const now = this.now()
+    let set: KeySet
+    let payload: JWTPayload
+    try {
+      set = await this.keySet(issuer, now)
+      payload = await this.checked(token, await set.lookup(now), now)
+    } catch (error) {
+      if (error instanceof KeysUnavailable)
+        return unavailable(`the issuer's keys can't be had: ${error.message}`)
+      if (!(error instanceof errors.JWKSNoMatchingKey))
+        return invalid(said(error))
+      // A key not seen yet, as when the issuer rotates: fetched once more.
+      try {
+        payload = await this.checked(token, await set!.lookup(now, true), now)
+      } catch (again) {
+        // The keys found a moment ago are still there: only the fetch for
+        // the new one can have failed, and then the key may well be good.
+        if (set!.failure !== undefined)
+          return unavailable(
+            `the token is signed with a key not yet seen, and the issuer's keys can't be had: ${set!.failure}`,
+          )
+        return invalid(said(again))
+      }
+    }
+    return this.passed(payload)
+  }
+
+  // Whether the token is for one of the audiences, as `aud` may say it.
+  private forUs(aud: unknown) {
+    const named =
+      typeof aud === 'string' ? [aud] : Array.isArray(aud) ? aud : []
+    return named.some((one) => this.jwt.audiences.includes(one as string))
+  }
+
+  // The issuer's keys: configured, or where its metadata says. Metadata
+  // not found is looked for again, but not sooner than KEYS_RETRY.
+  private async keySet(issuer: string, now: number): Promise<KeySet> {
+    let url: URL
+    // Checked as OAuth's URLs are when the config was read.
+    if (this.jwt.jwksUrl) url = new URL(this.jwt.jwksUrl)
+    else {
+      let known = this.issuerKeys.get(issuer)
+      if (!known || now - known.failedAt >= KEYS_RETRY) {
+        const entry = { found: jwksUriOf(issuer), failedAt: Infinity }
+        entry.found.catch(() => {
+          entry.failedAt = now
+        })
+        this.issuerKeys.set(issuer, (known = entry))
+      }
+      try {
+        url = await known.found
+        this.told.delete(issuer)
+      } catch (error) {
+        const failure = (error as Error).message
+        // Said once until it changes: not per request.
+        if (this.told.get(issuer) !== failure)
+          this.logger.error(
+            `Could not find the keys of ${issuer} to check access tokens with: ${failure}`,
+          )
+        this.told.set(issuer, failure)
+        throw new KeysUnavailable(failure)
+      }
+    }
+    let set = this.keySets.get(url.href)
+    if (!set) {
+      set = new KeySet(url, this.logger)
+      this.keySets.set(url.href, set)
+    }
+    return set
+  }
+
+  // The token's claims, if its signature and times hold. Its algorithm,
+  // issuer and audience were checked before its keys were fetched, on the
+  // very header and claims the signature covers.
+  private async checked(token: string, keys: Keys, now: number) {
+    const { payload } = await jwtVerify(token, keys, {
+      clockTolerance: this.jwt.clockSkew / 1000,
+      requiredClaims: ['exp', 'sub'],
+      currentDate: new Date(now),
+    })
+    // jose looks at `iat` only with a maximum age; it has checked that it
+    // is a number, if there is one.
+    if (
+      payload.iat !== undefined &&
+      payload.iat > (now + this.jwt.clockSkew) / 1000
+    )
+      throw new Refused('the token was issued in the future')
+    if (typeof payload.sub !== 'string' || payload.sub === '')
+      throw new Refused('the token names no subject')
+    return payload
+  }
+
+  private passed(payload: JWTPayload): TokenVerdict {
+    const scopes = scopesOf(payload)
+    const missing = this.jwt.requiredScopes.filter(
+      (one) => !scopes.includes(one),
+    )
+    if (missing.length)
+      return {
+        refusal: {
+          status: 403,
+          error: 'insufficient_scope',
+          reason: `the token lacks the scope ${missing.join(' ')}`,
+        },
+      }
+    const clientId = [payload.client_id, payload.azp].find(
+      (one): one is string => typeof one === 'string',
+    )
+    return {
+      auth: {
+        principal: {
+          id: userId(payload.iss!, payload.sub!),
+          type: 'user',
+          issuer: payload.iss!,
+          subject: payload.sub!,
+          claims: payload,
+        },
+        scopes,
+        ...(clientId !== undefined && { clientId }),
+      },
+    }
+  }
+}
+
+/**
+ * The token in an `Authorization` header, read by its scheme (RFC 9110
+ * §11.4), so that other schemes (DPoP) can be told apart later: only
+ * `Bearer` is taken, in any case. Undefined when there is none.
+ */
+export function bearerOf(authorization: string | undefined) {
+  const match = /^([!#$%&'*+.^_`|~0-9A-Za-z-]+)(?:[ \t]+(.*))?$/.exec(
+    authorization ?? '',
+  )
+  if (!match || match[1].toLowerCase() !== 'bearer') return undefined
+  return (match[2] ?? '').trim() || undefined
+}
+
+// Scopes as RFC 9068 (`scope`, space-separated) or Entra (`scp`) say them.
+function scopesOf(payload: JWTPayload) {
+  const listed = typeof payload.scope === 'string' ? payload.scope : payload.scp
+  if (typeof listed === 'string') return listed.split(' ').filter(Boolean)
+  return Array.isArray(listed)
+    ? listed.filter((one): one is string => typeof one === 'string')
+    : []
+}
+
+// Where an issuer's metadata says its keys are.
+async function jwksUriOf(issuer: string): Promise<URL> {
+  const found = await authServerMetadata(issuer, new URL(issuer))
+  if (!found)
+    throw new Error(
+      `${issuer} publishes no metadata to find its keys by; set "jwksUrl" in "jwt"`,
+    )
+  if (!found.jwksUri)
+    throw new Error(
+      `the metadata of ${issuer} names no jwks_uri; set "jwksUrl" in "jwt"`,
+    )
+  return found.jwksUri
+}
+
+// What was wrong, in words that hold nothing of the token's own.
+function said(error: unknown): string {
+  if (error instanceof errors.JWTExpired) return 'the token has expired'
+  if (error instanceof errors.JWTClaimValidationFailed) {
+    if (error.reason === 'missing')
+      return error.claim === 'exp'
+        ? 'the token has no expiry'
+        : `the token has no "${error.claim}" claim`
+    if (error.claim === 'nbf') return 'the token is not valid yet'
+    return `the token's "${error.claim}" claim is not valid`
+  }
+  if (error instanceof errors.JWSSignatureVerificationFailed)
+    return 'the token signature does not verify'
+  if (error instanceof errors.JWKSNoMatchingKey)
+    return 'the token is signed with a key the issuer does not publish'
+  if (error instanceof Refused) return error.message
+  return 'the token is not valid'
+}

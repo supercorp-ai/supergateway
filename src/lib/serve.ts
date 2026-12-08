@@ -5,6 +5,7 @@ import { createServer } from 'http'
 import express from 'express'
 import type { Logger } from '../types.js'
 import type { ServerStatus } from './serverStatus.js'
+import type { InboundAuth } from './inboundAuth.js'
 import { keepConnectionsAlive } from './keepConnectionsAlive.js'
 import { listenOn, type ListenerOptions } from './listenHost.js'
 
@@ -31,6 +32,13 @@ export interface Mount {
   close: () => Promise<void>
   /** What it is doing now, for `status()`. */
   status: () => ServerStatus
+  /**
+   * With `jwt`: the URLs of its resource metadata, which are outside its
+   * path (RFC 9728 puts them at the root), the root's last.
+   */
+  metadataPaths?: string[]
+  /** With `jwt`: who a request is from, if its token lets it in. */
+  authenticate?: (req: IncomingMessage) => Promise<InboundAuth | undefined>
 }
 
 /**
@@ -156,14 +164,37 @@ export function listenAlone(
   return listenOn(httpServer, listener, ready)
 }
 
+/**
+ * Which mount answers each resource metadata URL. Each server's own URL
+ * (the first: its resource's path inserted, which the startup checks keep
+ * to one server) is its own; the root one too, if only one server has it.
+ * When several do, it is `undefined`, served by none: which resource the
+ * origin is can't be said, and clients use the URL their challenge names.
+ */
+export function metadataOwners(mounts: Mount[]) {
+  const owners = new Map<string, Mount | undefined>()
+  for (const mount of mounts)
+    if (mount.metadataPaths) owners.set(mount.metadataPaths[0], mount)
+  const named = new Set(owners.keys())
+  for (const mount of mounts)
+    for (const path of mount.metadataPaths?.slice(1) ?? [])
+      if (!named.has(path))
+        owners.set(path, owners.has(path) ? undefined : mount)
+  return owners
+}
+
 function shared(mounts: Mount[], healthEndpoints: string[]) {
   const app = express()
   for (const ep of healthEndpoints)
     app.get(ep, (_req, res) => {
       res.send('ok')
     })
+  const metadata = metadataOwners(mounts)
   app.use((req, res, next) => {
-    const mount = mountFor(mounts, req.path)
+    // A metadata URL more than one server has goes to none of them.
+    const mount = metadata.has(req.path)
+      ? metadata.get(req.path)
+      : mountFor(mounts, req.path)
     if (!mount) return next()
     // An Express 4 app returns nothing; @types/express says it may return a
     // promise (see the createServer note above).

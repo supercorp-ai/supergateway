@@ -24,7 +24,13 @@ import { WsConnections } from './wsConnections.js'
 import { ChildHandoff } from '../lib/childHandoff.js'
 import express from 'express'
 import { spawn } from 'child_process'
-import { requireApiKey } from '../lib/apiKey.js'
+import {
+  type InboundJwt,
+  guardedMount,
+  jwtGuardOf,
+  requireAuth,
+  serveMetadata,
+} from '../lib/inboundAuth.js'
 import { verifyWebSocket } from '../lib/websocketOrigin.js'
 import { refuseRebinding } from '../lib/browserGuard.js'
 import { WebSocketServerTransport } from '../server/websocket.js'
@@ -40,6 +46,8 @@ interface StdioToWsOptions extends ListenerOptions {
   limits?: UrlLimits
   // The keys a client must present; none, or left out, means no check.
   apiKeys?: string[]
+  /** The access tokens a client may present instead, from a `jwt`. */
+  jwt?: InboundJwt
 }
 
 /**
@@ -76,7 +84,9 @@ export async function stdioToWs(args: StdioToWsArgs) {
   })
 }
 
-export function stdioToWsMount(args: StdioToWsMountArgs): Required<Mount> {
+export function stdioToWsMount(
+  args: StdioToWsMountArgs,
+): Mount & Required<Pick<Mount, 'upgrade'>> {
   const {
     port,
     host,
@@ -86,8 +96,10 @@ export function stdioToWsMount(args: StdioToWsMountArgs): Required<Mount> {
     healthCheck,
     corsOrigin,
     apiKeys = [],
+    jwt,
     path = '/',
   } = args
+  const guard = jwtGuardOf(apiKeys, jwt, logger)
   announceGateway(logger, {
     port,
     host,
@@ -97,6 +109,7 @@ export function stdioToWsMount(args: StdioToWsMountArgs): Required<Mount> {
     healthEndpoints,
     healthCheck,
     apiKeys,
+    jwt,
   })
 
   const children = new OwnedChildProcesses(logger, args.hooks?.processExit)
@@ -116,7 +129,8 @@ export function stdioToWsMount(args: StdioToWsMountArgs): Required<Mount> {
   const app = express()
   // First: a page reaching this machine by DNS rebinding gets nothing. The
   // upgrade is checked the same way by `verifyClient`.
-  app.use(refuseRebinding({ cors: corsOrigin, apiKeys, logger }))
+  app.use(refuseRebinding({ cors: corsOrigin, apiKeys, jwt, logger }))
+  serveMetadata(app, jwt)
 
   if (corsOrigin) {
     app.use(cors({ origin: corsOrigin }))
@@ -135,12 +149,12 @@ export function stdioToWsMount(args: StdioToWsMountArgs): Required<Mount> {
   for (const ep of healthEndpoints) app.get(ep, healthHandler(health))
 
   // Plain HTTP requests; the upgrade itself is checked by `verifyClient`.
-  app.use(requireApiKey(apiKeys, logger))
+  app.use(requireAuth(apiKeys, guard, logger))
 
   const wsTransport = new WebSocketServerTransport(
     {
       path: messagePath,
-      verifyClient: verifyWebSocket(corsOrigin, apiKeys, logger),
+      verifyClient: verifyWebSocket(corsOrigin, apiKeys, logger, guard),
     },
     {
       onconnection: (clientId, request) => connections.open(clientId, request),
@@ -175,5 +189,6 @@ export function stdioToWsMount(args: StdioToWsMountArgs): Required<Mount> {
     close: async () => {
       await Promise.all([wsTransport.close(), children.close()])
     },
+    ...guardedMount(guard),
   }
 }

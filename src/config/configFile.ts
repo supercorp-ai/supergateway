@@ -36,6 +36,7 @@ import { checkPaths, routePath, defaultPath } from './configPaths.js'
 import { isEnabled, readServer } from './configServers.js'
 import { checkProcesses } from './configProcesses.js'
 import { mergeOAuth, readOAuth, type OAuthBlock } from './oauthSettings.js'
+import type { JwtSettings } from './jwtSettings.js'
 
 export {
   type Transport,
@@ -139,7 +140,12 @@ function readConfig(
   if (!('mcpServers' in raw))
     fail([], 'Add "mcpServers" with at least one server')
   const entries = Object.entries(object(raw.mcpServers, ['mcpServers'], fail))
-    .map(([name, value]) => readEntry(name, value, fail, warnings, topOAuth))
+    .map(([name, value]) =>
+      readEntry(name, value, fail, warnings, {
+        oauth: topOAuth,
+        jwt: defaults.jwt,
+      }),
+    )
     .filter((entry): entry is Entry => entry !== undefined)
   if (entries.length === 0)
     fail(['mcpServers'], 'There is no enabled server to serve')
@@ -190,7 +196,7 @@ function readEntry(
   value: unknown,
   fail: Fail,
   warnings: string[],
-  topOAuth: OAuthBlock | false | undefined,
+  top: Inherited,
 ): Entry | undefined {
   const path = ['mcpServers', name]
   const raw = object(value, path, fail)
@@ -201,16 +207,44 @@ function readEntry(
   checkKeys(raw, path, ENTRY_KEYS, fail, warnings)
   if (!isEnabled(raw, path, fail)) return undefined
   const options = readSettings(raw, path, ENDPOINT_READERS, fail)
+  const inherited = { oauth: top.oauth, jwt: options.jwt ?? top.jwt }
   const urlPath =
     'path' in raw
       ? routePath(raw.path, [...path, 'path'], fail)
       : defaultPath(name, path, fail)
   const server =
     'mcpServers' in raw
-      ? readCombined(raw, path, fail, warnings, topOAuth)
+      ? readCombined(raw, path, fail, warnings, inherited)
       : readServer(raw, path, fail, false)
-  const oauth = remote ? mergeOAuth(topOAuth, own, ['oauth']) : undefined
+  const oauth = remote ? mergeOAuth(top.oauth, own, ['oauth']) : undefined
+  checkSharing(oauth, inherited.jwt, own ? [...path, 'oauth'] : ['oauth'], fail)
   return { name, path: urlPath, ...options, server, ...(oauth && { oauth }) }
+}
+
+/** What an entry, and a combined one's servers, take from above them. */
+interface Inherited {
+  /** The top level's `oauth`: defaults for every remote server. */
+  oauth: OAuthBlock | false | undefined
+  /** The `jwt` clients of the entry are checked by, its own or the top's. */
+  jwt?: JwtSettings
+}
+
+/**
+ * B5: `jwt` lets in everyone its issuers sign in. A remote server's `oauth`
+ * would then reach it as one account for all of them, which must be asked
+ * for, never a default no later version could change.
+ */
+function checkSharing(
+  oauth: OAuthBlock | undefined,
+  jwt: JwtSettings | undefined,
+  where: (string | number)[],
+  fail: Fail,
+) {
+  if (oauth && jwt && oauth.settings.tokenSharing === undefined)
+    fail(
+      where,
+      '"jwt" lets in everyone its issuer signs in, and this "oauth" would reach the remote server as one account for all of them. If that is meant, set "tokenSharing": "shared" here; an account per user ("user") is not supported in this version',
+    )
 }
 
 // A remote server's own `oauth`, read and taken out before its keys are
@@ -232,7 +266,7 @@ function readCombined(
   path: (string | number)[],
   fail: Fail,
   warnings: string[],
-  topOAuth: OAuthBlock | false | undefined,
+  inherited: Inherited,
 ): { members: InnerServer[] } {
   const extra = RUN_KEYS.filter((key) => key in raw)
   if (extra.length > 0)
@@ -250,7 +284,7 @@ function readCombined(
         [...path, 'mcpServers'],
         fail,
         warnings,
-        topOAuth,
+        inherited,
       ),
     )
     .filter((member): member is InnerServer => member !== undefined)
@@ -280,7 +314,7 @@ function readInner(
   parent: (string | number)[],
   fail: Fail,
   warnings: string[],
-  topOAuth: OAuthBlock | false | undefined,
+  inherited: Inherited,
 ): InnerServer | undefined {
   const path = [...parent, name]
   const entry = pathText(parent.slice(0, -1))
@@ -305,7 +339,8 @@ function readInner(
     )
   checkKeys(raw, path, INNER_KEYS, fail, warnings)
   if (!isEnabled(raw, path, fail)) return undefined
-  const oauth = remote ? mergeOAuth(topOAuth, own, ['oauth']) : undefined
+  const oauth = remote ? mergeOAuth(inherited.oauth, own, ['oauth']) : undefined
+  checkSharing(oauth, inherited.jwt, own ? [...path, 'oauth'] : ['oauth'], fail)
   return { name, ...readServer(raw, path, fail, true), ...(oauth && { oauth }) }
 }
 

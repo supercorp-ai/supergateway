@@ -119,7 +119,9 @@ const FORBIDDEN = (message: string) =>
  * where `Host` is not a name of this machine nor `--baseUrl`'s, and `--cors`
  * does not allow its origin. A page legitimately served on that same name
  * through a tunnel or proxy here is allowed with `--baseUrl` or `--cors`.
- * Nothing is refused when an API key is set, since a page can't supply one.
+ * Nothing is refused when an API key or `jwt` is set, since a page can't
+ * supply either: an authenticated request is never refused for its origin
+ * alone (SEP-3609).
  */
 export function rebindingRefusal(
   req: IncomingMessage,
@@ -149,18 +151,22 @@ export function refuseRebinding({
   cors,
   baseUrl,
   apiKeys,
+  jwt,
   logger,
 }: {
   cors: Cors
   baseUrl?: string
   apiKeys: string[]
+  /** The server's `jwt`, if it has one. */
+  jwt?: object
   logger: Logger
 }): RequestHandler {
   const told = new Set<string>()
   return (req, res, next) => {
-    const name = apiKeys.length
-      ? undefined
-      : rebindingRefusal(req, { cors, baseUrl })
+    const name =
+      apiKeys.length || jwt
+        ? undefined
+        : rebindingRefusal(req, { cors, baseUrl })
     if (name === undefined) return next()
     if (!told.has(name)) {
       told.add(name)

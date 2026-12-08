@@ -26,6 +26,11 @@ import {
 import { readFileSync } from 'node:fs'
 import { routeConflict } from './lib/serve.js'
 import { apiKeysOf } from './lib/apiKey.js'
+import {
+  type InboundJwt,
+  inboundJwtOf,
+  metadataPaths,
+} from './lib/inboundAuth.js'
 import { announceHost, isListenerPort } from './lib/listenHost.js'
 
 // The URLs each listening output answers, beside its health endpoints.
@@ -157,6 +162,7 @@ export function servedEntries(
     if (run.processes) argv.processes = run.processes
     if (run.limits) argv.limits = run.limits
     if (run.oauth) argv.oauth = run.oauth
+    if (run.jwt) argv.jwt = run.jwt
     return { name: entry.name, path: entry.path, argv }
   })
 }
@@ -261,12 +267,16 @@ export const runServers = (run: Invocation, argv: Cli): Served[] =>
     ? run.servers
     : [{ ...(run.entry ?? { name: 'default', path: '/' }), argv }]
 
-/** What the checks after resolving found: a run's settings, each server's keys. */
+/**
+ * What the checks after resolving found: a run's settings, and each
+ * server's keys and `jwt`.
+ */
 export type Checked = {
   input: InputTransport
   host: string | undefined
   pid: number | undefined
   apiKeys: string[][]
+  jwts: (InboundJwt | undefined)[]
 }
 
 /**
@@ -295,23 +305,82 @@ export function checkRun(
       server: 'servers' in run ? servers[failed].name : undefined,
     }
   const apiKeys = keys.map((read) => (read as { keys: string[] }).keys)
+  const name = (index: number) =>
+    'servers' in run ? servers[index].name : undefined
+  // Then every server's `jwt`, the same way.
+  const resolved = servers.map((server) => inboundJwtOf(server.argv))
+  const refused = resolved.findIndex((read) => 'error' in read)
+  if (refused !== -1)
+    return {
+      error: (resolved[refused] as { error: string }).error,
+      server: name(refused),
+    }
+  const jwts = resolved.map((read) => (read as { jwt?: InboundJwt }).jwt)
+  const taken = metadataConflict(servers, jwts, run)
+  if (taken)
+    return { error: `Error: ${taken.error}`, server: name(taken.index) }
   const exitWith = exitWithProcessOf(argv)
   if ('error' in exitWith) return exitWith
-  return { input: input.input, host: host.host, pid: exitWith.pid, apiKeys }
+  return {
+    input: input.input,
+    host: host.host,
+    pid: exitWith.pid,
+    apiKeys,
+    jwts,
+  }
 }
 
-// Each server with its logger and keys.
+/**
+ * Why a server's resource metadata can't be served at its URL, if it can't:
+ * a URL that one of the port's servers, or the gateway's health endpoint,
+ * already answers, or the URL another server's challenge names (its
+ * inserted one). The root URL is also served by a server alone in having
+ * it (see `metadataOwners`); several may, and then none serves it.
+ */
+function metadataConflict(
+  servers: Served[],
+  jwts: (InboundJwt | undefined)[],
+  run: Invocation,
+): { error: string; index: number } | undefined {
+  const gateway = 'servers' in run ? run.healthEndpoints : []
+  // Why one server's metadata can't be served, if it can't.
+  const taken = (jwt: InboundJwt, index: number) => {
+    const health = metadataPaths(jwt).find((path) => gateway.includes(path))
+    if (health !== undefined)
+      return `"jwt" serves the resource metadata at ${health}, which is also the gateway's health endpoint`
+    const routed = metadataPaths(jwt)
+      .map((path) => ({
+        path,
+        server: servers.find((server) => routesOf(server.argv).includes(path)),
+      }))
+      .find(({ server }) => server !== undefined)
+    if (routed)
+      return `"jwt" serves the resource metadata at ${routed.path}, which ${routed.server === servers[index] ? 'this server' : `"${routed.server!.name}"`} also serves`
+    const other = jwts.findIndex(
+      (them, at) => at !== index && them?.metadataPath === jwt.metadataPath,
+    )
+    return other === -1
+      ? undefined
+      : `"jwt" serves the resource metadata at ${jwt.metadataPath}, as "${servers[other].name}" does: their resources have the same path, so give one of them a different "path" or "resource"`
+  }
+  const errors = jwts.map((jwt, index) => jwt && taken(jwt, index))
+  const index = errors.findIndex((error) => error !== undefined)
+  return index === -1 ? undefined : { error: errors[index]!, index }
+}
+
+// Each server with its logger, keys and `jwt`.
 export function keyedServers(
   run: Invocation,
   argv: Cli,
   logger: Logger,
   loggerFor: (server: string) => Logger,
-  apiKeys: string[][],
+  { apiKeys, jwts }: Pick<Checked, 'apiKeys' | 'jwts'>,
 ) {
   return runServers(run, argv).map((server, index) => ({
     ...server,
     logger: 'servers' in run ? loggerFor(server.name) : logger,
     apiKeys: apiKeys[index],
+    jwt: jwts[index],
   }))
 }
 

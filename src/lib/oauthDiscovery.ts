@@ -13,6 +13,8 @@ export interface AuthServer {
   registrationEndpoint?: URL
   deviceAuthorizationEndpoint?: URL
   revocationEndpoint?: URL
+  /** Its signing keys (JWKS), which tokens it issues are checked against. */
+  jwksUri?: URL
   codeChallengeMethods: string[]
   scopesSupported?: string[]
   authMethods?: string[]
@@ -210,10 +212,12 @@ async function resourceMetadata(
   return undefined
 }
 
-// The issuer's metadata from the first place RFC 8414 and OpenID Connect put
-// it, or undefined if none has it. Metadata that names another issuer is
-// refused, never used: it belongs to someone else (RFC 8414 §3.3).
-async function authServerMetadata(
+/**
+ * The issuer's metadata from the first place RFC 8414 and OpenID Connect put
+ * it, or undefined if none has it. Metadata that names another issuer is
+ * refused, never used: it belongs to someone else (RFC 8414 §3.3).
+ */
+export async function authServerMetadata(
   issuer: string,
   from: URL,
   request?: OAuthRequestOptions,
@@ -289,6 +293,7 @@ function describe(
     registrationEndpoint: endpoint('registration_endpoint'),
     deviceAuthorizationEndpoint: endpoint('device_authorization_endpoint'),
     revocationEndpoint: endpoint('revocation_endpoint'),
+    jwksUri: endpoint('jwks_uri'),
     codeChallengeMethods: strings(body.code_challenge_methods_supported) ?? [],
     scopesSupported: strings(body.scopes_supported),
     authMethods: strings(body.token_endpoint_auth_methods_supported),

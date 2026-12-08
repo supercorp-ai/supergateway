@@ -1290,6 +1290,12 @@ test('logout --prune is refused but in a token directory given for the file, rem
       withEnv,
       join(hosts, '..', 'host-wide'),
     ],
+    // One that is not there yet: by its path.
+    [
+      ['--tokenDir', join(setup.dir, '.', 'not-yet', '')],
+      { ...base, SUPERGATEWAY_TOKEN_DIR: join(setup.dir, 'not-yet') },
+      join(setup.dir, '.', 'not-yet', ''),
+    ],
     ...(existsSync(cased)
       ? [
           [['--tokenDir', cased], base, cased] as [

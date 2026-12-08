@@ -388,6 +388,20 @@ const promptFor = (
 const live = (kept: { value: unknown } | undefined) =>
   kept !== undefined && (kept.value as PendingValue).expiresAt > Date.now()
 
+// Whether a login kept asks the server what this one would: the same scope
+// and resource, of the same client where one is configured (one registered
+// or published is known only under the lock, where a resume compares it
+// too). How the user signs in is no part of it: a login another process
+// runs in the browser brings the grant a device login waits for. A resume
+// holds a kept login to this; one another process runs is shown only if it
+// holds, as one cut short that asked something else is no login this one
+// waits on.
+const asksAlike = (run: Run, pending: PendingValue) =>
+  pending.scope === run.context.scope &&
+  pending.resource === run.context.resource &&
+  (run.context.clientSettings.clientId === undefined ||
+    pending.clientId === run.context.clientSettings.clientId)
+
 // While another holds the login, shows the user what it waits for, as it
 // changes.
 function watchOthers(run: Run) {
@@ -395,8 +409,9 @@ function watchOthers(run: Run) {
   const watcher = { stop: () => void (stopped = true) }
   const look = async () => {
     const kept = await run.context.storage.read(run.pending)
-    if (stopped || !live(kept)) return
-    await show(run, promptFor(run, kept!.value as PendingValue, true, true))
+    const pending = kept?.value as PendingValue | undefined
+    if (stopped || !live(kept) || !asksAlike(run, pending!)) return
+    await show(run, promptFor(run, pending!, true, true))
   }
   void (async () => {
     for (;;) {
@@ -860,8 +875,7 @@ async function deviceLogin(run: Run): Promise<LoginResult> {
   if (
     keptValue?.deviceCode &&
     keptValue.expiresAt > Date.now() &&
-    keptValue.scope === context.scope &&
-    keptValue.resource === context.resource &&
+    asksAlike(run, keptValue) &&
     keptValue.clientId === client.clientId
   )
     flow = {

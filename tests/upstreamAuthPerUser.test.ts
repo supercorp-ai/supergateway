@@ -560,6 +560,9 @@ test('a login another process holds: the page says so; one it completes, connect
       {
         method: 'hosted',
         clientId: 'gw',
+        // What her login here asks too.
+        scope: 'read',
+        resource: alice.record.key.resource,
         expiresAt: Date.now() + 60_000,
         state: 'theirs',
         url: `${setup.as.origin}/authorize?state=theirs`,

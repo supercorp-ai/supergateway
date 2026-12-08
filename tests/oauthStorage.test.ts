@@ -478,7 +478,7 @@ test('a record is read, written and removed by name: what it costs does not grow
     opened: 3,
   })
   assert.equal(await storage.read(grant), undefined)
-  // One found missing is missing still, for a minute, without listing.
+  // One found missing is missing still, for a moment, without listing.
   const missing: OAuthRecord = { kind: 'grant', key: { principal: 'none' } }
   assert.equal((await cost(() => storage.read(missing))).listed, 1)
   assert.deepEqual(await cost(() => storage.read(missing)), {
@@ -491,15 +491,15 @@ test('a record is read, written and removed by name: what it costs does not grow
     value: 'made',
     generation: 1,
   })
-  // Found missing a minute ago: the directory says, as another process may
-  // have moved one made since past where it starts.
+  // Found missing a few seconds ago: the directory says, as another process
+  // may have moved one made since past where it starts.
   const gone: OAuthRecord = { kind: 'grant', key: { principal: 'gone' } }
   assert.equal(await storage.read(gone), undefined)
   for (let generation = 0; generation < 3; generation++)
     await other.write(gone, generation, generation)
   assert.equal(await storage.read(gone), undefined)
   const known = storage['known'] as Map<string, { at: number }>
-  for (const one of known.values()) one.at -= 60_000
+  for (const one of known.values()) one.at -= 5_000
   assert.deepEqual(await storage.read(gone), { value: 2, generation: 3 })
 })
 

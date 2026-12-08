@@ -1229,15 +1229,16 @@ test('a device login cut short is resumed with the same code', async (t) => {
     setup.as.requests.filter((one) => one.path.endsWith('/device')).length,
     1,
   )
-  // Another scope, or another client, is a new device login.
+  // Another scope, or another client, is a new device login. The one cut
+  // short is not shown meanwhile, though it is kept and live: it asks
+  // something else, so it is no login this one waits on.
   for (const change of [
     (s: SetUp) => void (s.context.scope = 'write'),
     (s: SetUp) => void (s.context.clientSettings = { clientId: 'other' }),
   ]) {
     const again = await setUp(
       t,
-      // Each device login's own code, as servers give: a look at the one
-      // cut short, before this login has the lock, is not taken for it.
+      // Each device login's own code, as servers give.
       { clients: { gw: '', other: '' }, deviceUserCodes: 'each' },
       {
         method: 'device',
@@ -1245,25 +1246,33 @@ test('a device login cut short is resumed with the same code', async (t) => {
       },
     )
     await assert.rejects(login(again.context))
+    assert.equal((await pendingOf(again))!.userCode, 'ABCD-EFGH')
+    const before = again.prompts.length
     change(again)
     again.context.timeout = 20_000
     again.context.onPrompt = (prompt) => {
       again.prompts.push(prompt)
       again.as.approveDevices()
     }
+    // The lock slow to come: this login looks for another's meanwhile.
+    const storage = again.context.storage as FileOAuthStorage
+    const lock = storage.lock.bind(storage)
+    storage.lock = async (...args: Parameters<typeof lock>) => {
+      await timers.setTimeout(150)
+      return lock(...args)
+    }
     await login(again.context)
-    // A new code, shown as this login's own: the newest the server gave
-    // (the login cut short may have been stopped before it asked for one).
-    const started = again.as.requests.filter((one) =>
-      one.path.endsWith('/device'),
-    ).length
-    const last = again.prompts.at(-1)!
-    assert.equal(
-      last.userCode,
-      started > 1 ? `ABCD-EFG${started}` : 'ABCD-EFGH',
+    // Its own new code alone: never the one cut short as another's.
+    assert.deepEqual(
+      again.prompts
+        .slice(before)
+        .map(({ userCode, resumed, runByAnother }) => ({
+          userCode,
+          resumed,
+          runByAnother,
+        })),
+      [{ userCode: 'ABCD-EFG2', resumed: false, runByAnother: false }],
     )
-    assert.equal(last.resumed, false)
-    assert.equal(last.runByAnother, false)
   }
 })
 
@@ -1635,14 +1644,58 @@ test('a lock another holds past the store’s own wait is asked for again; one g
   await assert.rejects(login(broken.context), rejects('failed'))
 })
 
+test('a login with no client configured is shown another process’s login of what it asks, whatever client that registered', async (t) => {
+  // Its own client is known only under the lock, which another holds
+  // throughout: the one there registered a client of its own.
+  const setup = await setUp(t, {}, { clientSettings: {} })
+  const storage = setup.storage
+  setup.context.storage = {
+    read: async (r) =>
+      r.kind === 'pending'
+        ? {
+            value: {
+              method: 'browser',
+              clientId: 'registered-elsewhere',
+              scope: setup.context.scope,
+              resource: setup.context.resource,
+              expiresAt: Date.now() + 60000,
+              url: 'https://a.example/elsewhere',
+            } satisfies PendingValue,
+            generation: 1,
+          }
+        : storage.read(r),
+    write: (r, v, e) => storage.write(r, v, e),
+    remove: (r, e) => storage.remove(r, e),
+    list: (k, m) => storage.list(k, m),
+    lock: () => new Promise(() => {}),
+  }
+  const { login } = await polling(t, 'watch-registered')
+  const controller = new AbortController()
+  setup.context.signal = controller.signal
+  // Given up on once shown; not shown, in a few seconds.
+  setup.context.timeout = 3000
+  setup.context.onPrompt = (prompt) => {
+    setup.prompts.push(prompt)
+    controller.abort()
+  }
+  await assert.rejects(login(setup.context))
+  assert.deepEqual(
+    setup.prompts.map(({ url, runByAnother }) => ({ url, runByAnother })),
+    [{ url: 'https://a.example/elsewhere', runByAnother: true }],
+  )
+})
+
 test('while another holds the login, what it shows is looked at again, and a failure to look is ignored', async (t) => {
   // Held elsewhere for a while: the pending record changes, then cannot be
   // read, then the lock comes free as one look is under way.
   const setup = await setUp(t)
   const storage = setup.storage
+  // Asking what this login would: another process's login of it.
   const pending = (url: string): PendingValue => ({
     method: 'browser',
     clientId: 'gw',
+    scope: setup.context.scope,
+    resource: setup.context.resource,
     expiresAt: Date.now() + 60000,
     url,
   })

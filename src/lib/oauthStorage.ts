@@ -209,9 +209,13 @@ export const REMOVAL_MOST = 4096
 // How many records' newest generations are remembered, and how many of this
 // process's removals: past that, the oldest are found by listing.
 export const KNOWN_MOST = 20_000
-// How long "no such record" is taken as so without listing again, in ms: a
-// record another process made since can have moved past where it starts.
-const ABSENT_FOR = 60_000
+// How long "no such record" is taken as so without listing again, in ms.
+// Within it a record made since is found by name while its first
+// generations are there; one another process has written past them (a
+// login, then a refresh) is found by the listing after. Short, so a process
+// that only reads is never long blind to it (a second login, a link not
+// needed); a listing per absent record this often is the cost.
+export const ABSENT_FOR = 2_000
 // File systems without hard links say so in one of these (Linux FAT: EPERM).
 const noLinkCodes = ['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']
 // Never follow a link planted where a record should be. Windows has no

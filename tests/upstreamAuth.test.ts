@@ -727,36 +727,52 @@ test('a refused code is a lasting failure: the next request is told so without a
 test('the brake on browsers lets go once a login completes', async (t) => {
   const setup = await setUp(t, {
     signIn: false,
-    settings: { loginWait: 100, loginTimeout: 300 },
+    // Long enough for a slow machine: each login here ends by the user.
+    settings: { loginWait: 100, loginTimeout: 30_000 },
   })
-  const pending: OAuthRecord = { kind: 'pending', key: setup.record.key }
+  // The login's address, once it has one (a slow store shows it after the
+  // request has stopped waiting).
+  const address = async () => {
+    for (let i = 0; i < 1000 && !setup.auth['running']?.prompt; i++)
+      await delay(10)
+    return setup.auth['running']!.prompt!.url
+  }
+  const ended = async () => {
+    for (let i = 0; i < 1000 && setup.auth['running']; i++) await delay(10)
+    assert.equal(setup.auth['running'], undefined)
+  }
+  // The user turns each login down: none completed.
+  setup.as.options.deny = true
   const unanswered = async () => {
     await assert.rejects(setup.fetch(setup.as.resource))
-    // Until the login gives up; and not resumed, so it would open anew.
-    await delay(250)
-    const kept = await setup.storage.read(pending)
-    if (kept) await setup.storage.remove(pending, kept.generation)
+    await browse(await address())
+    await ended()
   }
   for (let i = 0; i < OPENS; i++) await unanswered()
   assert.equal(setup.opened.length, OPENS)
   // The next login opens nothing; its address is in the log, and the user
   // signs in there.
-  await assert.rejects(setup.fetch(setup.as.resource), (error) => {
-    void browse((error as LoginDenialError).denial.url!).catch(() => {})
-    return true
-  })
+  setup.as.options.deny = false
+  await assert.rejects(setup.fetch(setup.as.resource))
+  await browse(await address())
+  await ended()
   assert.equal(setup.opened.length, OPENS)
-  for (let i = 0; i < 200 && !(await grantOf(setup)); i++) await delay(10)
   assert.ok(await grantOf(setup))
-  // Signed in: the next login opens a browser again, once this one has
-  // ended (a slow machine is still letting it go after the grant is kept).
-  for (let i = 0; i < 300 && setup.auth['running']; i++) await delay(10)
+  // Signed in: the next login opens a browser again.
   await setup.storage.remove(
     setup.record,
     (await setup.storage.read(setup.record))!.generation,
   )
   await assert.rejects(setup.fetch(setup.as.resource))
-  assert.equal(setup.opened.length, OPENS + 1)
+  const last = await address()
+  // Opened just after its address is known.
+  for (let i = 0; i < 1000 && setup.opened.length === OPENS; i++)
+    await delay(10)
+  assert.deepEqual(setup.opened.slice(OPENS), [last])
+  // Turned down, so it does not wait out its time.
+  setup.as.options.deny = true
+  await browse(last)
+  await ended()
 })
 
 test('a login another gateway runs is shown as theirs', async (t) => {

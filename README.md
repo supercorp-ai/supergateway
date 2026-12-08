@@ -51,8 +51,8 @@ npx -y supergateway --stdio "uvx mcp-server-git"
 - **`--apiKey "some-key"`**: Require clients to present this key, as `Authorization: Bearer <key>` or `X-API-Key: <key>` (stdio→SSE, stdio→WS or stdio→Streamable HTTP mode; can be used multiple times). Also `SUPERGATEWAY_API_KEY=some-key`. See [Requiring an API key](#requiring-an-api-key)
 - **`--apiKeyFile /run/secrets/keys`**: Accept the keys in this file, one per line (blank lines are skipped). Also `SUPERGATEWAY_API_KEY_FILE=/run/secrets/keys`
 - **`--exitWithProcess <pid>`**: Shut down, stopping the MCP server, when process `<pid>` exits (all modes). Pass the launcher's PID (e.g. `$$`); it need not be the direct parent, so it works through `npx`. Checked about once a second. A launcher that spawns Supergateway with a stdin pipe doesn't need this: since 4.0 Supergateway exits when its stdin closes.
-- **`--oauth`**, **`--oauth<Setting>`**, **`--tokenDir`**: Sign in to the remote server with OAuth (SSE→stdio or Streamable HTTP→stdio mode). See [Signing in to remote servers](#signing-in-to-remote-servers-oauth) (4.5.0)
-- **`--jwtIssuer https://id.example.com`**, **`--jwt<Setting>`**: Let in clients with access tokens from your identity provider (stdio→SSE, stdio→WS or stdio→Streamable HTTP mode). See [Requiring a sign-in from clients](#requiring-a-sign-in-from-clients-jwt) (4.5.0)
+- **`--oauth`**, **`--oauthClientId`** and the other `--oauth*` flags, **`--tokenDir`**: Sign in to the remote server with OAuth (SSE→stdio or Streamable HTTP→stdio mode). See [Signing in to remote servers](#signing-in-to-remote-servers-oauth) (4.5.0)
+- **`--jwtIssuer https://id.example.com`**, **`--jwtAudience`**: Let in clients with access tokens from your identity provider (stdio→SSE, stdio→WS or stdio→Streamable HTTP mode). See [Requiring a sign-in from clients](#requiring-a-sign-in-from-clients-jwt) (4.5.0)
 - **`--config servers.json`**: Read servers and settings from a config file instead of the server flags. See [Several servers from a config file](#several-servers-from-a-config-file)
 - **`--checkConfig`**: With `--config`, check the file, list each server's path and output, and exit
 - **`--printConfig`**: Print the resolved config and exit. Keys, bearer tokens, every `env` value, the query of every URL and headers with sensitive names are replaced; so are client secrets, and in an `oauth` object every field supergateway doesn't know to be plain, so a misspelled secret's name still hides its value; command lines (`args`, `stdio`) are printed as written, so read it over before sharing it. Without `--config` it prints the file equivalent to the command line given
@@ -402,9 +402,9 @@ npx -y supergateway --streamableHttp https://mcp.example.com/mcp --oauth
 npx -y supergateway --streamableHttp https://mcp.example.com/mcp --oauthClientId my-client --oauthScopes "read write" --oauthLoginMethod print
 ```
 
-- **`--oauth`** turns it on, as `"oauth": {}`. Each [setting](#oauth-settings) has a flag, `--oauth` and its name: `--oauthClientId`, `--oauthClientSecretFile`, `--oauthClientPrivateKeyFile`, `--oauthTokenEndpointAuthMethod`, `--oauthClientMetadataUrl`, `--oauthRegistration`, `--oauthGrant`, `--oauthLoginMethod`, `--oauthScopes` (separated by spaces), `--oauthIssuer`, `--oauthAuthServerMetadataUrl`, `--oauthTokenUrl`, `--oauthAuthorizationUrl`, `--oauthResource` (`false` names none), `--oauthRedirectUrl`, `--oauthCallbackPort`, `--oauthCallbackHost`, `--oauthCallbackListen`, `--oauthLoginTimeout`, `--oauthLoginWait`, `--oauthTokenSharing`. Any of them turns it on; `--oauth=false` turns it off, and the others are then ignored, with a warning. `authorizationParams` and an inline `clientPrivateKey` have no flag.
+- **`--oauth`** turns it on, as `"oauth": {}`. These [settings](#oauth-settings) have a flag, `--oauth` and its name: `--oauthClientId`, `--oauthClientSecret`, `--oauthClientSecretFile`, `--oauthScopes` (separated by spaces), `--oauthCallbackPort`, `--oauthResource` (`false` names none), `--oauthGrant` and `--oauthLoginMethod`. Any of them turns it on; `--oauth=false` turns it off, and the others are then ignored, with a warning. The other settings have no flag: put them in a [config file](#several-servers-from-a-config-file), as above. `--oauthGrant client_credentials` needs one too, for its `issuer` or `tokenUrl`.
 - **The client secret** is better kept out of the process list: `SUPERGATEWAY_OAUTH_CLIENT_SECRET` or `SUPERGATEWAY_OAUTH_CLIENT_SECRET_FILE` in the environment, or `--oauthClientSecretFile`. `--oauthClientSecret` works, with a warning that everyone on the machine can read it.
-- **`--oauthLoginMethod print`** opens no browser: the address is logged and the callback listens. `--oauthLoginMethod device` signs in with a code. (`supergateway login --noBrowser` also reads the address back, below.)
+- **`--oauthLoginMethod print`** opens no browser: the address is logged and the callback listens. `--oauthLoginMethod device` signs in with a code. (`supergateway login --oauthLoginMethod paste` also reads the address back, below.)
 - **`--tokenDir`** is the file's `tokenDir`. It also works beside `--config`, where it overrides the file's, and on `login`/`logout`. The other `--oauth*` flags are ignored beside `--config`, with a warning saying where the setting goes in the file. `--tokenDir ""` is refused, as `"tokenDir": ""` is.
 - `--printConfig` prints the `oauth` they stand for, with the secret replaced.
 
@@ -423,7 +423,7 @@ npx -y supergateway login notes --config servers.json   # or: login https://mcp.
 npx -y supergateway logout notes --config servers.json
 ```
 
-- `login` signs in as the gateway would, and keeps the login where the gateway finds it. `--noBrowser` prints the address and reads back the one the browser ends at, for a machine without a browser; it needs a terminal, and without one exits `3` at once; `--deviceCode` signs in with a code entered on the server's own page, where it offers one. `--tokenDir` picks the directory.
+- `login` signs in as the gateway would, and keeps the login where the gateway finds it. `--oauthLoginMethod` picks how: `browser` (the default, unless the file sets `loginMethod`), `paste` prints the address and reads back the one the browser ends at, for a machine without a browser (it needs a terminal, and without one exits `3` at once), `print` prints the address and waits for the redirect, and `device` signs in with a code entered on the server's own page, where it offers one. `--tokenDir` picks the directory.
 - A server in a combined entry is `entry/server`. A URL no entry names is signed in to with the top-level `oauth`.
 - `logout` revokes the tokens where the server offers it, and removes them. `logout --prune --config servers.json` removes the logins of every server the file no longer names; it needs a `tokenDir` of the file's own.
 - Exit codes: `0` done, `3` the login needs a terminal and there is none, `4` the authorization server refused, `75` a server could not be reached or answer (try again later), `1` anything else.
@@ -477,7 +477,7 @@ Every one is optional.
 | `callbackPort`                             | The port of the redirect, `http://localhost:<port>/callback`. Unset: one used before with this server, else any free one                                                                                     |
 | `callbackHost`                             | The host in that redirect instead of `localhost`, such as `127.0.0.1`                                                                                                                                        |
 | `callbackListen`                           | The address to listen on for it, if not the redirect's host, such as `0.0.0.0` in a container                                                                                                                |
-| `redirectUrl`                              | A whole redirect URL instead. One not on this machine needs `supergateway login --noBrowser`                                                                                                                 |
+| `redirectUrl`                              | A whole redirect URL instead. One not on this machine needs `supergateway login --oauthLoginMethod paste`                                                                                                    |
 | `loginTimeout`                             | ms a login waits for the user (300000)                                                                                                                                                                       |
 | `loginWait`                                | ms a request waits for a login before it is answered without one (45000)                                                                                                                                     |
 | `tokenSharing`                             | `shared`: one account for every client. `user`: each user's own (below). Must be set when the entry has `jwt`                                                                                                |
@@ -523,12 +523,12 @@ Every one is optional.
 
 `jwt` is an endpoint setting like `apiKey`: top-level for every server, or on one. Unlike `oauth`, a `jwt` that is wrong stops the gateway at startup. It needs `baseUrl` or `resource`, a listening output (not stdio), and Node 20 or later.
 
-Without a config file, each key but `oidc` has a flag, `--jwt` and its name (4.5.0): `--jwtIssuer`, `--jwtAudience`, `--jwtJwksUrl`, `--jwtRequiredScopes` (separated by spaces), `--jwtResource`, `--jwtAuthorizationServers`, `--jwtResourceName`, `--jwtResourceDocumentation`, `--jwtAlgorithms`, `--jwtClockSkew` and `--jwtPrincipalClaim` (a claim's name only). `--jwtIssuer`, `--jwtAudience` and `--jwtAuthorizationServers` can be repeated. The others need `--jwtIssuer`, and a mistake names the flag: `Error: --jwtAlgorithms[1]: "HS256" is refused: …`.
+Without a config file, two keys have a flag (4.5.0): `--jwtIssuer` and `--jwtAudience`, each of which can be repeated. The other keys have no flag: put them in a [config file](#several-servers-from-a-config-file). A mistake names the flag: `Error: --jwtIssuer[1]: …`. `--jwtIssuer` with `--oauth` is refused: whose account the remote server sees ([`tokenSharing`](#each-users-own-account-tokensharing-user)) is set in a config file.
 
 ```bash
 npx -y supergateway --stdio "npx -y @modelcontextprotocol/server-filesystem ./my-folder" \
   --outputTransport streamableHttp --baseUrl https://mcp.example.com \
-  --jwtIssuer https://login.example.com --jwtRequiredScopes mcp:use
+  --jwtIssuer https://login.example.com --jwtAudience https://mcp.example.com
 ```
 
 ### Each user's own account (`tokenSharing: "user"`)
@@ -808,7 +808,7 @@ Each version is also tagged on its own, as `<version>-debian`, `<version>-uvx-de
 
 ```bash
 docker run -it --rm -v supergateway-tokens:/var/lib/supergateway -v "$PWD/servers.json:/servers.json:ro" \
-  supercorp/supergateway login notes --config /servers.json --noBrowser
+  supercorp/supergateway login notes --config /servers.json --oauthLoginMethod paste
 
 docker run -d -p 8000:8000 -v supergateway-tokens:/var/lib/supergateway -v "$PWD/servers.json:/servers.json:ro" \
   supercorp/supergateway --config /servers.json
@@ -1131,7 +1131,7 @@ docker compose ps   # STATUS turns to "healthy"
 - **The check uses `node`**, which every image has; they have no `curl`, and the Debian ones no `wget`. The double quotes around the script matter: unquoted, YAML reads `r.ok ? 0 : 1` as a mapping.
 - **`--healthCheck server`** makes "healthy" mean the server starts and answers; while it can't, the endpoint answers `503` with the reason and the container turns `unhealthy`. Docker doesn't restart an unhealthy container. It shows in `docker compose ps`, and another service can wait for it with `depends_on: { mcp-fetch: { condition: service_healthy } }`. `restart: unless-stopped` restarts the gateway if it exits.
 - **The key** is read from the file at startup. To rotate it, add the new key on a line of its own, restart, move clients over, then remove the old one.
-- **OAuth sign-ins**, for a remote server with `oauth` in a [config file](#signing-in-to-remote-servers-oauth), survive `docker compose down` and new images with a named volume, `volumes: [supergateway-tokens:/var/lib/supergateway]` on the service and `supergateway-tokens: {}` under a top-level `volumes`. Sign in ahead of time with `docker compose run --rm mcp-fetch login <server> --config <file> --noBrowser`.
+- **OAuth sign-ins**, for a remote server with `oauth` in a [config file](#signing-in-to-remote-servers-oauth), survive `docker compose down` and new images with a named volume, `volumes: [supergateway-tokens:/var/lib/supergateway]` on the service and `supergateway-tokens: {}` under a top-level `volumes`. Sign in ahead of time with `docker compose run --rm mcp-fetch login <server> --config <file> --oauthLoginMethod paste`.
 
 ### systemd
 

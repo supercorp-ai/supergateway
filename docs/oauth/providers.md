@@ -34,7 +34,7 @@ clients register themselves. Register an app with the provider, then:
   `"authorizationUrl": "<your app's authorize URL>"`. Nothing is looked up
   then. `issuer`, if set, names it.
 - A provider that takes only https redirects: set `redirectUrl` to one it
-  takes, and sign in with `supergateway login tasks --config servers.json --noBrowser`.
+  takes, and sign in with `supergateway login tasks --config servers.json --oauthLoginMethod paste`.
   Open the address it prints, then paste back the whole address the browser
   ends at.
 
@@ -45,7 +45,7 @@ your own, with its client id and secret. For GitHub, use
 **Headless servers.** `"loginMethod": "device"` signs in with a code entered
 on the provider's page, from any device. It needs an authorization server
 whose metadata lists a device endpoint; one configured by `tokenUrl` has
-none. Otherwise, sign in with `supergateway login --noBrowser` from a
+none. Otherwise, sign in with `supergateway login --oauthLoginMethod paste` from a
 terminal, as above.
 
 ## Google
@@ -185,7 +185,7 @@ container's own `localhost`. Pick one:
   address and code are in the log and in clients' errors.
 - **Sign in outside, first.** Run `supergateway login` with the same
   `tokenDir` on a machine with a browser, or in the container with
-  `--deviceCode` or `--noBrowser` (`docker exec -it`).
+  `--oauthLoginMethod device` or `paste` (`docker exec -it`).
 
 Keep the token directory on a volume, so logins survive a new container.
 supergateway's images already set `SUPERGATEWAY_TOKEN_DIR` to

@@ -101,11 +101,11 @@ tokenStorage:
   enabled: true # a 100Mi ReadWriteOnce claim, mounted at /var/lib/supergateway
 ```
 
-Then sign in once from the pod. `--noBrowser` prints the address to open and reads back the one the browser ends at; `--deviceCode` signs in with a code instead, where the server offers it:
+Then sign in once from the pod. `--oauthLoginMethod paste` prints the address to open and reads back the one the browser ends at; `--oauthLoginMethod device` signs in with a code instead, where the server offers it:
 
 ```bash
 kubectl exec -it deployment/mcp-supergateway -- \
-  supergateway login linear --config /etc/supergateway/config.json --noBrowser
+  supergateway login linear --config /etc/supergateway/config.json --oauthLoginMethod paste
 ```
 
 - **The gateway makes its own directory**, `oauth`, in the volume, and is given it as `SUPERGATEWAY_TOKEN_DIR`. It keeps tokens only in a directory its user owns that no one else can write to, unless the directory's group is the pod's and it is setgid, as `fsGroup` leaves it. So it can't be the mount itself. Leave `tokenDir` out of `config`: it would take the place of the volume's directory.

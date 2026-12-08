@@ -1,6 +1,12 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import {
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readOAuth } from '../src/config/oauthSettings.js'
@@ -251,7 +257,7 @@ test('what a server answers to a registration is checked before it is kept', asy
   assert.equal(client.authMethod, undefined)
 })
 
-test('a registration is kept whole, as the server answered it, and one this version cannot use is made again', async (t) => {
+test('a registration is kept whole, as the server answered it; one this version cannot use is made again, in memory only', async (t) => {
   const { as, authServer, storage } = await setUp(t, {
     registrationChange: (answer) => ({
       body: {
@@ -277,15 +283,103 @@ test('a registration is kept whole, as the server answered it, and one this vers
   )
   assert.ok(value.registeredAt! >= before && value.registeredAt! <= Date.now())
   // Registered by a later version, to authenticate in a way this one
-  // cannot: registered again.
-  await storage.write(
-    record,
-    { ...value, authMethod: 'private_key_jwt' },
-    kept.generation,
-  )
+  // cannot: registered again, but never written over the later version's,
+  // so the two never take turns replacing each other's.
+  const later = { ...value, authMethod: 'private_key_jwt' }
+  await storage.write(record, later, kept.generation)
   const again = await clientFor(authServer, {}, needs, storage)
   assert.notEqual(again.clientId, first.clientId)
   assert.equal(registrations(as).length, 2)
+  assert.deepEqual(await storage.read(record), {
+    value: later,
+    generation: kept.generation + 1,
+  })
+  // Made once for the process, not at every login, nor for another entry's
+  // store on the same directory; while it is made, another login waits
+  // for it rather than making its own.
+  assert.deepEqual(await clientFor(authServer, {}, needs, storage), again)
+  assert.deepEqual(
+    await clientFor(authServer, {}, needs, new FileOAuthStorage(storage.dir)),
+    again,
+  )
+  assert.equal(registrations(as).length, 2)
+  // A grant issued to it is refreshed with it; one at another server is
+  // not, whatever its client id.
+  const found = await grantClient(authServer, {}, again.clientId, storage)
+  assert.deepEqual(found.client, again)
+  const elsewhere = { ...authServer, issuer: 'https://other.example' }
+  assert.deepEqual(await grantClient(elsewhere, {}, again.clientId, storage), {
+    client: { clientId: again.clientId, authMethod: 'none' },
+  })
+  // Forgotten, as a server that no longer knows it makes it: this one
+  // only, the later version's left as it is, and the next login makes
+  // another (two at once wait for the same one).
+  await found.forget!()
+  assert.deepEqual((await storage.read(record))?.value, later)
+  const [third, fourth] = await Promise.all([
+    clientFor(authServer, {}, needs, storage),
+    clientFor(authServer, {}, needs, storage),
+  ])
+  assert.deepEqual(fourth, third)
+  assert.notEqual(third.clientId, again.clientId)
+  assert.equal(registrations(as).length, 3)
+})
+
+test('a registration in a format only a later version reads is left as it is: one is made, in memory only', async (t) => {
+  let refuse = false
+  const { as, authServer, storage } = await setUp(t, {
+    registrationChange: () =>
+      refuse ? { status: 500, body: { error: 'server_error' } } : undefined,
+  })
+  const record = {
+    kind: 'client' as const,
+    key: { issuer: authServer.issuer, redirectUri: needs.redirectUri! },
+  }
+  await storage.write(record, { clientId: 'later' }, 0)
+  const [name] = readdirSync(storage.dir).filter((one) => one.endsWith('.json'))
+  const path = join(storage.dir, name)
+  // As a later version writes it: a newer format, and what a reader must
+  // understand.
+  writeFileSync(
+    path,
+    JSON.stringify({
+      ...JSON.parse(readFileSync(path, 'utf8')),
+      format: 2,
+      requires: ['somethingNew'],
+    }),
+  )
+  const written = readFileSync(path, 'utf8')
+  await assert.rejects(storage.read(record), /written by a newer supergateway/)
+  // A registration that fails fails every login waiting for it, and is
+  // tried again at the next.
+  refuse = true
+  const failing = await Promise.allSettled([
+    clientFor(authServer, {}, needs, storage),
+    clientFor(authServer, {}, needs, storage),
+  ])
+  assert.deepEqual(
+    failing.map((one) => one.status),
+    ['rejected', 'rejected'],
+  )
+  assert.equal(registrations(as).length, 1)
+  refuse = false
+  const client = await clientFor(authServer, {}, needs, storage)
+  assert.match(client.clientId, /^dyn-/)
+  assert.deepEqual(await clientFor(authServer, {}, needs, storage), client)
+  assert.equal(registrations(as).length, 2)
+  // Nothing written: the later version's record is as it was, alone.
+  assert.equal(readFileSync(path, 'utf8'), written)
+  assert.deepEqual(
+    readdirSync(storage.dir).filter((one) => one.endsWith('.json')),
+    [name],
+  )
+  // A store that fails otherwise is still heard.
+  const broken = {
+    read: async () => {
+      throw new Error('disk on fire')
+    },
+  } as unknown as OAuthStorage
+  await assert.rejects(clientFor(authServer, {}, needs, broken), /disk on fire/)
 })
 
 test('a server that registers nobody says what to do instead', async (t) => {
@@ -372,7 +466,7 @@ test('a store that fails is heard; one another writer won is read again', async 
   )
 })
 
-test('a kept record that is not a registration is replaced by a new one', async (t) => {
+test('a kept record that is not a registration this version knows is left as it is: one is made in memory', async (t) => {
   const { as, authServer, storage } = await setUp(t)
   const record = {
     kind: 'client' as const,
@@ -384,7 +478,10 @@ test('a kept record that is not a registration is replaced by a new one', async 
   await storage.write(record, { something: 'else' }, 0)
   const client = await clientFor(authServer, {}, needs, storage)
   assert.match(client.clientId, /^dyn-/)
-  assert.equal((await storage.read(record))?.generation, 2)
+  assert.deepEqual(await storage.read(record), {
+    value: { something: 'else' },
+    generation: 1,
+  })
   assert.equal(registrations(as).length, 1)
 })
 

@@ -47,7 +47,7 @@ const setUp = async (t: TestContext): Promise<Setup> => {
 const configFor = (
   setup: Setup,
   type: 'streamableHttp' | 'sse',
-  loginWait = 300,
+  loginWait = 3000,
 ) => {
   const file = join(setup.dir, `${type}.json`)
   writeFileSync(

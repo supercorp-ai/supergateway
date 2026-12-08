@@ -748,8 +748,9 @@ test('the brake on browsers lets go once a login completes', async (t) => {
   assert.equal(setup.opened.length, OPENS)
   for (let i = 0; i < 200 && !(await grantOf(setup)); i++) await delay(10)
   assert.ok(await grantOf(setup))
-  // Signed in: the next login opens a browser again.
-  await delay(20)
+  // Signed in: the next login opens a browser again, once this one has
+  // ended (a slow machine is still letting it go after the grant is kept).
+  for (let i = 0; i < 300 && setup.auth['running']; i++) await delay(10)
   await setup.storage.remove(
     setup.record,
     (await setup.storage.read(setup.record))!.generation,

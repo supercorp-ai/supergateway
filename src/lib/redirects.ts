@@ -2,6 +2,7 @@ import type { Logger } from '../types.js'
 import type { RemoteServer } from './upstreamPeer.js'
 import { type RemoteSend, upstreamFetch } from './upstreamFetch.js'
 import type { LoginStatus } from './loginDenial.js'
+import type { ServerSource } from './serverSource.js'
 
 /**
  * `fetch` for a remote server, following its redirects without handing its
@@ -130,3 +131,11 @@ export const remoteFetch = (remote: RemoteServer, logger: Logger) => {
 /** Where signing in to a remote server with `oauth` stands. */
 export const remoteLogin = (remote: RemoteServer): LoginStatus =>
   byRemote.get(remote)?.login!() ?? { state: 'none' }
+
+/** The remote servers a source reaches: itself, or its combined members. */
+export const remotesOf = (source: ServerSource): RemoteServer[] =>
+  source.combined
+    ? source.combined.members.flatMap(remotesOf)
+    : source.upstream
+      ? [source.upstream]
+      : []

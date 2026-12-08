@@ -7,7 +7,7 @@ import { headers } from './lib/headers.js'
 import { streamableHttpToStdio } from './gateways/streamableHttpToStdio.js'
 import { combinedToStdio } from './gateways/combinedToStdio.js'
 import type { EntryOAuth } from './config/cliForEntry.js'
-import { remotesOf } from './lib/serverSource.js'
+import { remotesOf } from './lib/redirects.js'
 import { loginsOf } from './lib/serverStatus.js'
 
 // A remote server bridged to stdio output.

@@ -2,8 +2,8 @@ import type { OwnedChildProcesses } from './ownedChildProcesses.js'
 import type { ServerHealth } from './serverHealth.js'
 import { suppliesOf } from './processSupply.js'
 import type { LoginStatus } from './loginDenial.js'
-import { remotesOf, type ServerSource } from './serverSource.js'
-import { remoteLogin } from './redirects.js'
+import type { ServerSource } from './serverSource.js'
+import { remoteLogin, remotesOf } from './redirects.js'
 
 /**
  * What one server is doing, for `status()`: read from what the gateway

@@ -176,9 +176,8 @@ test('Streamable HTTP: a client that can show an address is told with MCP’s ow
 
 test('SSE: a handshake that needs a login answers with where to sign in, then exits; the next start finds the login', async (t) => {
   const setup = await setUp(t)
-  // Long enough for the resumed login's first poll.
-  const config = configFor(setup, 'sse', 3000)
-  const first = gateway(t, config)
+  // Long enough for the sign-in address, on a slow machine too.
+  const first = gateway(t, configFor(setup, 'sse', 3000))
   first.send(initialize(1))
   const error = (await first.next()).error as {
     code: number
@@ -188,8 +187,9 @@ test('SSE: a handshake that needs a login answers with where to sign in, then ex
   assert.equal(error.data.supergateway.userCode, 'ABCD-EFGH')
   assert.equal(await first.exited, 1)
   setup.as.approveDevices()
-  // The pending device login is resumed by the next start.
-  const second = gateway(t, config)
+  // The pending device login is resumed by the next start, which waits for
+  // its polls longer, on a slow machine too: it answers once signed in.
+  const second = gateway(t, configFor(setup, 'sse', 15000))
   second.send(initialize(1))
   const ready = await second.next()
   assert.ok(ready.result, JSON.stringify(ready))

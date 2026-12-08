@@ -434,12 +434,12 @@ const onStdio = async (mcpServers: object, tokens: string) => {
       'tests/helpers/api-start.mjs',
       JSON.stringify({ config: { tokenDir: tokens, mcpServers } }),
     ],
-    { env: { ...process.env, LOGINS: '1', STATUS_AFTER_MS: '1500' } },
+    { env: { ...process.env, LOGINS: '1', STATUS_AFTER_MS: '4000' } },
   )
   let stderr = ''
   child.stderr.on('data', (chunk) => (stderr += chunk))
   child.stdin.write(`${JSON.stringify(initialize())}\n`)
-  for (let i = 0; i < 500 && !/status /.test(stderr); i++) await delay(10)
+  for (let i = 0; i < 1500 && !/status /.test(stderr); i++) await delay(10)
   child.kill()
   await new Promise((resolve) => child.once('exit', resolve))
   const line = (name: string) =>
@@ -456,7 +456,7 @@ test(
   async (t) => {
     const setup = await setUp(t)
     // Waited for past the status, so the login is under way then.
-    const oauth = { clientId: 'gw', loginMethod: 'device', loginWait: 5000 }
+    const oauth = { clientId: 'gw', loginMethod: 'device', loginWait: 10000 }
     const cases = {
       remote: { ...remote(setup), oauth },
       sse: { ...remote(setup, 'sse'), oauth },

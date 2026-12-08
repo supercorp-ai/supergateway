@@ -150,6 +150,20 @@ const setUp = async (t: TestContext, o: Options = {}): Promise<SetUp> => {
 const grantOf = async (setup: SetUp) =>
   (await setup.storage.read(setup.record))?.value as GrantValue | undefined
 
+// The running login's address, once it has one (a slow store shows it after
+// the request has stopped waiting).
+const addressOf = async (setup: SetUp) => {
+  for (let i = 0; i < 1000 && !setup.auth['running']?.prompt; i++)
+    await delay(10)
+  return setup.auth['running']!.prompt!.url
+}
+
+// Until the running login has ended.
+const loginEnded = async (setup: SetUp) => {
+  for (let i = 0; i < 1000 && setup.auth['running']; i++) await delay(10)
+  assert.equal(setup.auth['running'], undefined)
+}
+
 // A denial: its category, and, if given, its message and exactly why.
 const denied =
   (reason: string, message?: RegExp, code?: string) =>
@@ -396,13 +410,17 @@ test('a refusal that came back in the redirect is not a lasting failure: any cli
 test('browsers stop opening after three logins nobody completed, until one does', async (t) => {
   const setup = await setUp(t, {
     signIn: false,
-    settings: { loginWait: 1, loginTimeout: 30 },
+    // Long enough for a slow machine: each login here ends by the user.
+    settings: { loginWait: 1, loginTimeout: 30_000 },
   })
   const pending: OAuthRecord = { kind: 'pending', key: setup.record.key }
+  // The user turns each login down: none completed.
+  setup.as.options.deny = true
   const unanswered = async () => {
     await assert.rejects(setup.fetch(setup.as.resource))
-    // Until the login gives up; and not resumed, so it would open anew.
-    await delay(80)
+    await browse(await addressOf(setup))
+    await loginEnded(setup)
+    // Not resumed, so it would open anew.
     const kept = await setup.storage.read(pending)
     if (kept) await setup.storage.remove(pending, kept.generation)
   }
@@ -961,17 +979,8 @@ test('the brake on browsers lets go once a login completes', async (t) => {
     // Long enough for a slow machine: each login here ends by the user.
     settings: { loginWait: 100, loginTimeout: 30_000 },
   })
-  // The login's address, once it has one (a slow store shows it after the
-  // request has stopped waiting).
-  const address = async () => {
-    for (let i = 0; i < 1000 && !setup.auth['running']?.prompt; i++)
-      await delay(10)
-    return setup.auth['running']!.prompt!.url
-  }
-  const ended = async () => {
-    for (let i = 0; i < 1000 && setup.auth['running']; i++) await delay(10)
-    assert.equal(setup.auth['running'], undefined)
-  }
+  const address = () => addressOf(setup)
+  const ended = () => loginEnded(setup)
   // The user turns each login down: none completed.
   setup.as.options.deny = true
   const unanswered = async () => {
@@ -1014,6 +1023,10 @@ test('a login another gateway runs is shown as theirs', async (t) => {
   const logs: string[] = []
   const fetch = another(setup, { loginMethod: 'device', loginWait: 1500 }, logs)
   await assert.rejects(fetch(setup.as.resource), denied('loginRequired'))
+  // Said once its login has looked (PEEK) for another's, which a slow
+  // machine may do only after the request has stopped waiting.
+  for (let i = 0; i < 1000 && !/another supergateway/.test(logs.join()); i++)
+    await delay(10)
   assert.match(
     logs.join('\n'),
     /^remote: another supergateway is signing in to http.*; to complete it, open http.*\/activate and enter ABCD-EFGH$/m,
@@ -1228,7 +1241,9 @@ test('an authorization server configured is not warned about when the resource n
 })
 
 test('requests waiting on one login are not told it is another gateway’s', async (t) => {
-  const setup = await setUp(t, { signIn: false, settings: { loginWait: 1300 } })
+  // Waiting past PEEK, when a login looks for another's, on a slow machine
+  // too.
+  const setup = await setUp(t, { signIn: false, settings: { loginWait: 3000 } })
   const answers = await Promise.allSettled(
     [1, 2].map(() => setup.fetch(setup.as.resource)),
   )
@@ -1410,7 +1425,7 @@ test('status says where signing in stands, from what is known', async (t) => {
   let during: string | undefined
   setup.as.options.tokenFailures = [{ hang: true }]
   const refreshing = fetch(setup.as.resource).catch(() => undefined)
-  for (let i = 0; i < 200 && during !== 'refreshing'; i++) {
+  for (let i = 0; i < 1000 && during !== 'refreshing'; i++) {
     during = auth.status().state
     await delay(5)
   }

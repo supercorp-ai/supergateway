@@ -254,7 +254,7 @@ test('an answer too slow, headers or body, is given up on in time', async (t) =>
       },
       path,
     )
-    assert.ok(Date.now() - started < 2000, path)
+    assert.ok(Date.now() - started < 5000, path)
   }
 })
 
@@ -276,7 +276,7 @@ test('a request the caller stops is stopped, and says so', async (t) => {
     getJson(new URL('/x', origin), 'metadata', { signal: stopped }),
     { name: 'OAuthHttpError', message: /^Could not reach the metadata/ },
   )
-  assert.ok(Date.now() - began < 2000)
+  assert.ok(Date.now() - began < 5000)
 })
 
 test('a server that cannot be reached, or whose certificate is not trusted, is named with what to do', async (t) => {

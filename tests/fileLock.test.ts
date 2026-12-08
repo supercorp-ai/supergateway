@@ -354,6 +354,34 @@ test('past its wait, a waiter believes how often a holder says it beats, up to t
   }
 })
 
+test('past its wait, a waiter that was itself away has not seen a stopped holder beat', async (t) => {
+  const dir = directory(t)
+  const lock = join(dir, 'grant.lock')
+  // Said to beat every 400 ms, and never does.
+  foreign(lock, { id: 'later', lease: 1200, beat: 400 })
+  // Its clock moves on 10 ms a reading, and once, just before the wait of
+  // 400 runs out, 60 at once: away longer than half its own lease.
+  let now = 0
+  let jumped = false
+  const clock = () => {
+    now += 10
+    if (!jumped && now >= 350) {
+      jumped = true
+      now += 60
+    }
+    return now
+  }
+  const outcome = await withFileLock(lock, async () => 'taken', {
+    lease: 100,
+    wait: 400,
+    poll: 1,
+    clock,
+  }).catch((error: Error) => error.name)
+  // Away starts the lease over, so it is taken over a lease after.
+  assert.equal(outcome, 'taken')
+  assert.ok(now >= 410 + 1200, `taken at ${now}`)
+})
+
 test('an owner file without a lease longer than the waiter’s own (as 4.5.0’s pre-releases write it) is given the waiter’s own', async (t) => {
   const dir = directory(t)
   // None; shorter; not a number, though it reads as a longer one.

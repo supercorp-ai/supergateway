@@ -261,6 +261,8 @@ class Watch {
   private last = 0
   /** How many owners and counts it has seen, the first included. */
   private states = 0
+  /** When it last saw the owner or its count change. */
+  private changed = 0
 
   constructor(private readonly settings: Settings) {
     this.lease = settings.lease
@@ -275,10 +277,14 @@ class Watch {
     this.last = now
     const seen = said(owner)
     if (away || seen !== this.seen) {
+      // Away, it starts the lease over, but has not seen the holder beat.
+      if (seen !== this.seen) {
+        this.states++
+        this.changed = now
+      }
       this.observed = owner
       this.seen = seen
       this.since = now
-      this.states++
       this.lease = honoured(owner?.lease, this.settings.lease)
       this.beat = beating(owner?.beat, this.lease)
       return false
@@ -292,7 +298,7 @@ class Watch {
   stopped(deadline: number) {
     return (
       this.lease > this.settings.lease &&
-      (this.states === 1 || this.since <= deadline - this.beat)
+      (this.states === 1 || this.changed <= deadline - this.beat)
     )
   }
 }

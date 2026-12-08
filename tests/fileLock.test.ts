@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -214,10 +215,17 @@ test('a holder’s longer lease, in its owner file, is waited out before its loc
   // longer wait, never taken.
   foreign(lock, { id: 'later', lease: 400, beat: 100 })
   let count = 0
-  const beating = setInterval(
-    () => writeFileSync(join(lock, 'beat.later'), String(++count)),
-    100,
-  )
+  // Replaced whole, as a holder does: on Windows a file being read can't
+  // be written, nor renamed onto, for a moment; that beat is skipped.
+  const beating = setInterval(() => {
+    try {
+      const next = join(lock, `beat.later.${++count}`)
+      writeFileSync(next, String(count))
+      renameSync(next, join(lock, 'beat.later'))
+    } catch {
+      // The next beat is in 100 ms.
+    }
+  }, 100)
   t.after(() => clearInterval(beating))
   const begun = Date.now()
   await assert.rejects(

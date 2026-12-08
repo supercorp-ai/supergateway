@@ -1416,3 +1416,43 @@ test('a login the token store fails is a failure for now, and the next request s
   assert.equal((await setup.fetch(setup.as.resource)).status, 200)
   assert.equal(setup.opened.length, 1)
 })
+
+test('a token in use is never authorized with a reason: a check told more scope is needed says loginRequired', async (t) => {
+  let scoped = false
+  const setup = await setUp(t, {
+    settings: { scopes: 'read' },
+    answer: (token) =>
+      token && scoped
+        ? new Response('no', {
+            status: 403,
+            headers: {
+              'www-authenticate':
+                'Bearer error="insufficient_scope", scope="admin"',
+            },
+          })
+        : undefined,
+  })
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  assert.deepEqual(Object.keys(setup.auth.status()).sort(), [
+    'expiresAt',
+    'registration',
+    'resource',
+    'state',
+  ])
+  assert.equal(setup.auth.status().state, 'authorized')
+  // The server now wants more: a check is told, and starts no login.
+  scoped = true
+  await assert.rejects(
+    probing.run(true, () => setup.fetch(setup.as.resource)),
+    denied('loginRequired'),
+  )
+  assert.equal(setup.opened.length, 1)
+  const status = setup.auth.status()
+  assert.equal(status.state, 'loginRequired')
+  assert.equal(status.reason, 'scopeRequired')
+  // A token given again clears it.
+  scoped = false
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  assert.equal(setup.auth.status().state, 'authorized')
+  assert.equal(setup.auth.status().reason, undefined)
+})

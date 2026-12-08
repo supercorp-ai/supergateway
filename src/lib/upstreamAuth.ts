@@ -163,13 +163,12 @@ export class UpstreamAuth {
   private registration?: LoginStatus['registration']
   // Getting a token failed for now: not tried before this (ms).
   private retryAt?: number
-  // Client credentials refused for now in a row, for the pause after each.
+  // A client's own token requests failed in a row, for the pause after
+  // each, and what the last one said.
   private failures = 0
+  private failedWith?: string
   // How the server asked for a login, when `supergateway login` asked it.
   private asked?: Challenge
-  // The server has asked this gateway for a token: from then on, no token
-  // means someone has to sign in, not that none is needed.
-  private challenged = false
 
   constructor(private readonly options: UpstreamAuthOptions) {
     const { oauth, headers } = options
@@ -253,7 +252,6 @@ export class UpstreamAuth {
     const found = await this.discovered(challenge).catch((error: unknown) => {
       throw this.failure(error)
     })
-    this.challenged = true
     if (this.isClient) return this.clientNext(found, challenge, sent)
     if (challenge.status === 401) {
       const grant = await this.grant(found)
@@ -298,7 +296,7 @@ export class UpstreamAuth {
     if (this.paused())
       throw this.denial(
         'loginFailed',
-        `Getting a token is paused until ${new Date(this.retryAt!).toISOString()} after it failed`,
+        `Getting a token is paused until ${new Date(this.retryAt!).toISOString()} after it failed: ${this.failedWith}`,
         found,
       )
     return this.ownToken(sent)
@@ -315,12 +313,17 @@ export class UpstreamAuth {
       this.failures = 0
       return token
     } catch (error) {
-      if (error instanceof OAuthTokenError && forNow(error.failure)) {
+      // Could not answer: asked again soon. Refused (a secret rotated, a
+      // client not yet allowed): not for a while, then with the secret or
+      // key files read again, so one mended meanwhile is used.
+      if (error instanceof OAuthTokenError) {
         this.failures++
-        this.retryAt = Date.now() + backoffAfter(this.failures)
-      } else if (error instanceof OAuthTokenError) {
-        this.lasting = this.failure(error).denial
-        this.reason = 'loginFailed'
+        this.retryAt =
+          Date.now() +
+          (forNow(error.failure)
+            ? backoffAfter(this.failures)
+            : pauseAfterRefusal(this.failures))
+        this.failedWith = error.message
       }
       throw this.failure(error)
     }
@@ -341,6 +344,7 @@ export class UpstreamAuth {
         grant && registeredBy(this.options.oauth.settings, grant.clientId)
     }
     this.retryAt = undefined
+    this.failedWith = undefined
     this.reason = undefined
     return token
   }
@@ -356,22 +360,29 @@ export class UpstreamAuth {
   /** Where signing in stands: from what this gateway knows, never asked. */
   status(): LoginStatus {
     const known: Partial<LoginStatus> = {
-      ...(this.reason && { reason: this.reason }),
       ...(this.resource && { resource: this.resource }),
       ...(this.registration && { registration: this.registration }),
     }
+    // Why a login is needed: said only beside a state that needs one.
+    const why = this.reason === undefined ? {} : { reason: this.reason }
     const prompt = this.running?.prompt
     if (this.running)
       return {
         state: 'loginRequired',
         ...known,
+        ...why,
         ...(prompt && {
           url: prompt.verificationUriComplete ?? prompt.url,
           ...(prompt.userCode && { userCode: prompt.userCode }),
         }),
       }
     if (this.lasting)
-      return { state: 'loginRequired', ...known, error: this.lasting.message }
+      return {
+        state: 'loginRequired',
+        ...known,
+        ...why,
+        error: this.lasting.message,
+      }
     // Until another login brings another token.
     if (this.refused && this.refused.token === this.current)
       return {
@@ -385,14 +396,16 @@ export class UpstreamAuth {
       return {
         state: 'paused',
         ...known,
-        reason: 'refreshFailed',
+        reason: this.isClient ? 'tokenRequestFailed' : 'refreshFailed',
+        ...(this.failedWith !== undefined && { error: this.failedWith }),
         retryAt: new Date(this.retryAt!).toISOString(),
       }
-    // Asked, with no token to give and no login under way (a health check
-    // starts none): someone has to sign in. Not asked: nothing is needed
-    // yet, and there is no why.
-    if (this.current === undefined)
-      return { state: this.challenged ? 'loginRequired' : 'none', ...known }
+    // The last request could not be given a token (a health check starts
+    // no login): someone has to sign in, or mend what failed.
+    if (this.reason !== undefined)
+      return { state: 'loginRequired', ...known, reason: this.reason }
+    // Not asked yet: nothing is needed.
+    if (this.current === undefined) return { state: 'none', ...known }
     return {
       state: 'authorized',
       ...known,
@@ -482,7 +495,6 @@ export class UpstreamAuth {
         (error.failure === 'refused' || error.failure === 'unsupported')
       ) {
         this.lasting = this.failure(error).denial
-        this.reason = 'loginFailed'
       }
       throw error
     }
@@ -866,6 +878,8 @@ export class UpstreamAuth {
   // the login.
   private failure(error: unknown): LoginDenialError {
     const { message } = error as Error
+    // Said by status() until a token is given.
+    this.reason = 'loginFailed'
     if (error instanceof OAuthStorageError)
       return this.denial('loginFailed', `the token store: ${message}`)
     const failed = this.denial('loginFailed', message)
@@ -877,7 +891,6 @@ export class UpstreamAuth {
       this.options.oauth.settings.clientPrivateKeyFile === undefined
     ) {
       this.lasting = failed.denial
-      this.reason = 'loginFailed'
     }
     return failed
   }
@@ -979,6 +992,13 @@ export async function revokeGrant(
       ]
     : []
 }
+
+/**
+ * The pause after a client's own credentials were refused, in ms: a minute,
+ * doubled at each refusal in a row, up to an hour.
+ */
+export const pauseAfterRefusal = (failures: number) =>
+  Math.min(60_000 * 2 ** (failures - 1), 3_600_000)
 
 // A failure that may pass: the server could not be reached, or answer.
 const forNow = (failure: TokenFailure) =>

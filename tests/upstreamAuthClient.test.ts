@@ -10,7 +10,7 @@ import type { OAuthSettings } from '../src/config/oauthSettings.js'
 import { LoginDenialError } from '../src/lib/loginDenial.js'
 import type { GrantValue } from '../src/lib/oauthGrant.js'
 import { FileOAuthStorage, type OAuthRecord } from '../src/lib/oauthStorage.js'
-import { UpstreamAuth } from '../src/lib/upstreamAuth.js'
+import { pauseAfterRefusal, UpstreamAuth } from '../src/lib/upstreamAuth.js'
 import type { Fetch } from '../src/lib/upstreamFetch.js'
 import {
   startOAuthServer,
@@ -229,20 +229,52 @@ test('a client token the server stops taking is replaced; one refused as soon as
   assert.equal(setup.as.grants.client_credentials, 4)
 })
 
-test('a client the server refuses is a lasting failure, said with why', async (t) => {
-  const setup = await setUp(t, { settings: { clientSecret: 'wrong' } })
+test('a client the server refuses is paused, a minute then longer, and its secret file read again after', async (t) => {
+  const secret = join(mkdtempSync(join(tmpdir(), 'client-secret-')), 'secret')
+  t.after(() => {
+    try {
+      rmSync(secret, { force: true, maxRetries: 10 })
+    } catch {}
+  })
+  writeFileSync(secret, 'wrong\n')
+  const setup = await setUp(t, {
+    settings: { clientSecret: undefined, clientSecretFile: secret },
+  })
+  const started = Date.now()
   await assert.rejects(
     setup.fetch(setup.as.resource),
     denied('loginFailed', /invalid_client/),
   )
-  const asked = tokenRequests(setup.as)
-  await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
-  assert.equal(tokenRequests(setup.as), asked)
   const status = setup.auth.status()
-  assert.equal(status.state, 'loginRequired')
-  assert.equal(status.reason, 'loginFailed')
+  assert.equal(status.state, 'paused')
+  assert.equal(status.reason, 'tokenRequestFailed')
   assert.match(String(status.error), /invalid_client/)
   assert.ok(!JSON.stringify(status).includes('wrong'))
+  const pause = Date.parse(status.retryAt!) - started
+  assert.ok(
+    pause >= 60_000 && pause < 61_000 + (Date.now() - started),
+    String(pause),
+  )
+  // Not asked again meanwhile, and told why.
+  const asked = tokenRequests(setup.as)
+  await assert.rejects(
+    setup.fetch(setup.as.resource),
+    denied(
+      'loginFailed',
+      /Getting a token is paused until \S+ after it failed: .*invalid_client/,
+    ),
+  )
+  assert.equal(tokenRequests(setup.as), asked)
+  // The secret mended in its file; once the pause is over, it is read again.
+  writeFileSync(secret, 's3cret\n')
+  ;(setup.auth as unknown as { retryAt: number }).retryAt = Date.now()
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  assert.equal(setup.auth.status().state, 'authorized')
+  // A minute, doubled at each refusal in a row, up to an hour.
+  assert.deepEqual(
+    [1, 2, 3, 6, 7, 20].map(pauseAfterRefusal),
+    [60_000, 120_000, 240_000, 1_920_000, 3_600_000, 3_600_000],
+  )
 })
 
 test('a server that cannot give a client token now is asked again only after a pause, which status shows', async (t) => {
@@ -261,7 +293,8 @@ test('a server that cannot give a client token now is asked again only after a p
   )
   const paused = setup.auth.status()
   assert.equal(paused.state, 'paused')
-  assert.equal(paused.reason, 'refreshFailed')
+  assert.equal(paused.reason, 'tokenRequestFailed')
+  assert.match(String(paused.error), /temporarily_unavailable/)
   assert.equal(paused.resource, setup.as.resource)
   const first = Date.parse(paused.retryAt!) - started
   assert.ok(

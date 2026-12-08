@@ -113,7 +113,9 @@ export interface LoginStatus {
    * `refreshRefused`, `requestChanged`), or `scopeRequired` (the server asked
    * for more scopes), `tokenRejected` (it refused a token just issued) or
    * `loginFailed` (signing in cannot work as configured, or was refused);
-   * for `paused`, `refreshFailed`.
+   * for `paused`, `refreshFailed` (refreshing a login's token failed) or
+   * `tokenRequestFailed` (a client that is its own account was refused a
+   * token, or could not get one; `error` says which).
    */
   reason?: string
   /** When the token in use expires, if the server said (ISO 8601). */

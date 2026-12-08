@@ -462,8 +462,7 @@ export class UpstreamAuth {
             `signing in fails for every user, as the gateway is configured: ${error.message}`,
           ).denial,
         )
-      else if (this.perUser)
-        this.lastFailed = error instanceof Error ? error.message : String(error)
+      else if (this.perUser) this.lastFailed = (error as Error).message
       throw error
     }
   }

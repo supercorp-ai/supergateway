@@ -855,12 +855,14 @@ test('what fails a user’s login for every user: the gateway’s own client ref
   // An answer with no error of the server's: this sign-in's alone.
   const once = await setUp(t)
   const bob = once.userOf('bob')
-  once.as.options.tokenFailures = [
-    { status: 500, body: 'unavailable', type: 'text/plain' },
-  ]
-  const his = (await denialOf(bob.fetch(BASE))).url!
-  assert.equal((await once.browser('bob').connect(his)).response.status, 502)
-  assert.equal((await denialOf(bob.fetch(BASE))).reason, 'loginRequired')
+  for (const status of [400, 500]) {
+    once.as.options.tokenFailures = [
+      { status, body: 'unavailable', type: 'text/plain' },
+    ]
+    const his = (await denialOf(bob.fetch(BASE))).url!
+    assert.equal((await once.browser('bob').connect(his)).response.status, 502)
+    assert.equal((await denialOf(bob.fetch(BASE))).reason, 'loginRequired')
+  }
   // Nor one that may pass, whatever error it names.
   for (const status of [429, 503]) {
     once.as.options.tokenFailures = [

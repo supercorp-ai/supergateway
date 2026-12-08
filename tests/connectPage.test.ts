@@ -1800,6 +1800,37 @@ test('what is used or ends here is no longer counted, before the store is listed
   )
 })
 
+test('what expires before the store is listed again is no longer counted', async (t) => {
+  let now = Date.now()
+  const setup = await setUp(t, {
+    now: () => now,
+    limits: { flows: 1, flowLife: 30_000 },
+  })
+  const alice = await setup.connect.link(setup.login())
+  assert.equal((await press(setup, alice.url)).status, 303)
+  now += 30_000
+  const bob = await setup.connect.link(setup.login('bob'))
+  assert.equal(
+    (await press(setup, bob.url, new Browser(setup.rewrite))).status,
+    303,
+  )
+})
+
+test('a sign-in ended in a gateway that never counted any gives its place back', async (t) => {
+  const setup = await setUp(t, { limits: { flowsPerUser: 1 } })
+  const there = await replica(t, setup)
+  const answer = await toIssuerAnswer(setup)
+  // Replayed at the other, from a browser without its cookie: ended there.
+  const stolen = await new Browser((url) =>
+    url.replace(BASE, there.local),
+  ).request(answer)
+  assert.equal(stolen.status, 400)
+  assert.equal(
+    (await press(setup, (await setup.connect.link(setup.login())).url)).status,
+    303,
+  )
+})
+
 test('another gateway’s sign-ins count toward all from the next listing, a minute on', async (t) => {
   let now = Date.now()
   const setup = await setUp(t, { now: () => now, limits: { flows: 2 } })

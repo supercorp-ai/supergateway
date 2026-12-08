@@ -215,16 +215,17 @@ async function resourceMetadata(
           : []),
         new URL('/.well-known/oauth-protected-resource', server),
       ]
-  const found = await firstFound(candidates, async (url) => {
-    const asked = getJson(url, 'resource metadata', options.request)
-    const answer = await (options.resourceMetadataUrl
-      ? asked
-      : asked.catch(elsewhere))
+  const look = async (url: URL) => {
+    const answer = await getJson(url, 'resource metadata', options.request)
     // Not here, or not JSON (a login wall's HTML page): look further.
-    return answer?.status === 200 && answer.body
+    return answer.status === 200 && answer.body
       ? { url, body: answer.body }
       : undefined
-  })
+  }
+  // Where the server pointed is the only place; the rest are guesses.
+  const found = options.resourceMetadataUrl
+    ? await look(candidates[0])
+    : await firstGuessed(candidates, look)
   if (found) {
     const { url, body } = found
     if (typeof body.resource !== 'string')
@@ -281,24 +282,35 @@ async function authServerMetadata(
       ? [new URL(`${path}/.well-known/openid-configuration`, base)]
       : []),
   ]
-  return firstFound(candidates, async (url) => {
-    const found = await getJson(
-      url,
-      'authorization server metadata',
-      request,
-    ).catch(elsewhere)
-    return found?.status === 200 && found.body
+  return firstGuessed(candidates, async (url) => {
+    const found = await getJson(url, 'authorization server metadata', request)
+    return found.status === 200 && found.body
       ? describe(found.body, issuer, url)
       : undefined
   })
 }
 
-// A URL guessed at that sends the client to another site is not where the
-// metadata is (Slack's OpenID Connect one does): the next is looked at. One
-// the server pointed to, or the configuration named, is an error.
-const elsewhere = (error: unknown) => {
-  if (error instanceof OAuthRedirectError) return undefined
-  throw error
+// What `look` finds at the first of the addresses guessed at that has it.
+// One that sends the client to another site is not where it is (Slack's
+// OpenID Connect one does), and one that cannot answer now (5xx, 429: a
+// proxy in front of one path, say) may not be either: the next is looked
+// at. If none has it and one could not answer, that is the answer: it may
+// have. An address the server pointed to, or the configuration named, is
+// never passed over.
+async function firstGuessed<R>(
+  candidates: URL[],
+  look: (url: URL) => Promise<R | undefined>,
+): Promise<R | undefined> {
+  let busyAt: OAuthBusyError | undefined
+  const found = await firstFound(candidates, (url) =>
+    look(url).catch((error: unknown) => {
+      if (error instanceof OAuthBusyError) busyAt ??= error
+      else if (!(error instanceof OAuthRedirectError)) throw error
+      return undefined
+    }),
+  )
+  if (found === undefined && busyAt) throw busyAt
+  return found
 }
 
 // What `look` finds for the first of `items` it finds anything for, trying

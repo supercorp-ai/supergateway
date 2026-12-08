@@ -1,6 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { authServerAt, discover } from '../src/lib/oauthDiscovery.js'
+import { OAuthBusyError } from '../src/lib/oauthHttp.js'
 import {
   startOAuthServer,
   type OAuthServerOptions,
@@ -681,4 +682,75 @@ test('a grant’s server is looked up by its issuer alone', async (t) => {
   assert.equal(found?.revocationEndpoint?.href, `${as.issuer}/revoke`)
   const bare = await server(t, { metadata: 'none' })
   assert.equal(await authServerAt(bare.issuer), undefined)
+})
+
+test('an address guessed at that cannot answer now is passed over; if none has it, it is busy', async (t) => {
+  // A proxy in front of the path answers 502; the root has the metadata.
+  const root = await server(t, {
+    prm: 'root',
+    failing: { '/.well-known/oauth-protected-resource/mcp': 502 },
+  })
+  const found = await discover(new URL(root.resource))
+  assert.equal(found.authServer.issuer, root.issuer)
+  // The same for the issuer's: OpenID Connect's place, after RFC 8414's.
+  const oidc = await server(t, {
+    metadata: 'oidc',
+    failing: { '/.well-known/oauth-authorization-server': 429 },
+  })
+  assert.equal(
+    (await discover(new URL(oidc.resource))).authServer.issuer,
+    oidc.issuer,
+  )
+  // Nowhere has it, and one could not say: busy, not missing.
+  const none = await server(t, {
+    metadata: 'oidc',
+    failing: {
+      '/.well-known/oauth-authorization-server': 503,
+      '/.well-known/openid-configuration': 404,
+    },
+  })
+  await assert.rejects(
+    discover(new URL(none.resource)),
+    (error: Error) =>
+      error instanceof OAuthBusyError && / answered 503: /.test(error.message),
+  )
+  const prmNone = await server(t, {
+    prm: 'root',
+    failing: {
+      '/.well-known/oauth-protected-resource/mcp': 502,
+      '/.well-known/oauth-protected-resource': 404,
+    },
+  })
+  await assert.rejects(
+    discover(new URL(prmNone.resource)),
+    (error: Error) =>
+      error instanceof OAuthBusyError && / answered 502: /.test(error.message),
+  )
+})
+
+test('an address the server pointed to, or the configuration named, that cannot answer now is busy', async (t) => {
+  const as = await server(t, {
+    prm: 'root',
+    failing: {
+      '/.well-known/oauth-protected-resource/mcp': 503,
+      '/.well-known/oauth-authorization-server': 503,
+    },
+  })
+  // Its 401 pointed at the path; the root, which has it, is not looked at.
+  await assert.rejects(
+    discover(new URL(as.resource), {
+      resourceMetadataUrl: `${as.origin}/.well-known/oauth-protected-resource/mcp`,
+    }),
+    OAuthBusyError,
+  )
+  assert.ok(
+    !paths(as).includes('/.well-known/oauth-protected-resource'),
+    paths(as).join(' '),
+  )
+  await assert.rejects(
+    discover(new URL(as.resource), {
+      authServerMetadataUrl: `${as.origin}/.well-known/oauth-authorization-server`,
+    }),
+    OAuthBusyError,
+  )
 })

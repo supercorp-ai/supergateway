@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { busy, untilFree } from '../src/lib/busyFile.js'
+import { busy, untilFree, untilFreeSync } from '../src/lib/busyFile.js'
 
 // busy() and untilFree(): on Windows, a file another process holds open for
 // a moment is waited out; elsewhere, and for anything else, a failure is
@@ -64,6 +64,41 @@ test('anything but busy fails at once', async (t) => {
       tries++
       throw failure('ENOSPC')
     }, 5000),
+    { code: 'ENOSPC' },
+  )
+  assert.equal(tries, 1)
+})
+
+test('on the way out, a busy file is waited out in place, within the budget, and anything else fails at once', (t) => {
+  on(t, 'win32')
+  let tries = 0
+  const started = Date.now()
+  assert.equal(
+    untilFreeSync(() => {
+      if (++tries < 4) throw failure('EBUSY')
+      return 'moved'
+    }, 5000),
+    'moved',
+  )
+  // 10 + 20 + 40 ms waited, in place.
+  assert.ok(Date.now() - started >= 65, `${Date.now() - started} ms`)
+  tries = 0
+  assert.throws(
+    () =>
+      untilFreeSync(() => {
+        tries++
+        throw failure('EPERM')
+      }, 100),
+    { code: 'EPERM' },
+  )
+  assert.ok(tries > 1)
+  tries = 0
+  assert.throws(
+    () =>
+      untilFreeSync(() => {
+        tries++
+        throw failure('ENOSPC')
+      }, 5000),
     { code: 'ENOSPC' },
   )
   assert.equal(tries, 1)

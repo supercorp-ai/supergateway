@@ -117,12 +117,14 @@ const setUp = async (t: TestContext, o: Options = {}) => {
   }
 }
 
+// A denial: its category, and, if given, its message and exactly why.
 const denied =
-  (reason: string, message?: RegExp) =>
+  (reason: string, message?: RegExp, code?: string) =>
   (error: unknown): boolean => {
     assert.ok(error instanceof LoginDenialError, String(error))
     assert.equal(error.denial.reason, reason)
     if (message) assert.match(error.message, message)
+    if (code) assert.equal(error.denial.code, code)
     return true
   }
 
@@ -223,7 +225,7 @@ test('a client token the server stops taking is replaced; one refused as soon as
   assert.equal(setup.as.grants.client_credentials, 4)
   const status = setup.auth.status()
   assert.equal(status.state, 'loginRequired')
-  assert.equal(status.reason, 'tokenRejected')
+  assert.equal(status.code, 'tokenRejected')
   assert.match(String(status.error), /refused the token/)
   // Not asked for again for that token.
   await assert.rejects(setup.fetch(setup.as.resource), denied('tokenRejected'))
@@ -248,7 +250,7 @@ test('a client the server refuses is paused, a minute then longer, and its secre
   )
   const status = setup.auth.status()
   assert.equal(status.state, 'paused')
-  assert.equal(status.reason, 'tokenRequestFailed')
+  assert.equal(status.code, 'tokenRequestFailed')
   assert.match(String(status.error), /invalid_client/)
   assert.ok(!JSON.stringify(status).includes('wrong'))
   const pause = Date.parse(status.retryAt!) - started
@@ -290,11 +292,11 @@ test('a server that cannot give a client token now is asked again only after a p
   const started = Date.now()
   await assert.rejects(
     setup.fetch(setup.as.resource),
-    denied('loginFailed', /temporarily_unavailable/),
+    denied('loginFailed', /temporarily_unavailable/, 'tokenRequestFailed'),
   )
   const paused = setup.auth.status()
   assert.equal(paused.state, 'paused')
-  assert.equal(paused.reason, 'tokenRequestFailed')
+  assert.equal(paused.code, 'tokenRequestFailed')
   assert.match(String(paused.error), /temporarily_unavailable/)
   assert.equal(paused.resource, setup.as.resource)
   const first = Date.parse(paused.retryAt!) - started
@@ -304,7 +306,11 @@ test('a server that cannot give a client token now is asked again only after a p
   )
   await assert.rejects(
     setup.fetch(setup.as.resource),
-    denied('loginFailed', /Getting a token is paused until/),
+    denied(
+      'loginFailed',
+      /Getting a token is paused until/,
+      'tokenRequestFailed',
+    ),
   )
   assert.equal(tokenRequests(setup.as), 1)
   // Each pause in a row is longer.
@@ -320,7 +326,7 @@ test('a server that cannot give a client token now is asked again only after a p
   assert.equal((await setup.fetch(setup.as.resource)).status, 200)
   const status = setup.auth.status()
   assert.equal(status.state, 'authorized')
-  assert.equal('reason' in status || 'retryAt' in status, false)
+  assert.equal('code' in status || 'retryAt' in status, false)
 })
 
 test('pauses for a client token stop growing at five minutes', async (t) => {
@@ -517,7 +523,7 @@ test('a login a running gateway cannot show is a lasting failure that says what 
   assert.equal(setup.as.requests.length, 0)
   const status = setup.auth.status()
   assert.equal(status.state, 'loginRequired')
-  assert.equal(status.reason, 'loginFailed')
+  assert.equal(status.code, 'loginFailed')
 })
 
 test('status says why a login is needed, and where the user is to go', async (t) => {
@@ -538,7 +544,7 @@ test('status says why a login is needed, and where the user is to go', async (t)
     status = setup.auth.status()
   }
   assert.equal(status.state, 'loginRequired')
-  assert.equal(status.reason, 'notLoggedIn')
+  assert.equal(status.code, 'notLoggedIn')
   assert.equal(status.resource, setup.as.resource)
   assert.ok(status.url)
   setup.as.approveDevices()
@@ -554,7 +560,7 @@ test('status says why a login is needed, and where the user is to go', async (t)
   status = setup.auth.status()
   assert.equal(status.state, 'authorized')
   assert.equal(status.registration, 'dcr')
-  assert.equal('reason' in status, false)
+  assert.equal('code' in status, false)
 })
 
 test('a key proves the client in a browser login’s code exchange and in its refreshes', async (t) => {
@@ -605,7 +611,7 @@ test('a refresh that fails for now is said in status as a pause, until when', as
   const grant = (await setup.storage.read(record))!.value as GrantValue
   assert.deepEqual(status, {
     state: 'paused',
-    reason: 'refreshFailed',
+    code: 'refreshFailed',
     resource: setup.as.resource,
     registration: 'preRegistered',
     retryAt: new Date(grant.backoff!.until).toISOString(),
@@ -619,7 +625,7 @@ test('a refresh that fails for now is said in status as a pause, until when', as
   ;(setup.auth as unknown as { retryAt: number }).retryAt = Date.now() - 1
   assert.equal((await setup.fetch(setup.as.resource)).status, 200)
   assert.equal(setup.auth.status().state, 'authorized')
-  assert.equal(setup.auth.status().reason, undefined)
+  assert.equal(setup.auth.status().code, undefined)
 })
 
 test('a client asked for more scopes without being told which is told to configure them', async (t) => {
@@ -639,7 +645,11 @@ test('a client asked for more scopes without being told which is told to configu
   more = true
   await assert.rejects(
     setup.fetch(setup.as.resource),
-    denied('loginFailed', /wants the scopes \(not named\) for this/),
+    denied(
+      'loginFailed',
+      /wants the scopes \(not named\) for this/,
+      'scopeRequired',
+    ),
   )
 })
 
@@ -651,7 +661,7 @@ test('a client whose tokens were refused is authorized again once a new token is
   await setup.fetch(setup.as.resource)
   refuseAll = true
   await assert.rejects(setup.fetch(setup.as.resource), denied('tokenRejected'))
-  assert.equal(setup.auth.status().reason, 'tokenRejected')
+  assert.equal(setup.auth.status().code, 'tokenRejected')
   // The resource takes tokens again; the one kept runs out, and the next
   // request takes a new one.
   refuseAll = false
@@ -664,7 +674,7 @@ test('a client whose tokens were refused is authorized again once a new token is
   assert.equal((await setup.fetch(setup.as.resource)).status, 200)
   const status = setup.auth.status()
   assert.equal(status.state, 'authorized')
-  assert.equal(status.reason, undefined)
+  assert.equal(status.code, undefined)
   assert.equal(status.error, undefined)
 })
 
@@ -920,7 +930,7 @@ test('a key that cannot sign is a lasting configuration failure when inline; a k
   assert.equal(tokenRequests(), asked)
   const status = setup.auth.status()
   assert.equal(status.state, 'loginRequired')
-  assert.equal(status.reason, 'loginFailed')
+  assert.equal(status.code, 'loginFailed')
   assert.match(status.error!, /cannot sign with PS256/)
   assert.equal(status.retryAt, undefined)
 
@@ -954,7 +964,7 @@ test('a failure that may pass never says someone must sign in: a working token s
   await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
   const paused = setup.auth.status()
   assert.equal(paused.state, 'paused')
-  assert.equal(paused.reason, 'tokenRequestFailed')
+  assert.equal(paused.code, 'tokenRequestFailed')
   assert.ok(paused.retryAt)
   // Once the pause is over, before anything is asked: what it was, never
   // loginRequired.
@@ -964,10 +974,13 @@ test('a failure that may pass never says someone must sign in: a working token s
   const lock = setup.storage.lock.bind(setup.storage)
   setup.storage.lock = () =>
     Promise.reject(new LockBusyError(String(setup.record.key.resource), 1))
-  await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
+  await assert.rejects(
+    setup.fetch(setup.as.resource),
+    denied('loginFailed', undefined, 'unavailable'),
+  )
   const held = setup.auth.status()
   assert.equal(held.state, 'authorized', JSON.stringify(held))
-  assert.equal('reason' in held, false)
+  assert.equal('code' in held, false)
   setup.storage.lock = lock
   // A refusal is not one that may pass: someone must mend it.
   setup.as.options.tokenFailures!.push({
@@ -975,10 +988,13 @@ test('a failure that may pass never says someone must sign in: a working token s
     body: { error: 'invalid_client' },
   })
   auth.retryAt = Date.now() - 1
-  await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
+  await assert.rejects(
+    setup.fetch(setup.as.resource),
+    denied('loginFailed', undefined, 'loginFailed'),
+  )
   auth.retryAt = Date.now() - 1
   assert.deepEqual(
-    [setup.auth.status().state, setup.auth.status().reason],
+    [setup.auth.status().state, setup.auth.status().code],
     ['loginRequired', 'loginFailed'],
   )
 })

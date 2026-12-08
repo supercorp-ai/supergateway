@@ -87,13 +87,6 @@ export interface LoginFor {
   principal?: string
 }
 
-/**
- * What a library user's `onLogin` hook is told. Only `prompt` now; more
- * types will be added (a login completed, a refresh failed): ignore those
- * you do not know.
- */
-export type LoginEvent = { type: 'prompt' } & LoginPrompt
-
 export interface LoginContext {
   storage: OAuthStorage
   /** The grant's record; its key's `issuer` must be the server's. */

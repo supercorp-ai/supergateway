@@ -19,9 +19,61 @@ export const LOGIN_WAIT = 45_000
 const URL_ELICITATION_REQUIRED = -32042
 
 /**
+ * Exactly why, as one code: the same list in a denial (`code`), in
+ * `status()` (`code`) and in the log. Kept from version to version; more may
+ * be added, so handle one you do not know by its category (a denial's
+ * `reason`, a status's `state`).
+ *
+ * Someone has to sign in (a denial's `loginRequired`, a status's
+ * `loginRequired`):
+ * - `notLoggedIn`: nobody has signed in yet;
+ * - `noRefreshToken`: the token expired, and the server gave no refresh
+ *   token;
+ * - `refreshTokenExpired`: the refresh token's own lifetime ended;
+ * - `refreshTokenRefused`: the server no longer takes the refresh token;
+ * - `clientUnknown`: the server no longer knows the gateway's client;
+ * - `clientChanged`: the login is another client's than the one configured;
+ * - `refreshRefused`: the server refused to refresh, for another reason;
+ * - `requestChanged`: the gateway is configured to ask for more, or for
+ *   something else, than the login was given;
+ * - `scopeRequired`: the server asked for more scopes than the token has.
+ *
+ * Signing in would not help:
+ * - `tokenRejected`: the server refused a token just issued for it;
+ * - `loginFailed`: signing in cannot work as configured, or was refused
+ *   (`message` and a status's `error` say why);
+ * - `userRequired`: the server signs in each user (`tokenSharing: "user"`),
+ *   and the request came from no user (with an API key, say).
+ *
+ * Failed for now (a denial's `loginFailed`, a status's `paused`):
+ * - `refreshFailed`: refreshing the token failed, and waits until
+ *   `retryAt`;
+ * - `tokenRequestFailed`: a client that is its own account could not get a
+ *   token, and waits until `retryAt`;
+ * - `unavailable`: a server, or the token store, could not answer just then:
+ *   asking again may work.
+ */
+export type LoginCode =
+  | 'notLoggedIn'
+  | 'noRefreshToken'
+  | 'refreshTokenExpired'
+  | 'refreshTokenRefused'
+  | 'clientUnknown'
+  | 'clientChanged'
+  | 'refreshRefused'
+  | 'requestChanged'
+  | 'scopeRequired'
+  | 'tokenRejected'
+  | 'loginFailed'
+  | 'userRequired'
+  | 'refreshFailed'
+  | 'tokenRequestFailed'
+  | 'unavailable'
+
+/**
  * Why a request was answered without being made, as clients get it in the
- * error's `data.supergateway`. The field names and `reason` values are kept
- * from version to version; the English `message` is not.
+ * error's `data.supergateway`. The field names, `reason` and `code` values
+ * are kept from version to version; the English `message` is not.
  */
 export interface LoginDenial {
   /**
@@ -37,6 +89,8 @@ export interface LoginDenial {
    * More may be added: handle one you do not know as `loginRequired`.
    */
   reason: 'loginRequired' | 'loginFailed' | 'tokenRejected' | 'userRequired'
+  /** Exactly why (see LoginCode). */
+  code?: LoginCode
   message: string
   /**
    * Where to sign in: the authorization server's page, or, for a server
@@ -94,9 +148,9 @@ export const isLoginDenial = (error: unknown) =>
 
 /**
  * Where signing in to one remote server stands, for `status()`. Every union
- * here is open: more states, reasons and ways of registering may be added,
+ * here is open: more states, codes and ways of registering may be added,
  * so handle one you do not know as its nearest general case (a state as
- * `loginRequired`, a reason as "a login is needed").
+ * `loginRequired`, a code by its state).
  */
 export interface LoginStatus {
   /**
@@ -111,30 +165,21 @@ export interface LoginStatus {
    *   check starts none), or signing in failed in a way another try would
    *   repeat (`error`). A failure that may pass (a server down or busy, the
    *   token store held up by another) never makes it so: the state stays
-   *   what it was, or `paused` while asking again waits;
-   * - `perUser`: the server signs in each user (`tokenSharing: "user"`):
-   *   how their logins stand is counted in `users`, never told one by one,
-   *   and nothing else is said here.
+   *   what it was, or `paused` while asking again waits.
+   *
+   * A server that signs in each user (`tokenSharing: "user"`) has no login
+   * of the gateway's own: `none`, and how its users' logins stand is
+   * counted in `users`.
    */
-  state:
-    | 'none'
-    | 'authorized'
-    | 'refreshing'
-    | 'paused'
-    | 'loginRequired'
-    | 'perUser'
+  state: 'none' | 'authorized' | 'refreshing' | 'paused' | 'loginRequired'
   /**
-   * Why, as a code: for `loginRequired`, one of the grant's
-   * (`notLoggedIn`, `noRefreshToken`, `refreshTokenExpired`,
-   * `refreshTokenRefused`, `clientUnknown`, `clientChanged`,
-   * `refreshRefused`, `requestChanged`), or `scopeRequired` (the server asked
-   * for more scopes), `tokenRejected` (it refused a token just issued) or
-   * `loginFailed` (signing in cannot work as configured, or was refused);
-   * for `paused`, `refreshFailed` (refreshing a login's token failed) or
-   * `tokenRequestFailed` (a client that is its own account was refused a
-   * token, or could not get one; `error` says which).
+   * Exactly why (see LoginCode): beside `loginRequired`, one of those that
+   * need someone to sign in, or `tokenRejected`, `loginFailed`; beside
+   * `paused`, `refreshFailed` or `tokenRequestFailed` (`error` says why).
    */
-  reason?: string
+  code?: LoginCode
+  /** `user`: the server signs in each user with their own account. */
+  tokenSharing?: 'user'
   /** When the token in use expires, if the server said (ISO 8601). */
   expiresAt?: string
   /** When getting a token is tried again, while `paused` (ISO 8601). */
@@ -151,8 +196,8 @@ export interface LoginStatus {
    */
   registration?: 'preRegistered' | 'cimd' | 'dcr'
   /**
-   * `perUser`: the users the gateway currently tracks (see UserViews), and
-   * how many of them stand where; the rest are `none`.
+   * With `tokenSharing: "user"`: the users the gateway currently tracks
+   * (see UserViews), and how many of them stand where; the rest are `none`.
    */
   users?: UserLoginCounts
 }
@@ -166,17 +211,31 @@ export interface UserLoginCounts {
   loginRequired: number
 }
 
-/** A login that needs the user: the library's `onLogin` is told. */
-export interface LoginEvent {
+/**
+ * What the library's `onLogin` is told, by `type`. Only `prompt` now; more
+ * types will be added (a login completed, a refresh failed, a login
+ * revoked), each with its own fields: ignore a type you do not know.
+ */
+export type LoginEvent = LoginPromptEvent
+
+/** `prompt`: a login needs the user, who must be shown where to go. */
+export interface LoginPromptEvent {
+  type: 'prompt'
   /** The server's name in the gateway's configuration. */
   server: string
+  /** The authorization server to sign in to. */
+  issuer: string
+  /** The resource the login is for, once the server has said. */
+  resource?: string
   /**
-   * Where to sign in; for a device login, with the code filled in; for a
-   * server that signs in each user, the gateway's connect page for them.
+   * The address to open: where to sign in; for a device login, with the
+   * code filled in where the server offers that; for a server that signs in
+   * each user, the gateway's connect page for them.
    */
   url: string
+  /** For a device login, the code to enter. */
   userCode?: string
-  /** For a device login, the page to enter `userCode` at. */
+  /** For a device login, the page to enter `userCode` at by hand. */
   verificationUri?: string
   /** When the login stops waiting (ISO 8601). */
   expiresAt?: string

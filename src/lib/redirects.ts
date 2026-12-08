@@ -199,7 +199,7 @@ export const remoteLogin = (remote: RemoteServer): LoginStatus => {
     const { state } = byRemote.get(view)?.login!() ?? { state: 'none' }
     if (state !== 'none') users[state as keyof Omit<UserLoginCounts, 'total'>]++
   }
-  return { state: 'perUser', users }
+  return { state: 'none', tokenSharing: 'user', users }
 }
 
 /** The remote servers a source reaches: itself, or its combined members. */

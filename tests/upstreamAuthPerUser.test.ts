@@ -273,6 +273,7 @@ test('a request from no user is refused, and no grant is looked at', async (t) =
   const nobody = setup.userOf(undefined)
   const denial = await denialOf(nobody.fetch(BASE))
   assert.equal(denial.reason, 'userRequired')
+  assert.equal(denial.code, 'userRequired')
   assert.match(
     denial.message,
     /^remote: each user signs in to it with their own account \("tokenSharing": "user"\), and this request is from no user \(no access token, an API key, or a token a service got for itself\): send it with a user's access token that "jwt" accepts$/,
@@ -295,6 +296,7 @@ test('a user with no grant is sent their link; once they connect, their requests
   const bob = setup.userOf('bob')
   const denial = await denialOf(alice.fetch(BASE))
   assert.equal(denial.reason, 'loginRequired')
+  assert.equal(denial.code, 'notLoggedIn')
   assert.match(
     denial.url!,
     /^https:\/\/gw\.example\/\.supergateway\/login\/[\w-]{43}$/,
@@ -310,7 +312,10 @@ test('a user with no grant is sent their link; once they connect, their requests
   // Told once, with who it is for: their id, nothing else of theirs.
   assert.deepEqual(setup.logins, [
     {
+      type: 'prompt',
       server: 'remote',
+      issuer: setup.as.issuer,
+      resource: setup.as.resource,
       url: denial.url,
       expiresAt: denial.expiresAt,
       principal: alice.user.id,
@@ -323,7 +328,7 @@ test('a user with no grant is sent their link; once they connect, their requests
   assert.deepEqual(alice.auth.status(), {
     state: 'loginRequired',
     resource: setup.as.resource,
-    reason: 'notLoggedIn',
+    code: 'notLoggedIn',
   })
   // Asked again, the same link, not told again.
   assert.equal((await denialOf(alice.fetch(BASE))).url, denial.url)
@@ -729,7 +734,8 @@ test('each userâ€™s view of a server is the same each time, and is no one elseâ€
   // A user whose request has not reached the server yet is counted, in no
   // state.
   assert.deepEqual(remoteLogin(remote), {
-    state: 'perUser',
+    state: 'none',
+    tokenSharing: 'user',
     users: {
       total: 1,
       authorized: 0,

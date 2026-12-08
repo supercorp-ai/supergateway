@@ -329,7 +329,8 @@ for (const output of ['stateless', 'stateful', 'sse', 'ws'] as const)
       // Both are counted as to sign in, until each has.
       assert.deepEqual(setup.gateway.status().servers[0].logins, {
         remote: {
-          state: 'perUser',
+          state: 'none',
+          tokenSharing: 'user',
           users: {
             total: 2,
             authorized: 0,
@@ -382,7 +383,8 @@ for (const output of ['stateless', 'stateful', 'sse', 'ws'] as const)
       const status = setup.gateway.status()
       assert.deepEqual(status.servers[0].logins, {
         remote: {
-          state: 'perUser',
+          state: 'none',
+          tokenSharing: 'user',
           users: {
             total: 2,
             authorized: 2,
@@ -477,7 +479,8 @@ test(
     assert.ok(!kept.some((name) => /grant|pending/.test(name)), kept.join(' '))
     assert.deepEqual(setup.gateway.status().servers[0].logins, {
       remote: {
-        state: 'perUser',
+        state: 'none',
+        tokenSharing: 'user',
         users: {
           total: 0,
           authorized: 0,
@@ -650,7 +653,8 @@ test(
     )
     assert.deepEqual(setup.gateway.status().servers[0].logins, {
       'remote/up': {
-        state: 'perUser',
+        state: 'none',
+        tokenSharing: 'user',
         users: {
           total: 2,
           authorized: 1,
@@ -1377,7 +1381,8 @@ test(
     }
     assert.deepEqual(setup.gateway.status().servers[0].logins, {
       remote: {
-        state: 'perUser',
+        state: 'none',
+        tokenSharing: 'user',
         users: {
           total: 2,
           authorized: 0,

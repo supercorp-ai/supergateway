@@ -282,9 +282,10 @@ export interface SupergatewayHooks {
     error?: string
   }): void
   /**
-   * A remote server with `oauth` needs someone to sign in: where, and with
-   * which code for a device login. Observe-only; the login goes on whatever
-   * this does. `server` is the entry's name, or `entry/member` when combined.
+   * What happens to a remote server's logins, by `type` (ignore a type you
+   * do not know; more will be added). `prompt`: a server with `oauth` needs
+   * someone to sign in: where, and with which code for a device login.
+   * Observe-only; the login goes on whatever this does. `server` is the entry's name, or `entry/member` when combined.
    * For one that signs in each user (`tokenSharing: "user"`), told once per
    * link made: `url` is the user's link to the connect page, and
    * `principal` their id, to send it to them some other way too.
@@ -361,6 +362,8 @@ export interface SupergatewayStatus {
 export type { ServerStatus as SupergatewayServerStatus }
 export type {
   LoginEvent as SupergatewayLogin,
+  LoginPromptEvent as SupergatewayLoginPrompt,
+  LoginCode as SupergatewayLoginCode,
   LoginStatus as SupergatewayLoginStatus,
   UserLoginCounts as SupergatewayUserLoginCounts,
 } from './lib/loginDenial.js'

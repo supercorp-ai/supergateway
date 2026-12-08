@@ -5,6 +5,7 @@ import {
   LOGIN_WAIT,
   LoginDenialError,
   type LoginDenial,
+  type LoginCode,
   type LoginEvent,
   type LoginStatus,
 } from './loginDenial.js'
@@ -188,7 +189,7 @@ export class UpstreamAuth {
   private lastFailed?: string
   // For status(): why a login is needed, the resource (once the server
   // has said), and the client's way in.
-  private reason?: string
+  private code?: LoginCode
   private resource?: string
   private registration?: LoginStatus['registration']
   // Getting a token failed for now: not tried before this (ms).
@@ -272,7 +273,7 @@ export class UpstreamAuth {
     const problems = [...this.problems, ...this.pasteProblem]
     if (problems.length) {
       this.failedFor = this.denial('loginFailed', problems.join('; ')).denial
-      this.reason = 'loginFailed'
+      this.code = 'loginFailed'
     }
     // What no sign-in mends is said first: a request from a user would
     // fail the same.
@@ -294,7 +295,7 @@ export class UpstreamAuth {
         if (!mayPass(error)) throw this.failure(error)
         // (Never with a token in use: it was had once the server was found,
         // and what was found is kept.)
-        if (!(await this.anyKept())) this.reason = 'notLoggedIn'
+        if (!(await this.anyKept())) this.code = 'notLoggedIn'
         throw error
       },
     )
@@ -310,11 +311,11 @@ export class UpstreamAuth {
         if (token !== sent) return await this.using(token)
       } catch (error) {
         if (!(error instanceof LoginRequiredError)) throw this.failed(error)
-        this.reason = error.code
+        this.code = error.code
       } finally {
         this.refreshing--
       }
-    } else this.reason = 'scopeRequired'
+    } else this.code = 'scopeRequired'
     // A health check is told, and starts nothing.
     if (probing.getStore())
       throw this.loginRequired(found, this.running?.prompt)
@@ -334,6 +335,7 @@ export class UpstreamAuth {
         'loginFailed',
         `${redactUrl(this.options.url)} wants the scopes ${challenge.scope ?? '(not named)'} for this, which the client was not granted: add them to "scopes"`,
         found,
+        'scopeRequired',
       )
     if (
       sent !== undefined &&
@@ -345,6 +347,7 @@ export class UpstreamAuth {
         'loginFailed',
         `Getting a token is paused until ${new Date(this.retryAt!).toISOString()} after it failed: ${this.failedWith}`,
         found,
+        'tokenRequestFailed',
       )
     return this.ownToken(sent)
   }
@@ -372,7 +375,10 @@ export class UpstreamAuth {
             : pauseAfterRefusal(this.failures))
         this.failedWith = error.message
       }
-      throw this.failure(error)
+      throw this.failure(
+        error,
+        error instanceof OAuthTokenError ? 'tokenRequestFailed' : undefined,
+      )
     }
   }
 
@@ -393,7 +399,7 @@ export class UpstreamAuth {
     }
     this.retryAt = undefined
     this.failedWith = undefined
-    this.reason = undefined
+    this.code = undefined
     return token
   }
 
@@ -428,8 +434,12 @@ export class UpstreamAuth {
   // said in status() until the pause ends.
   private failed(error: unknown) {
     const retryAt = error instanceof OAuthTokenError ? error.retryAt : undefined
-    if (retryAt !== undefined) this.retryAt = retryAt
-    return this.failure(error)
+    if (retryAt === undefined) return this.failure(error)
+    this.retryAt = retryAt
+    return this.failure(
+      error,
+      this.isClient ? 'tokenRequestFailed' : 'refreshFailed',
+    )
   }
 
   /** Where signing in stands: from what this gateway knows, never asked. */
@@ -439,7 +449,7 @@ export class UpstreamAuth {
       ...(this.registration && { registration: this.registration }),
     }
     // Why a login is needed: said only beside a state that needs one.
-    const why = this.reason === undefined ? {} : { reason: this.reason }
+    const why = this.code === undefined ? {} : { code: this.code }
     const prompt = this.running?.prompt
     if (this.running)
       return {
@@ -466,7 +476,7 @@ export class UpstreamAuth {
       return {
         state: 'loginRequired',
         ...known,
-        reason: 'tokenRejected',
+        code: 'tokenRejected',
         error: this.refused.message,
       }
     if (this.refreshing) return { state: 'refreshing', ...known }
@@ -474,14 +484,14 @@ export class UpstreamAuth {
       return {
         state: 'paused',
         ...known,
-        reason: this.isClient ? 'tokenRequestFailed' : 'refreshFailed',
+        code: this.isClient ? 'tokenRequestFailed' : 'refreshFailed',
         ...(this.failedWith !== undefined && { error: this.failedWith }),
         retryAt: new Date(this.retryAt!).toISOString(),
       }
     // The last request could not be given a token (a health check starts
     // no login): someone has to sign in, or mend what failed.
-    if (this.reason !== undefined)
-      return { state: 'loginRequired', ...known, reason: this.reason }
+    if (this.code !== undefined)
+      return { state: 'loginRequired', ...known, code: this.code }
     // Not asked yet: nothing is needed.
     if (this.current === undefined) return { state: 'none', ...known }
     return {
@@ -874,7 +884,10 @@ export class UpstreamAuth {
   private show(prompt: LoginPrompt) {
     const { logger, oauth, onLogin } = this.options
     onLogin?.({
+      type: 'prompt',
       server: oauth.server,
+      issuer: prompt.issuer,
+      ...(prompt.resource && { resource: prompt.resource }),
       url: prompt.verificationUriComplete ?? prompt.url,
       ...(prompt.userCode && {
         userCode: prompt.userCode,
@@ -1075,7 +1088,10 @@ export class UpstreamAuth {
         `${oauth.server}: a user needs to sign in to ${issuer}; their client is sent a link to the connect page`,
       )
       onLogin?.({
+        type: 'prompt',
         server: oauth.server,
+        issuer,
+        ...(found.resource && { resource: found.resource }),
         url: link.url,
         expiresAt,
         principal: user.id,
@@ -1086,6 +1102,7 @@ export class UpstreamAuth {
       : ''
     return new LoginDenialError({
       reason: 'loginRequired',
+      ...(this.code && { code: this.code }),
       message: `Login required${failed}: sign in to ${issuer} for ${oauth.server} with your own account: open ${link.url}`,
       url: link.url,
       expiresAt,
@@ -1122,6 +1139,7 @@ export class UpstreamAuth {
         : "a client's request starts the login"
     return new LoginDenialError({
       reason: 'loginRequired',
+      ...(this.code && { code: this.code }),
       message: `Login required: sign in to ${found.authServer.issuer} for ${this.options.oauth.server}: ${where}`,
       ...(prompt && {
         url: prompt.verificationUriComplete ?? prompt.url,
@@ -1134,13 +1152,19 @@ export class UpstreamAuth {
     })
   }
 
+  // A denial; its code, unless said, the category's own, or, for one that
+  // needs a login, why.
   private denial(
     reason: LoginDenial['reason'],
     message: string,
     found?: Discovered,
+    code: LoginCode | undefined = reason === 'loginRequired'
+      ? this.code
+      : reason,
   ) {
     return new LoginDenialError({
       reason,
+      ...(code && { code }),
       message: `${this.options.oauth.server}: ${message}`,
       server: this.options.oauth.server,
       ...(found && { issuer: found.authServer.issuer }),
@@ -1151,14 +1175,22 @@ export class UpstreamAuth {
   // Anything that stopped a sign-in, as the denial a client is given.
   // Everything here throws Errors, never a denial: the store, discovery,
   // the login.
-  private failure(error: unknown): LoginDenialError {
+  // `code`, if it failed for now: why, else `unavailable`.
+  private failure(error: unknown, code?: LoginCode): LoginDenialError {
     const { message } = error as Error
     // Said by status() until a token is given; one that may pass (a server
     // down, or busy, the store held up) needs nobody, and is not.
-    if (!mayPass(error)) this.reason = 'loginFailed'
+    const passing = mayPass(error)
+    if (!passing) this.code = 'loginFailed'
+    const why = passing ? (code ?? 'unavailable') : 'loginFailed'
     if (error instanceof OAuthStorageError)
-      return this.denial('loginFailed', `the token store: ${message}`)
-    const failed = this.denial('loginFailed', message)
+      return this.denial(
+        'loginFailed',
+        `the token store: ${message}`,
+        undefined,
+        why,
+      )
+    const failed = this.denial('loginFailed', message, undefined, why)
     // A key that cannot be read or sign is the configuration's: asking again
     // cannot mend one given inline, so it is said until a restart. A key
     // file is read again at the next request, and may be mended meanwhile.
@@ -1310,13 +1342,15 @@ export const pauseAfterRefusal = (failures: number) =>
 /**
  * Whether a failure may pass by itself, with nothing mended and nobody
  * signing in: a server that could not be reached, or could not answer now
- * (5xx, 429), or a store held up by another holder.
+ * (5xx, 429), or a store held up by another holder; a login that failed
+ * for one of these.
  */
-export const mayPass = (error: unknown) =>
+export const mayPass = (error: unknown): boolean =>
   (error instanceof OAuthHttpError && error.unreachable) ||
   error instanceof OAuthBusyError ||
   error instanceof LockBusyError ||
-  (error instanceof OAuthTokenError && forNow(error.failure))
+  (error instanceof OAuthTokenError && forNow(error.failure)) ||
+  (error instanceof OAuthLoginError && mayPass(error.cause))
 
 // A failure that may pass: the server could not be reached, or answer.
 const forNow = (failure: TokenFailure) =>

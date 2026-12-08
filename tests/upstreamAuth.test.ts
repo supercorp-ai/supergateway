@@ -141,12 +141,14 @@ const setUp = async (t: TestContext, o: Options = {}): Promise<SetUp> => {
 const grantOf = async (setup: SetUp) =>
   (await setup.storage.read(setup.record))?.value as GrantValue | undefined
 
+// A denial: its category, and, if given, its message and exactly why.
 const denied =
-  (reason: string, message?: RegExp) =>
+  (reason: string, message?: RegExp, code?: string) =>
   (error: unknown): boolean => {
     assert.ok(error instanceof LoginDenialError, String(error))
     assert.equal(error.denial.reason, reason)
     if (message) assert.match(error.message, message)
+    if (code) assert.equal(error.denial.code, code)
     return true
   }
 
@@ -252,7 +254,11 @@ test('a device login is told with its code and the page with the code filled in'
     settings: { loginMethod: 'device', loginWait: 2000 },
   })
   await assert.rejects(setup.fetch(setup.as.resource), (error) => {
-    denied('loginRequired', /open http.*\/activate and enter ABCD-EFGH/)(error)
+    denied(
+      'loginRequired',
+      /open http.*\/activate and enter ABCD-EFGH/,
+      'notLoggedIn',
+    )(error)
     const { denial } = error as LoginDenialError
     assert.equal(denial.userCode, 'ABCD-EFGH')
     assert.match(denial.url!, /activate\?user_code=ABCD-EFGH$/)
@@ -347,6 +353,7 @@ test('the server failing to answer is not a lasting failure', async (t) => {
       denied(
         'loginFailed',
         /The registration endpoint at .* answered \d+: try again later/,
+        'unavailable',
       ),
     )
     registering.as.options.registrationChange = undefined
@@ -418,7 +425,10 @@ test('a token the server refuses right after the login is said to be refused, an
   assert.equal(setup.as.grants.authorization_code, 1)
   assert.equal(setup.as.grants.refresh_token, 1)
   const sent = setup.seen.length
-  await assert.rejects(setup.fetch(setup.as.resource), denied('tokenRejected'))
+  await assert.rejects(
+    setup.fetch(setup.as.resource),
+    denied('tokenRejected', undefined, 'tokenRejected'),
+  )
   assert.equal(setup.seen.length, sent + 1)
   assert.equal(setup.as.grants.refresh_token, 1)
   assert.equal(setup.opened.length, 1)
@@ -510,7 +520,10 @@ test('metadata that cannot be found fails the login, and is looked for again nex
   const setup = await setUp(t)
   setup.auth['options'].oauth.settings.authServerMetadataUrl =
     `${setup.as.origin}/nothing`
-  await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
+  await assert.rejects(
+    setup.fetch(setup.as.resource),
+    denied('loginFailed', undefined, 'loginFailed'),
+  )
   await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
   // Twice: the resource's metadata was asked for each time.
   assert.equal(
@@ -518,7 +531,7 @@ test('metadata that cannot be found fails the login, and is looked for again nex
       .length,
     2,
   )
-  assert.equal(setup.auth.status().reason, 'loginFailed')
+  assert.equal(setup.auth.status().code, 'loginFailed')
 })
 
 test('metadata that cannot be reached fails the request as a server that cannot be reached does, says nobody must sign in, and is looked for again', async (t) => {
@@ -541,7 +554,7 @@ test('metadata that cannot be reached fails the request as a server that cannot 
   // metadata named is known.
   assert.deepEqual(setup.auth.status(), {
     state: 'loginRequired',
-    reason: 'notLoggedIn',
+    code: 'notLoggedIn',
     resource: setup.as.resource,
   })
   // What is kept decides: another server's grant, a client's of its own,
@@ -562,14 +575,14 @@ test('metadata that cannot be reached fails the request as a server that cannot 
         { kind: 'grant', resource: '', clientId: 'svc' },
         { kind: 'pending', resource: '' },
       ],
-      { state: 'loginRequired', reason: 'notLoggedIn' },
+      { state: 'loginRequired', code: 'notLoggedIn' },
       down,
     ],
     [[{ kind: 'grant', resource: '' }], { state: 'none' }, down],
     // A client that is its own account: only its own client's.
     [
       [{ kind: 'grant', resource: '' }],
-      { state: 'loginRequired', reason: 'notLoggedIn' },
+      { state: 'loginRequired', code: 'notLoggedIn' },
       svc,
     ],
     [
@@ -828,12 +841,16 @@ test('a refresh that fails for now is a failure to sign in, and refreshing waits
   ]
   await assert.rejects(
     setup.fetch(setup.as.resource),
-    denied('loginFailed', /^MCP error -31401: remote: .*server_error/),
+    denied(
+      'loginFailed',
+      /^MCP error -31401: remote: .*server_error/,
+      'refreshFailed',
+    ),
   )
   const asked = setup.as.requests.length
   await assert.rejects(
     setup.fetch(setup.as.resource),
-    denied('loginFailed', /Refreshing is paused until/),
+    denied('loginFailed', /Refreshing is paused until/, 'refreshFailed'),
   )
   assert.equal(setup.as.requests.length, asked)
   assert.equal(setup.opened.length, 1)
@@ -1291,12 +1308,14 @@ test('status says where signing in stands, from what is known', async (t) => {
   assert.match(pending.url!, /activate\?user_code=ABCD-EFGH$/)
   assert.equal(events.length, 1)
   const [event] = events as {
+    type: string
     server: string
     url: string
     userCode: string
     verificationUri: string
     expiresAt: string
   }[]
+  assert.equal(event.type, 'prompt')
   assert.equal(event.server, 'remote')
   assert.equal(event.url, pending.url)
   assert.equal(event.userCode, 'ABCD-EFGH')
@@ -1399,7 +1418,7 @@ test('a health check uses a token kept, but never starts a login', async (t) => 
   // Asked, with nothing to give and no login under way: no address yet.
   assert.deepEqual(setup.auth.status(), {
     state: 'loginRequired',
-    reason: 'notLoggedIn',
+    code: 'notLoggedIn',
     resource: setup.as.resource,
   })
   // A client's request starts one; a check is then told where, at once.
@@ -1450,7 +1469,7 @@ test('a login that has not shown its address yet is said without one', async (t)
   )
   assert.deepEqual(setup.auth.status(), {
     state: 'loginRequired',
-    reason: 'notLoggedIn',
+    code: 'notLoggedIn',
     resource: setup.as.resource,
   })
   release()
@@ -1507,8 +1526,18 @@ test('a browser login is told to onLogin by its address alone', async (t) => {
   assert.equal((await auth.wrap(send)(setup.as.resource)).status, 200)
   assert.equal(events.length, 1)
   const [event] = events as Record<string, string>[]
-  assert.deepEqual(Object.keys(event).sort(), ['expiresAt', 'server', 'url'])
+  assert.deepEqual(Object.keys(event).sort(), [
+    'expiresAt',
+    'issuer',
+    'resource',
+    'server',
+    'type',
+    'url',
+  ])
+  assert.equal(event.type, 'prompt')
   assert.equal(event.server, 'remote')
+  assert.equal(event.issuer, setup.as.issuer)
+  assert.equal(event.resource, setup.as.resource)
   assert.equal(event.url, opened[0])
 })
 
@@ -1578,12 +1607,12 @@ test('a token in use is never authorized with a reason: a check told more scope 
   assert.equal(setup.opened.length, 1)
   const status = setup.auth.status()
   assert.equal(status.state, 'loginRequired')
-  assert.equal(status.reason, 'scopeRequired')
+  assert.equal(status.code, 'scopeRequired')
   // A token given again clears it.
   scoped = false
   assert.equal((await setup.fetch(setup.as.resource)).status, 200)
   assert.equal(setup.auth.status().state, 'authorized')
-  assert.equal(setup.auth.status().reason, undefined)
+  assert.equal(setup.auth.status().code, undefined)
 })
 
 test('signing out reads and removes a grant under its lock, and revokes every login it read once the lock is let go', async (t) => {

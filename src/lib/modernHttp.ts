@@ -47,6 +47,7 @@ import { type Reused, ModernRequest } from './modernRequest.js'
 import type { ServerSource } from './serverSource.js'
 import { remoteFor, remotesOf, signsInEachUser } from './redirects.js'
 import { authOf } from './inboundAuth.js'
+import { userViews } from './userViews.js'
 
 /** A local server as one request's client gets it. */
 type Local = {
@@ -125,26 +126,29 @@ export function createModernHttp(
   // several combined, are asked first whether they speak the version at
   // all: as each user, where a server signs in each, as it answers each
   // with their own grant.
-  const asked = new Map<unknown, () => Promise<boolean>>()
+  // Kept with each user's views where it is asked as each, and goes with
+  // them (see UserViews).
+  const asked = {}
+  let askedAll: (() => Promise<boolean>) | undefined
   const speaks = (req: Request) => {
     if (args.stdioCmd !== undefined) return true
-    const key = args.upstream
-      ? upstreamFor(req)
-      : args.eachUser
-        ? (authOf(req)?.principal.id ?? '')
-        : ''
-    let ask = asked.get(key)
-    if (!ask)
-      asked.set(
-        key,
-        (ask = args.upstream
-          ? remoteSpeaksModern(key as RemoteServer, logger)
-          : combinedSpeaksModern(
-              args.eachUser ? args.combinedFor!(req) : args.combined,
-              logger,
-            )),
-      )
-    return ask()
+    const ask = () =>
+      args.upstream
+        ? remoteSpeaksModern(upstreamFor(req), logger)
+        : combinedSpeaksModern(
+            args.eachUser ? args.combinedFor!(req) : args.combined,
+            logger,
+          )
+    const user = authOf(req)?.principal
+    // Asked as the user, where it answers each with their own grant.
+    const eachUser = args.upstream
+      ? upstreamFor(req) !== args.upstream
+      : args.eachUser && user !== undefined && user.type !== 'service'
+    return (
+      eachUser
+        ? userViews().of(user!.id, asked, () => ({ ask: ask() })).ask
+        : (askedAll ??= ask())
+    )()
   }
   // The server one request is for: a process started for it, the remote
   // server, or the servers combined, told what the client's request declared.

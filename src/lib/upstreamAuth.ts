@@ -21,6 +21,7 @@ import {
   login,
   loginScope,
   OAuthLoginError,
+  PEEK,
   type LoginPrompt,
 } from './oauthLogin.js'
 import {
@@ -31,7 +32,7 @@ import {
   type OAuthStorage,
 } from './oauthStorage.js'
 import { probing } from './serverHealth.js'
-import type { Connect, Started, UserLogin } from './connectPage.js'
+import type { Connect, LoginChallenge, Started } from './connectPage.js'
 import type { Fetch } from './upstreamFetch.js'
 import { redactUrl } from './urlCredentials.js'
 
@@ -61,10 +62,7 @@ export interface UpstreamAuthOptions {
   connect?: Connect
 }
 
-interface Challenge {
-  status: number
-  resourceMetadata?: string
-  scope?: string
+interface Challenge extends LoginChallenge {
   error?: string
 }
 
@@ -97,8 +95,9 @@ export class UpstreamAuth {
   private readonly problems: string[]
   private found?: Promise<Discovered>
   private running?: Running
-  // A login that failed in a way that a new one would only repeat.
-  private lasting?: LoginDenial
+  // A login that failed in a way that a new one would only repeat (with
+  // `tokenSharing: "user"`, the server's: see serverFailures).
+  private failedFor?: LoginDenial
   private opened = 0
   // The login whose tokens the server refused: tried again only once
   // another login replaces it.
@@ -181,9 +180,10 @@ export class UpstreamAuth {
     if (this.perUser && !this.options.user)
       throw this.denial(
         'userRequired',
-        'each user signs in to it with their own account ("tokenSharing": "user"), and this request is from no user: send it with an access token "jwt" accepts',
+        'each user signs in to it with their own account ("tokenSharing": "user"), and this request is from no user (no access token, an API key, or a token a service got for itself): send it with a user\'s access token that "jwt" accepts',
       )
-    if (this.lasting) throw new LoginDenialError(this.lasting)
+    const lasting = this.lasting
+    if (lasting) throw new LoginDenialError(lasting)
     const found = await this.discovered(challenge)
     this.challenge = challenge
     if (challenge.status === 401) {
@@ -216,6 +216,32 @@ export class UpstreamAuth {
     return token
   }
 
+  // A failure another login would only repeat. A user's view shares the
+  // server's: only one of the gateway's configuration is kept, for all.
+  private get lasting() {
+    return this.perUser
+      ? serverFailures.get(this.options.oauth)
+      : this.failedFor
+  }
+
+  /** Whether a login runs here now: what is kept for it can't go. */
+  busy() {
+    return this.running !== undefined
+  }
+
+  /**
+   * The user's login, from the connect page, in whichever process it
+   * reached: the server's metadata found from what it asked for, if this
+   * process has not asked it yet. The one under way, or a new one; none if
+   * they are signed in already (in another tab, say).
+   */
+  async connectLogin(challenge: LoginChallenge): Promise<Started> {
+    const found = await this.discovered(challenge)
+    // What the server asked this process last, if it did, is the latest.
+    this.challenge ??= challenge
+    return this.hosted(found)
+  }
+
   /** Where signing in stands: from what this gateway knows, never asked. */
   status(): LoginStatus {
     const prompt = this.running?.prompt
@@ -227,8 +253,8 @@ export class UpstreamAuth {
           ...(prompt.userCode && { userCode: prompt.userCode }),
         }),
       }
-    if (this.lasting)
-      return { state: 'loginRequired', error: this.lasting.message }
+    const lasting = this.lasting
+    if (lasting) return { state: 'loginRequired', error: lasting.message }
     if (this.linked) return { state: 'loginRequired' }
     if (this.refreshing) return { state: 'refreshing' }
     if (this.current === undefined) return { state: 'none' }
@@ -248,8 +274,13 @@ export class UpstreamAuth {
     challenge: Challenge,
     signal: AbortSignal | undefined,
   ) {
-    const running = this.perUser ? this.running : this.login(found, challenge)
-    if (!running) throw this.linkDenial(found)
+    // A user's login under way in another process: its grant is waited
+    // for in the store.
+    if (this.perUser && !this.running) {
+      if (await this.signedInElsewhere(found, signal)) return this.afterSignIn()
+      throw await this.linkDenial(found)
+    }
+    const running = this.running ?? this.login(found, challenge)
     const wait = this.options.oauth.settings.loginWait ?? LOGIN_WAIT
     let timer: NodeJS.Timeout | undefined
     let stop: (() => void) | undefined
@@ -275,12 +306,47 @@ export class UpstreamAuth {
     })
     if (!waited)
       throw this.perUser
-        ? this.linkDenial(found)
+        ? await this.linkDenial(found)
         : this.loginRequired(found, running.prompt)
+    return this.afterSignIn()
+  }
+
+  private async afterSignIn() {
     try {
       return await this.using(await accessToken(await this.context()))
     } catch (error) {
       throw this.failure(error)
+    }
+  }
+
+  // Whether the user's login, under way through the connect page in
+  // another process, brought a grant within `loginWait`: looked for in the
+  // store each PEEK, until it does, or that login ends or stops waiting.
+  private async signedInElsewhere(
+    found: Discovered,
+    signal: AbortSignal | undefined,
+  ) {
+    const { connect, user, oauth } = this.options
+    const until = await connect!.underWay(user!.id)
+    if (until === undefined) return false
+    const before = loginOf(await this.grant(found))
+    const end = Math.min(
+      Date.now() + (oauth.settings.loginWait ?? LOGIN_WAIT),
+      until,
+    )
+    const signedIn = async () => {
+      const grant = await this.grant(found)
+      return (
+        grant !== undefined && !grant.loginRequired && loginOf(grant) !== before
+      )
+    }
+    for (;;) {
+      const left = end - Date.now()
+      if (left <= 0) return false
+      await pause(Math.min(PEEK, left), signal)
+      if (await signedIn()) return true
+      // Ended, the grant written first: one more look settles it.
+      if ((await connect!.underWay(user!.id)) === undefined) return signedIn()
     }
   }
 
@@ -370,12 +436,20 @@ export class UpstreamAuth {
       })
     } catch (error) {
       // Refused, or not possible with this server: another login would
-      // only repeat it. Anything else may go next time.
-      if (
-        error instanceof OAuthLoginError &&
-        (error.failure === 'refused' || error.failure === 'unsupported')
-      )
-        this.lasting = this.failure(error).denial
+      // only repeat it. Anything else may go next time. A user's login
+      // fails for them alone, unless the gateway's configuration failed
+      // it: that is the server's, for every user.
+      if (error instanceof OAuthLoginError && !this.perUser) {
+        if (error.failure === 'refused' || error.failure === 'unsupported')
+          this.failedFor = this.failure(error).denial
+      } else if (error instanceof OAuthLoginError && configuration(error))
+        serverFailures.set(
+          this.options.oauth,
+          this.denial(
+            'loginFailed',
+            `signing in fails for every user, as the gateway is configured: ${error.message}`,
+          ).denial,
+        )
       throw error
     }
   }
@@ -530,11 +604,21 @@ export class UpstreamAuth {
 
   // A user's denial: their link to the connect page, the same until it is
   // used or expires. A new one is told to the library's `onLogin` too.
-  private linkDenial(found: Discovered) {
+  private async linkDenial(found: Discovered) {
     const { oauth, connect, onLogin, logger } = this.options
     const user = this.options.user!
     const issuer = found.authServer.issuer
-    const link = connect!.link(this.userLogin(found, user))
+    const { status, resourceMetadata, scope } = this.challenge!
+    let link
+    try {
+      link = await connect!.link({
+        principal: user,
+        issuer,
+        challenge: { status, resourceMetadata, scope },
+      })
+    } catch (error) {
+      throw this.failure(error)
+    }
     const expiresAt = new Date(link.expiresAt).toISOString()
     this.linked = true
     if (link.fresh) {
@@ -559,22 +643,6 @@ export class UpstreamAuth {
     })
   }
 
-  // What the connect page starts for the user, once they proved who they
-  // are.
-  private userLogin(
-    found: Discovered,
-    user: { id: string; issuer: string },
-  ): UserLogin {
-    return {
-      server: this.options.oauth.server,
-      principal: user,
-      issuer: found.authServer.issuer,
-      start: () => this.hosted(found),
-    }
-  }
-
-  // The user's login, from the connect page: the one under way, or a new
-  // one; none if they are signed in already (in another tab, say).
   private async hosted(found: Discovered): Promise<Started> {
     if (!this.running)
       try {
@@ -589,7 +657,7 @@ export class UpstreamAuth {
     if (!prompt) return { connected: true }
     // Its browser comes back to that process's page, not this one's.
     if (prompt.runByAnother) return { elsewhere: true }
-    return { url: prompt.url, done: running.done }
+    return { url: prompt.url, done: running.done, expiresAt: prompt.expiresAt }
   }
 
   private loginRequired(found: Discovered, prompt?: LoginPrompt) {
@@ -638,6 +706,41 @@ export class UpstreamAuth {
     return this.denial('loginFailed', message)
   }
 }
+
+// With `tokenSharing: "user"`, each server's login failure that another
+// would only repeat for any user: the gateway's configuration (its client,
+// its scopes), not one user's sign-in. By the server's settings, so a
+// reload that changes them starts over.
+const serverFailures = new WeakMap<EntryOAuth, LoginDenial>()
+
+// The authorization server's errors that are about the gateway's client or
+// what it asks for, not the user (RFC 6749 §4.1.2.1, §5.2).
+const CONFIGURATION = new Set([
+  'invalid_client',
+  'unauthorized_client',
+  'unsupported_response_type',
+  'unsupported_grant_type',
+  'invalid_scope',
+])
+
+const configuration = (error: OAuthLoginError) =>
+  error.failure === 'unsupported' ||
+  (error.serverError !== undefined && CONFIGURATION.has(error.serverError))
+
+// Waits `ms`; rejected with the reason once `signal` aborts.
+const pause = (ms: number, signal: AbortSignal | undefined) =>
+  new Promise<void>((resolve, reject) => {
+    const stop = () => {
+      clearTimeout(timer)
+      reject(signal!.reason)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', stop)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', stop, { once: true })
+    if (signal?.aborted) stop()
+  })
 
 // The state an authorization request sends: every one the gateway makes
 // has one.

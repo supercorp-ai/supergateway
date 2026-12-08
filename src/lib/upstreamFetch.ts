@@ -1,7 +1,7 @@
 import type { EntryOAuth } from '../config/cliForEntry.js'
 import type { LoginEvent, LoginStatus } from './loginDenial.js'
 import type { UpstreamAuth } from './upstreamAuth.js'
-import type { Connect } from './connectPage.js'
+import type { Connect, LoginChallenge, Started } from './connectPage.js'
 import type { Logger } from '../types.js'
 import { redactUrl } from './urlCredentials.js'
 
@@ -27,7 +27,13 @@ export interface UpstreamFetchOptions {
 }
 
 /** A remote server's `send`, and, where signing in is configured, how it stands. */
-export type RemoteSend = Fetch & { login?: () => LoginStatus }
+export type RemoteSend = Fetch & {
+  login?: () => LoginStatus
+  /** A user's login, started from the connect page (see UpstreamAuth). */
+  connect?: (challenge: LoginChallenge) => Promise<Started>
+  /** Whether a login runs now. */
+  busy?: () => boolean
+}
 
 // The servers already warned about, by URL: once each per process.
 const warned = new Set<string>()
@@ -46,20 +52,26 @@ export function upstreamFetch(
   const { oauth } = options
   if (!oauth) return warnOn401(send, options)
   let auth: UpstreamAuth | undefined
-  let wrapped: Promise<Fetch> | undefined
-  const fetch = async (input: string | URL, init?: RequestInit) => {
-    wrapped ??= Promise.all([
+  let made: Promise<UpstreamAuth> | undefined
+  const ready = () =>
+    (made ??= Promise.all([
       import('./upstreamAuth.js'),
       import('./openBrowser.js'),
-    ]).then(([{ UpstreamAuth }, { openBrowser }]) => {
-      auth = new UpstreamAuth({ ...options, oauth, openBrowser })
-      return auth.wrap(send)
-    })
+    ]).then(
+      ([{ UpstreamAuth }, { openBrowser }]) =>
+        (auth = new UpstreamAuth({ ...options, oauth, openBrowser })),
+    ))
+  let wrapped: Promise<Fetch> | undefined
+  const fetch = async (input: string | URL, init?: RequestInit) => {
+    wrapped ??= ready().then((made) => made.wrap(send))
     return (await wrapped)(input, init)
   }
   // Until the first request, nothing is known.
   return Object.assign(fetch, {
     login: () => auth?.status() ?? { state: 'none' as const },
+    connect: async (challenge: LoginChallenge) =>
+      (await ready()).connectLogin(challenge),
+    busy: () => auth?.busy() ?? false,
   })
 }
 

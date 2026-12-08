@@ -26,14 +26,20 @@ import {
  * - `grant`: the tokens for one resource, for one user of the gateway;
  * - `client`: a registration with one authorization server;
  * - `pending`: a sign-in started and not yet finished;
- * - `key`: a key the gateway itself keeps.
+ * - `key`: a key the gateway itself keeps;
+ * - `link`: a user's link to the gateway's connect page (key `{link}`, the
+ *   id in its URL), until it is used or expires;
+ * - `signin`: a sign-in on the connect page under way (key `{signin}`, the
+ *   state sent to the user's issuer), until it ends or expires.
  * `key` holds the strings that identify it; two records match only if every
  * field does, in any order (see `recordId`). A key field equal to its
  * documented default is left out, so fields can be added later without
- * changing the identity of a record written before them.
+ * changing the identity of a record written before them. A kind is
+ * lowercase letters only (it starts the file's name); a reader lists only
+ * the kinds it asks for, so one that does not know a kind leaves it alone.
  */
 export interface OAuthRecord {
-  kind: 'grant' | 'client' | 'pending' | 'key'
+  kind: 'grant' | 'client' | 'pending' | 'key' | 'link' | 'signin'
   key: Readonly<Record<string, string>>
 }
 

@@ -2,7 +2,7 @@ import { type Cli, sessionTimeoutOf } from './cli.js'
 import type { ChildCommand } from './lib/childCommand.js'
 import type { Logger } from './types.js'
 import type { ServerSource } from './lib/serverSource.js'
-import { remotesOf, signsInEachUser } from './lib/redirects.js'
+import { remoteConnect, remotesOf, signsInEachUser } from './lib/redirects.js'
 import type { ConnectPage } from './lib/connectPage.js'
 import type { MemberServer } from './config/cliConfig.js'
 import type { ServerHooks } from './lib/hooks.js'
@@ -176,9 +176,14 @@ const listenerArgs = (
     // issuer of the tokens that let them in.
     if (connect && jwt && signsInEachUser(remote))
       remote.connect = connect.site({
+        server: remote.oauth!.server,
         baseUrl: argv.baseUrl!,
         jwt,
         tokenDir: remote.oauth!.tokenDir,
+        // Through the user's view of it, in whichever process the page's
+        // step reached.
+        start: (user, challenge) =>
+          remoteConnect(remote, user, challenge, logger),
       })
   }
   return {

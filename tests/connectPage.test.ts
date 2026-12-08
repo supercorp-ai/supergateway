@@ -3,7 +3,13 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -11,6 +17,7 @@ import {
   LIMITS,
   type Connect,
   type ConnectLimits,
+  type LoginChallenge,
   type Started,
   type UserLogin,
 } from '../src/lib/connectPage.js'
@@ -37,6 +44,8 @@ interface Setup {
   connect: Connect
   idp: OAuthServer
   browser: Browser
+  /** Where the browser's requests go: the page, the stand-in server. */
+  rewrite(url: string): string
   /** Where the page's server listens. */
   local: string
   lines: string[]
@@ -44,8 +53,18 @@ interface Setup {
   answers: string[]
   /** How many times the page started a login. */
   starts: number
-  /** The login for `subject` at the issuer, as the server's auth makes it. */
-  login(subject?: string, more?: Partial<UserLogin>): UserLogin
+  /**
+   * What `subject`'s link is for, as the server's auth asks for it; `start`
+   * starts their login from now on.
+   */
+  login(subject?: string, more?: { start?: Setup['start'] }): UserLogin
+  /** Starts a user's login: the stand-in, unless a test says otherwise. */
+  start: (
+    principal: { id: string; issuer: string },
+    challenge: LoginChallenge,
+  ) => Promise<Started>
+  /** Another server's part of the page. */
+  siteFor(server: string): Connect
   /** How the stand-in login ends, once its answer comes. */
   outcome: () => Promise<void>
   dir: string
@@ -120,58 +139,72 @@ const setUp = async (
       }),
   )
   const upstreamLocal = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`
-  const browser = new Browser((url) =>
+  const rewrite = (url: string) =>
     url.startsWith(BASE)
       ? local + url.slice(BASE.length)
       : url.startsWith(UPSTREAM)
         ? upstreamLocal + url.slice(UPSTREAM.length)
-        : url,
-  )
+        : url
+  const browser = new Browser(rewrite)
   const dir = mkdtempSync(join(tmpdir(), 'connect-page-'))
   t.after(() => {
     try {
       rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
     } catch {}
   })
-  const connect = page.site({
-    baseUrl: BASE,
-    jwt: {
-      ...(oidc && { oidc }),
-      algorithms: ['ES256'],
-      clockSkew: 60_000,
-    },
-    tokenDir: dir,
-  })
+  // The stand-in login: what the server's would send the browser to, and
+  // how it ends once its answer comes.
+  const standIn = async (): Promise<Started> => {
+    setup.starts++
+    const state = `up-${setup.starts}`
+    const given = new AbortController()
+    t.after(() => given.abort())
+    const answered = connect.answer(state, given.signal)
+    const done = answered.then((url) => {
+      setup.answers.push(url)
+      return setup.outcome()
+    })
+    done.catch(() => {})
+    return { url: `${UPSTREAM}/authorize?state=${state}`, done }
+  }
+  const siteFor = (server: string) =>
+    page.site({
+      server,
+      baseUrl: BASE,
+      jwt: {
+        ...(oidc && { oidc }),
+        algorithms: ['ES256'],
+        clockSkew: 60_000,
+      },
+      tokenDir: dir,
+      start: (...args) => setup.start(...args),
+    })
+  const connect = siteFor('files')
   const setup: Setup = {
     page,
     connect,
+    siteFor,
     idp,
     browser,
+    rewrite,
     local,
     lines,
     answers: [],
     starts: 0,
     outcome: async () => {},
+    start: standIn,
     dir,
-    login: (subject = 'alice', more = {}) => ({
-      server: 'files',
-      principal: { id: principalOf(idp.issuer, subject), issuer: idp.issuer },
-      issuer: UPSTREAM,
-      start: async (): Promise<Started> => {
-        setup.starts++
-        const state = `up-${setup.starts}`
-        const given = new AbortController()
-        t.after(() => given.abort())
-        const answered = connect.answer(state, given.signal)
-        const done = answered.then((url) => {
-          setup.answers.push(url)
-          return setup.outcome()
-        })
-        done.catch(() => {})
-        return { url: `${UPSTREAM}/authorize?state=${state}`, done }
-      },
-      ...more,
-    }),
+    login: (subject = 'alice', more = {}) => {
+      if (more.start) setup.start = more.start
+      return {
+        principal: {
+          id: principalOf(idp.issuer, subject),
+          issuer: idp.issuer,
+        },
+        issuer: UPSTREAM,
+        challenge: { status: 401, scope: 'read' },
+      }
+    },
   }
   return setup
 }
@@ -194,7 +227,7 @@ const assertSafe = (response: Response) => {
 
 test('a link is made once per user and server, and its page says what it is for', async (t) => {
   const setup = await setUp(t)
-  const alice = setup.connect.link(setup.login())
+  const alice = await setup.connect.link(setup.login())
   assert.equal(alice.fresh, true)
   assert.match(
     alice.url,
@@ -202,11 +235,11 @@ test('a link is made once per user and server, and its page says what it is for'
   )
   assert.ok(alice.expiresAt > Date.now() + 9 * 60_000)
   // The same while it lives.
-  const again = setup.connect.link(setup.login())
+  const again = await setup.connect.link(setup.login())
   assert.deepEqual(again, { ...alice, fresh: false })
   // Another user's, and another server's, are their own.
-  const bob = setup.connect.link(setup.login('bob'))
-  const other = setup.connect.link(setup.login('alice', { server: 'other' }))
+  const bob = await setup.connect.link(setup.login('bob'))
+  const other = await setup.siteFor('other').link(setup.login('alice'))
   assert.equal(new Set([alice.url, bob.url, other.url]).size, 3)
   const response = await setup.browser.request(alice.url)
   assert.equal(response.status, 200)
@@ -234,9 +267,9 @@ test('a link is made once per user and server, and its page says what it is for'
 
 test('names on the page are escaped, and nothing a request sends is repeated', async (t) => {
   const setup = await setUp(t)
-  const link = setup.connect.link(
-    setup.login('alice', { server: '<script>"x"&\'y\'</script>' }),
-  )
+  const link = await setup
+    .siteFor('<script>"x"&\'y\'</script>')
+    .link(setup.login())
   const body = await (await setup.browser.request(link.url)).text()
   assert.ok(!body.includes('<script>'))
   assert.ok(
@@ -257,7 +290,7 @@ test('names on the page are escaped, and nothing a request sends is repeated', a
 
 test('the whole way: proven at the issuer, then signed in to the server, in one browser', async (t) => {
   const setup = await setUp(t)
-  const link = setup.connect.link(setup.login())
+  const link = await setup.connect.link(setup.login())
   const visit = await setup.browser.connect(link.url)
   assert.equal(visit.response.status, 200, visit.body)
   assertSafe(visit.response)
@@ -282,11 +315,11 @@ test('the whole way: proven at the issuer, then signed in to the server, in one 
   const cookies = setup.browser.setCookies
   assert.equal(cookies.length, 3)
   const name = cookies[0].split('=')[0]
-  assert.match(name, /^sg-connect-[0-9a-f]{16}$/)
+  assert.match(name, /^sg-connect-[\w-]{43}$/)
   assert.ok(cookies.every((cookie) => cookie.startsWith(`${name}=`)))
   assert.match(
     cookies[0],
-    /^sg-connect-[0-9a-f]{16}=[\w-]{43}; Path=\/\.supergateway; Max-Age=900; HttpOnly; SameSite=Lax; Secure$/,
+    /^sg-connect-[\w-]{43}=[\w-]{43}; Path=\/\.supergateway; Max-Age=900; HttpOnly; SameSite=Lax; Secure$/,
   )
   assert.notEqual(cookies[0].split(';')[0], cookies[1].split(';')[0])
   assert.match(cookies[1], /; HttpOnly; SameSite=Lax; Secure$/)
@@ -306,19 +339,21 @@ test('the whole way: proven at the issuer, then signed in to the server, in one 
   assert.equal(used.status, 404)
   assert.match(await used.text(), /has expired, or was used already/)
   // And the next one asked for is new.
-  assert.equal(setup.connect.link(setup.login()).fresh, true)
+  assert.equal((await setup.connect.link(setup.login())).fresh, true)
 })
 
 test('under a base path, on loopback http: the cookie is scoped there, and not Secure', async (t) => {
   const setup = await setUp(t)
   const base = `${setup.local}/gw`
   const connect = setup.page.site({
+    server: 'files',
     baseUrl: `${base}/`,
     jwt: { algorithms: ['ES256'], clockSkew: 0 },
     tokenDir: setup.dir,
+    start: setup.start,
   })
   assert.equal(connect.redirectUri, `${base}/.supergateway/oauth/callback`)
-  const link = connect.link(setup.login())
+  const link = await connect.link(setup.login())
   assert.ok(link.url.startsWith(`${base}/.supergateway/login/`))
   // Served at the gateway's own path: a proxy took /gw off.
   const browser = new Browser((url) =>
@@ -339,13 +374,13 @@ test('under a base path, on loopback http: the cookie is scoped there, and not S
   assert.equal(ended.response.status, 403, ended.body)
   assert.match(
     browser.setCookies.at(-1)!,
-    /^sg-connect-[0-9a-f]{16}=; Path=\/gw\/\.supergateway; Max-Age=0; HttpOnly; SameSite=Lax$/,
+    /^sg-connect-[\w-]{43}=; Path=\/gw\/\.supergateway; Max-Age=0; HttpOnly; SameSite=Lax$/,
   )
 })
 
 test('a link someone else opens is refused, and used up', async (t) => {
   const setup = await setUp(t)
-  const link = setup.connect.link(setup.login('alice'))
+  const link = await setup.connect.link(setup.login('alice'))
   // Mallory has the link, and signs in as herself.
   setup.idp.signedIn = 'mallory'
   const visit = await setup.browser.connect(link.url)
@@ -366,13 +401,13 @@ test('a link someone else opens is refused, and used up', async (t) => {
   assert.equal((await setup.browser.request(link.url)).status, 404)
   // Alice asks again, and gets on.
   setup.idp.signedIn = 'alice'
-  const fresh = setup.connect.link(setup.login('alice'))
+  const fresh = await setup.connect.link(setup.login('alice'))
   assert.equal((await setup.browser.connect(fresh.url)).response.status, 200)
 })
 
 // The browser's steps one at a time, up to the issuer's answer.
 const toIssuerAnswer = async (setup: Setup, browser = setup.browser) => {
-  const link = setup.connect.link(setup.login())
+  const link = await setup.connect.link(setup.login())
   const posted = await browser.request(link.url, {
     method: 'POST',
     headers: { origin: BASE },
@@ -413,7 +448,7 @@ test('the issuer’s answer is taken once, and only in the browser that started 
     -1,
   )
   const renamed = await other.request(fourth, {
-    headers: { cookie: `sg-connect-0000000000000000=${ownValue}` },
+    headers: { cookie: `sg-connect-${'0'.repeat(43)}=${ownValue}` },
   })
   assert.equal(renamed.status, 400, ownName)
   assert.match(await renamed.text(), /was started in another browser/)
@@ -473,7 +508,7 @@ test('the two sign-ins’ answers can’t be swapped, and the first cookie is no
 
 test('the button works only from the page itself (CSRF)', async (t) => {
   const setup = await setUp(t)
-  const link = setup.connect.link(setup.login())
+  const link = await setup.connect.link(setup.login())
   for (const headers of [
     { origin: 'https://evil.example' },
     // A page with no-referrer would post with this: not the page's own.
@@ -502,14 +537,14 @@ test('the button works only from the page itself (CSRF)', async (t) => {
 test('links and sign-ins expire', async (t) => {
   let now = Date.now()
   const setup = await setUp(t, { now: () => now })
-  const link = setup.connect.link(setup.login())
+  const link = await setup.connect.link(setup.login())
   assert.equal(link.expiresAt, now + LIMITS.linkLife)
   now += LIMITS.linkLife
   const expired = await setup.browser.request(link.url)
   assert.equal(expired.status, 404)
   assert.match(await expired.text(), /This link has expired/)
   // The next one asked for is new.
-  assert.equal(setup.connect.link(setup.login()).fresh, true)
+  assert.equal((await setup.connect.link(setup.login())).fresh, true)
   const answer = await toIssuerAnswer(setup)
   now += LIMITS.flowLife
   const late = await setup.browser.request(answer)
@@ -521,14 +556,14 @@ test('links, and sign-ins under way, are bounded in all and per user', async (t)
   const setup = await setUp(t, {
     limits: { links: 2, flowsPerUser: 1, flows: 2 },
   })
-  const first = setup.connect.link(setup.login('a'))
-  setup.connect.link(setup.login('b'))
+  const first = await setup.connect.link(setup.login('a'))
+  await setup.connect.link(setup.login('b'))
   // The oldest goes.
-  setup.connect.link(setup.login('c'))
+  await setup.connect.link(setup.login('c'))
   assert.equal((await setup.browser.request(first.url)).status, 404)
   // One sign-in under way per user here.
   await toIssuerAnswer(setup)
-  const twice = setup.connect.link(setup.login())
+  const twice = await setup.connect.link(setup.login())
   const busy = await setup.browser.request(twice.url, {
     method: 'POST',
     headers: { origin: BASE },
@@ -537,15 +572,15 @@ test('links, and sign-ins under way, are bounded in all and per user', async (t)
   assert.match(await busy.text(), /Too many sign-ins of yours are under way/)
   // Refused, the link is left for when there is room.
   assert.equal((await setup.browser.request(twice.url)).status, 200)
-  assert.equal(setup.connect.link(setup.login()).fresh, false)
+  assert.equal((await setup.connect.link(setup.login())).fresh, false)
   // Two in all.
-  const bob = setup.connect.link(setup.login('bob'))
+  const bob = await setup.connect.link(setup.login('bob'))
   const posted = await setup.browser.request(bob.url, {
     method: 'POST',
     headers: { origin: BASE },
   })
   assert.equal(posted.status, 303)
-  const carol = setup.connect.link(setup.login('carol'))
+  const carol = await setup.connect.link(setup.login('carol'))
   const full = await setup.browser.request(carol.url, {
     method: 'POST',
     headers: { origin: BASE },
@@ -587,7 +622,7 @@ for (const [name, idp, said] of [
 ] as const)
   test(`an issuer that ${name} is said so in the log; the user is told to try again`, async (t) => {
     const setup = await setUp(t, { idp: idp as OAuthServerOptions })
-    const link = setup.connect.link(setup.login())
+    const link = await setup.connect.link(setup.login())
     const visit = await setup.browser.connect(link.url)
     assert.equal(visit.response.status, 502)
     assert.match(
@@ -604,18 +639,18 @@ for (const [name, idp, said] of [
 
 test('an issuer that could not be reached is asked again by the next user', async (t) => {
   const setup = await setUp(t, { idp: { metadata: 'none' } })
-  await setup.browser.connect(setup.connect.link(setup.login()).url)
+  await setup.browser.connect((await setup.connect.link(setup.login())).url)
   setup.idp.options.metadata = 'oidc'
   const visit = await setup.browser.connect(
-    setup.connect.link(setup.login()).url,
+    (await setup.connect.link(setup.login())).url,
   )
   assert.equal(visit.response.status, 200)
 })
 
 test('the gateway registers itself with the issuer as a web client, once', async (t) => {
   const setup = await setUp(t)
-  await setup.browser.connect(setup.connect.link(setup.login()).url)
-  await setup.browser.connect(setup.connect.link(setup.login()).url)
+  await setup.browser.connect((await setup.connect.link(setup.login())).url)
+  await setup.browser.connect((await setup.connect.link(setup.login())).url)
   const registered = setup.idp.requests.filter((r) => r.path === '/register')
   assert.equal(registered.length, 1)
   const asked = JSON.parse(registered[0].body)
@@ -631,8 +666,8 @@ test('a client registered in advance is used, its secret read from a file', asyn
     oidc: { clientId: 'gw-oidc' },
   })
   assert.equal(
-    (await pub.browser.connect(pub.connect.link(pub.login()).url)).response
-      .status,
+    (await pub.browser.connect((await pub.connect.link(pub.login())).url))
+      .response.status,
     200,
   )
   assert.equal(pub.idp.requests.filter((r) => r.path === '/register').length, 0)
@@ -641,13 +676,18 @@ test('a client registered in advance is used, its secret read from a file', asyn
     oidc: { clientId: 'gw-oidc', clientSecret: 'sh' },
   })
   assert.equal(
-    (await secret.browser.connect(secret.connect.link(secret.login()).url))
-      .response.status,
+    (
+      await secret.browser.connect(
+        (await secret.connect.link(secret.login())).url,
+      )
+    ).response.status,
     200,
   )
   const file = await setUp(t, { idp: { clients: { 'gw-oidc': 'from-file' } } })
   writeFileSync(join(file.dir, 'secret'), 'from-file\n')
   const site = file.page.site({
+    server: 'files',
+    start: file.start,
     baseUrl: BASE,
     jwt: {
       oidc: { clientId: 'gw-oidc', clientSecretFile: join(file.dir, 'secret') },
@@ -657,7 +697,8 @@ test('a client registered in advance is used, its secret read from a file', asyn
     tokenDir: file.dir,
   })
   assert.equal(
-    (await file.browser.connect(site.link(file.login()).url)).response.status,
+    (await file.browser.connect((await site.link(file.login())).url)).response
+      .status,
     200,
   )
   const exchange = file.idp.requests.filter((r) => r.path === '/token').at(-1)!
@@ -670,7 +711,7 @@ test('a client registered in advance is used, its secret read from a file', asyn
 test('turned down at the issuer, or an answer that proves nothing: said, and ended', async (t) => {
   const setup = await setUp(t, { idp: { deny: true } })
   const denied = await setup.browser.connect(
-    setup.connect.link(setup.login()).url,
+    (await setup.connect.link(setup.login())).url,
   )
   assert.equal(denied.response.status, 403)
   assert.match(
@@ -684,7 +725,7 @@ test('turned down at the issuer, or an answer that proves nothing: said, and end
     claims.aud = 'someone-else'
   }
   const failed = await setup.browser.connect(
-    setup.connect.link(setup.login()).url,
+    (await setup.connect.link(setup.login())).url,
   )
   assert.equal(failed.response.status, 502)
   assert.match(failed.body, /Could not confirm who you are with/)
@@ -697,8 +738,10 @@ test('turned down at the issuer, or an answer that proves nothing: said, and end
 
 test('what the server’s login says once the user is proven', async (t) => {
   const setup = await setUp(t)
-  const visit = (more: Partial<UserLogin>) =>
-    setup.browser.connect(setup.connect.link(setup.login('alice', more)).url)
+  const visit = async (more: { start: Setup['start'] }) =>
+    setup.browser.connect(
+      (await setup.connect.link(setup.login('alice', more))).url,
+    )
   // Signed in already, in another tab.
   const connected = await visit({ start: async () => ({ connected: true }) })
   assert.equal(connected.response.status, 200)
@@ -709,7 +752,7 @@ test('what the server’s login says once the user is proven', async (t) => {
   assert.equal(elsewhere.response.status, 409)
   assert.match(
     elsewhere.body,
-    /Another supergateway process is signing you in to files now/,
+    /A sign-in of yours to https:\/\/up\.example is already under way, started for files or another server that signs in there\. Finish it, or try again from your client in a few minutes\./,
   )
   // The login could not start.
   const failed = await visit({
@@ -733,8 +776,8 @@ test('what the server’s login says once the user is proven', async (t) => {
 
 test('the last page says how the server’s login ended, waiting so long for it', async (t) => {
   const setup = await setUp(t, { limits: { holdFor: 200 } })
-  const visit = () =>
-    setup.browser.connect(setup.connect.link(setup.login()).url)
+  const visit = async () =>
+    setup.browser.connect((await setup.connect.link(setup.login())).url)
   setup.outcome = () => Promise.reject(new Error('invalid_grant'))
   const failed = await visit()
   assert.equal(failed.response.status, 502)
@@ -749,7 +792,7 @@ test('the last page says how the server’s login ended, waiting so long for it'
 test('an answer for a login that gave up waiting is not taken', async (t) => {
   const setup = await setUp(t)
   const given = new AbortController()
-  const link = setup.connect.link(
+  const link = await setup.connect.link(
     setup.login('alice', {
       start: async () => {
         const answered = setup.connect.answer('up-gone', given.signal)
@@ -799,7 +842,7 @@ test('only its own paths are answered; others are passed on', async (t) => {
   assert.equal(await status('/.supergateway/'), 404)
   assert.equal(await status('/.supergateway/login/short'), 404)
   assert.equal(await status('/.supergateway/other'), 404)
-  const link = setup.connect.link(setup.login())
+  const link = await setup.connect.link(setup.login())
   const path = new URL(link.url).pathname
   assert.equal(await status(path, { method: 'PUT' }), 405)
   assert.equal(
@@ -834,7 +877,7 @@ test('an issuer that does not say which PKCE methods it takes is sent S256', asy
     },
   })
   const posted = await setup.browser.request(
-    setup.connect.link(setup.login()).url,
+    (await setup.connect.link(setup.login())).url,
     { method: 'POST', headers: { origin: BASE } },
   )
   const toIssuer = posted.headers.get('location')!
@@ -875,4 +918,163 @@ test('a step that fails once its page has begun is not answered twice', async (t
     ),
     setup.lines.join('\n'),
   )
+})
+
+// Another gateway process on the same token store: its own page, its own
+// logins (a stand-in each, as in setUp), the same users and server.
+const replica = async (t: TestContext, setup: Setup) => {
+  const page = new ConnectPage(setup.page['logger'])
+  t.after(() => page.close())
+  const server = createServer((req, res) =>
+    page.handle(req, res, () => {
+      res.writeHead(418)
+      res.end()
+    }),
+  )
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(
+    () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections()
+        server.close(() => resolve())
+      }),
+  )
+  const other = {
+    page,
+    local: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    starts: 0,
+    answers: [] as string[],
+    connect: undefined as unknown as Connect,
+  }
+  other.connect = page.site({
+    server: 'files',
+    baseUrl: BASE,
+    jwt: { algorithms: ['ES256'], clockSkew: 60_000 },
+    tokenDir: setup.dir,
+    start: async (): Promise<Started> => {
+      other.starts++
+      const state = `there-${other.starts}`
+      const given = new AbortController()
+      t.after(() => given.abort())
+      const done = other.connect
+        .answer(state, given.signal)
+        .then((url) => void other.answers.push(url))
+      done.catch(() => {})
+      return { url: `${UPSTREAM}/authorize?state=${state}`, done }
+    },
+  })
+  return other
+}
+
+// A browser whose requests to the gateway go wherever `at()` says, as a
+// load balancer without sticky routing sends them.
+const balanced = (setup: Setup, at: () => string) =>
+  new Browser((url) =>
+    url.startsWith(BASE) ? at() + url.slice(BASE.length) : setup.rewrite(url),
+  )
+
+test('gateways sharing a token store share links and sign-ins: each step can reach either', async (t) => {
+  const here = await setUp(t)
+  const there = await replica(t, here)
+  const link = await here.connect.link(here.login())
+  // Asked for in either, the same link while it lives.
+  assert.deepEqual(await there.connect.link(here.login()), {
+    ...link,
+    fresh: false,
+  })
+  let at = there.local
+  const browser = balanced(here, () => at)
+  // Opened in the other, and pressed there.
+  assert.equal((await browser.request(link.url)).status, 200)
+  const posted = await browser.request(link.url, {
+    method: 'POST',
+    headers: { origin: BASE },
+  })
+  assert.equal(posted.status, 303)
+  // Used once, in all of them.
+  at = here.local
+  const again = await browser.request(link.url, {
+    method: 'POST',
+    headers: { origin: BASE },
+  })
+  assert.equal(again.status, 404)
+  // The issuer's answer reaches this one, which starts the login here.
+  const atIssuer = await browser.request(posted.headers.get('location')!)
+  const proven = await browser.request(atIssuer.headers.get('location')!)
+  assert.equal(proven.status, 303)
+  assert.equal(here.starts, 1)
+  assert.equal(there.starts, 0)
+  // The server's answer comes back to the other: this one's login takes
+  // it, and the other's page says how it ended.
+  at = there.local
+  const visit = await browser.follow(proven.headers.get('location')!)
+  assert.equal(visit.response.status, 200, visit.body)
+  assert.match(visit.body, /You are signed in to files/)
+  assert.deepEqual(here.answers, [
+    `${BASE}/.supergateway/oauth/callback?code=upstream-code&state=up-1`,
+  ])
+  assert.deepEqual(there.answers, [])
+  // Nothing of it is left in the store.
+  assert.deepEqual(
+    await here.connect.underWay(here.login().principal.id),
+    undefined,
+  )
+  assert.equal(
+    readdirSync(here.dir).filter(
+      (name) =>
+        /^(link|signin)-[0-9a-f]{32}\.\d+\.json$/.test(name) &&
+        !JSON.parse(readFileSync(join(here.dir, name), 'utf8')).removed,
+    ).length,
+    0,
+  )
+})
+
+test('a link pressed in two gateways at once is used by one', async (t) => {
+  const here = await setUp(t)
+  const there = await replica(t, here)
+  const link = await here.connect.link(here.login())
+  const press = (local: string) =>
+    balanced(here, () => local).request(link.url, {
+      method: 'POST',
+      headers: { origin: BASE },
+    })
+  const statuses = (await Promise.all([press(here.local), press(there.local)]))
+    .map((response) => response.status)
+    .sort()
+  assert.deepEqual(statuses, [303, 404])
+})
+
+test('sign-ins under way are counted across gateways on one store', async (t) => {
+  const here = await setUp(t, { limits: { flowsPerUser: 1 } })
+  const there = await replica(t, here)
+  await toIssuerAnswer(here)
+  // The other gateway's limit is its own; the count is the store's.
+  there.page['limits'] = { ...LIMITS, flowsPerUser: 1 }
+  const second = await here.connect.link(here.login())
+  const busy = await balanced(here, () => there.local).request(second.url, {
+    method: 'POST',
+    headers: { origin: BASE },
+  })
+  assert.equal(busy.status, 429)
+})
+
+test('the issuer’s answer, taken in two gateways at once, is taken once', async (t) => {
+  const here = await setUp(t)
+  const there = await replica(t, here)
+  const answer = await toIssuerAnswer(here)
+  const to = (local: string) => balanced(here, () => local)
+  const cookie = [...here.browser.cookies('gw.example')]
+    .map(([name, value]) => `${name}=${value}`)
+    .join('; ')
+  const statuses = (
+    await Promise.all(
+      [here.local, there.local].map((local) =>
+        to(local).request(answer, { headers: { cookie } }),
+      ),
+    )
+  )
+    .map((response) => response.status)
+    .sort()
+  assert.deepEqual(statuses, [303, 400])
+  assert.equal(here.starts + there.starts, 1)
 })

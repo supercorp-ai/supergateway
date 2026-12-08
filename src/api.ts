@@ -359,7 +359,7 @@ export type { ServerStatus as SupergatewayServerStatus }
 export type {
   LoginEvent as SupergatewayLogin,
   LoginStatus as SupergatewayLoginStatus,
-  UserLogins as SupergatewayUserLogins,
+  UserLoginCounts as SupergatewayUserLoginCounts,
 } from './lib/loginDenial.js'
 
 const silent: Logger = { info() {}, error() {} }

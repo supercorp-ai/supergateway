@@ -10,6 +10,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -537,3 +538,48 @@ test(
     assert.equal(await new FileOAuthStorage(dir).write(grant, tokens, 1), 2)
   },
 )
+
+test('a reader lists only the kinds it asks for: links and sign-ins beside grants are left alone', async (t) => {
+  // As a gateway that keeps no links (4.5.0) uses a store one that does
+  // shares: it asks only for its own kinds, and forgets only removals.
+  const storage = new FileOAuthStorage(directory(t))
+  const link: OAuthRecord = { kind: 'link', key: { link: 'a'.repeat(43) } }
+  const signin: OAuthRecord = {
+    kind: 'signin',
+    key: { signin: 'b'.repeat(43) },
+  }
+  const used: OAuthRecord = { kind: 'link', key: { link: 'c'.repeat(43) } }
+  await storage.write(link, { server: 's' }, 0)
+  await storage.write(signin, { server: 's' }, 0)
+  await storage.write(used, { server: 's' }, 0)
+  await storage.remove(used, 1)
+  const day = Date.now() / 1000 - 25 * 3600
+  for (const name of readdirSync(storage.dir))
+    utimesSync(join(storage.dir, name), day, day)
+  for (const kind of ['grant', 'client', 'pending', 'key'] as const)
+    assert.deepEqual(await storage.list(kind), [])
+  await storage.write(grant, tokens, 0)
+  await storage.remove(grant, 1)
+  // The live ones are as they were; the day-old removal is forgotten.
+  assert.deepEqual(await storage.read(link), {
+    value: { server: 's' },
+    generation: 1,
+  })
+  assert.deepEqual(await storage.read(signin), {
+    value: { server: 's' },
+    generation: 1,
+  })
+  assert.deepEqual(
+    readdirSync(storage.dir)
+      .filter((name) => name.startsWith('link-'))
+      .map(
+        (name) =>
+          JSON.parse(readFileSync(join(storage.dir, name), 'utf8')).key.link,
+      ),
+    ['a'.repeat(43)],
+  )
+  assert.deepEqual(
+    (await storage.list('link')).map((one) => one.key),
+    [link.key],
+  )
+})

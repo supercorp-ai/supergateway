@@ -78,12 +78,18 @@ interface Setup {
   local: string
 }
 
-const setUp = async (t: TestContext): Promise<Setup> => {
-  const idp = await startOAuthServer({ jwt: {}, metadata: 'oidc', iss: true })
-  t.after(() => idp.close())
-  const as = await startOAuthServer({ clients: { gw: '' }, iss: true })
-  t.after(() => as.close())
-  const dir = mkdtempSync(join(tmpdir(), 'upstream-auth-per-user-'))
+// One gateway process; given `another`'s, another process beside it, with
+// the same servers and token store.
+const setUp = async (t: TestContext, another?: Setup): Promise<Setup> => {
+  const idp =
+    another?.idp ??
+    (await startOAuthServer({ jwt: {}, metadata: 'oidc', iss: true }))
+  if (!another) t.after(() => idp.close())
+  const as =
+    another?.as ?? (await startOAuthServer({ clients: { gw: '' }, iss: true }))
+  if (!another) t.after(() => as.close())
+  const dir =
+    another?.dir ?? mkdtempSync(join(tmpdir(), 'upstream-auth-per-user-'))
   const infos: string[] = []
   const errors: string[] = []
   const logger = {
@@ -107,15 +113,33 @@ const setUp = async (t: TestContext): Promise<Setup> => {
     // Logins letting go of their locks first.
     for (let i = 0; i < 300 && auths.some((auth) => auth['running']); i++)
       await delay(10)
-    try {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
-    } catch {}
+    // The first process's store, removed with it.
+    if (!another)
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+      } catch {}
   })
-  const connect = page.site({
-    baseUrl: BASE,
-    jwt: { algorithms: ['ES256'], clockSkew: 60_000 },
-    tokenDir: join(dir, 'oauth'),
-  })
+  // Each server's part of the page; a user's login starts in their
+  // latest sign-in to it, as a process's view of them would.
+  const latest = new Map<string, UpstreamAuth>()
+  const sites = new Map<string, Connect>()
+  const siteOf = (server: string) => {
+    let site = sites.get(server)
+    if (!site)
+      sites.set(
+        server,
+        (site = page.site({
+          server,
+          baseUrl: BASE,
+          jwt: { algorithms: ['ES256'], clockSkew: 60_000 },
+          tokenDir: join(dir, 'oauth'),
+          start: (user, challenge) =>
+            latest.get(`${server}\0${user.id}`)!.connectLogin(challenge),
+        })),
+      )
+    return site
+  }
+  const connect = siteOf('remote')
   const storage = new FileOAuthStorage(join(dir, 'oauth'), {
     lock: { poll: 5 },
   })
@@ -176,9 +200,10 @@ const setUp = async (t: TestContext): Promise<Setup> => {
         storage,
         openBrowser: async () => assert.fail('no browser is opened'),
         ...(listened && { onLogin: (event) => logins.push(event) }),
-        ...(user && { user, connect }),
+        ...(user && { user, connect: siteOf(server) }),
       })
       auths.push(auth)
+      if (user) latest.set(`${server}\0${user.id}`, auth)
       return {
         name: name ?? '',
         auth,
@@ -210,6 +235,33 @@ const denialOf = async (promise: Promise<unknown>): Promise<LoginDenial> => {
 
 const whoami = async (user: User) => (await user.fetch(BASE)).text()
 
+// Once a request of `user`'s waits for a login (or is about to be sent its
+// link): from inside, never guessed by sleeping.
+const waiting = (user: User) =>
+  new Promise<void>((resolve) => {
+    const auth = user.auth as unknown as Record<string, Function>
+    const afterLogin = auth.afterLogin
+    auth.afterLogin = function (this: unknown, ...args: unknown[]) {
+      auth.afterLogin = afterLogin
+      const waits = afterLogin.apply(this, args)
+      resolve()
+      return waits
+    }
+  })
+
+// Once a login asks for `record`'s lock (another holds it).
+const askedFor = (setup: Setup, kind: OAuthRecord['kind']) =>
+  new Promise<void>((resolve) => {
+    const lock = setup.storage.lock.bind(setup.storage)
+    setup.storage.lock = (record, fn) => {
+      if (record.kind === kind) {
+        setup.storage.lock = lock
+        resolve()
+      }
+      return lock(record, fn)
+    }
+  })
+
 const grantOf = async (setup: Setup, user: User) =>
   (await setup.storage.read(user.record))?.value as GrantValue | undefined
 
@@ -220,7 +272,7 @@ test('a request from no user is refused, and no grant is looked at', async (t) =
   assert.equal(denial.reason, 'userRequired')
   assert.match(
     denial.message,
-    /^remote: each user signs in to it with their own account \("tokenSharing": "user"\), and this request is from no user: send it with an access token "jwt" accepts$/,
+    /^remote: each user signs in to it with their own account \("tokenSharing": "user"\), and this request is from no user \(no access token, an API key, or a token a service got for itself\): send it with a user's access token that "jwt" accepts$/,
   )
   assert.equal(denial.url, undefined)
   // Not even the authorization server was looked for.
@@ -331,8 +383,9 @@ test('a request waits for the user’s login under way, up to loginWait', async 
   assert.ok(signInPage.startsWith(`${setup.as.origin}/authorize?`))
   assert.equal(alice.auth.status().state, 'loginRequired')
   // Her client asks now, and is answered once she is through.
+  const entered = waiting(alice)
   const asked = whoami(alice)
-  await delay(100)
+  await entered
   const done = await browser.follow(signInPage)
   assert.equal(done.response.status, 200, done.body)
   assert.equal(await asked, 'alice@up')
@@ -376,6 +429,59 @@ test('past loginWait, a request is sent a new link; the login goes on', async (t
   assert.equal(setup.as.grants.authorization_code, 1)
 })
 
+test('a request waits for the user’s login under way in another process, and uses its grant', async (t) => {
+  const here = await setUp(t)
+  const there = await setUp(t, here)
+  const alice = here.userOf('alice', { loginWait: 20_000 })
+  const link = (await denialOf(alice.fetch(BASE))).url!
+  // Her link opened, and the server's sign-in started, through the other.
+  const theirs = there.userOf('alice')
+  const browser = new Browser((url) => url.replace(BASE, there.local))
+  here.idp.signedIn = 'alice'
+  here.as.signedIn = 'alice@up'
+  const posted = await browser.request(link, {
+    method: 'POST',
+    headers: { origin: BASE },
+  })
+  assert.equal(posted.status, 303)
+  const atIssuer = await browser.request(posted.headers.get('location')!)
+  const proven = await browser.request(atIssuer.headers.get('location')!)
+  const signInPage = proven.headers.get('location')!
+  assert.ok(signInPage.startsWith(`${here.as.origin}/authorize?`))
+  assert.equal(theirs.auth.busy(), true)
+  assert.equal(alice.auth.busy(), false)
+  // Her client asks this process now: it waits, and is answered once she
+  // is through there.
+  const entered = waiting(alice)
+  const asked = whoami(alice)
+  await entered
+  assert.equal((await browser.follow(signInPage)).response.status, 200)
+  assert.equal(await asked, 'alice@up')
+  assert.equal(here.as.grants.authorization_code, 1)
+  // Told once: the link was this process's.
+  assert.equal(here.logins.length, 1)
+  assert.equal(there.logins.length, 0)
+})
+
+test('with no login of theirs under way anywhere, a request is sent the link at once', async (t) => {
+  const here = await setUp(t)
+  const there = await setUp(t, here)
+  const alice = here.userOf('alice', { loginWait: 20_000 })
+  const link = (await denialOf(alice.fetch(BASE))).url!
+  // Proven at the other, whose login is then turned down.
+  there.userOf('alice')
+  here.as.options.deny = true
+  here.idp.signedIn = 'alice'
+  const visit = await new Browser((url) =>
+    url.replace(BASE, there.local),
+  ).connect(link)
+  assert.equal(visit.response.status, 502, visit.body)
+  const started = Date.now()
+  const again = await denialOf(alice.fetch(BASE))
+  assert.equal(again.reason, 'loginRequired')
+  assert.ok(Date.now() - started < 5000)
+})
+
 test('a link opened once the user is signed in (in another process) says so', async (t) => {
   const setup = await setUp(t)
   const here = setup.userOf('alice')
@@ -397,7 +503,10 @@ test('a login another process holds: the page says so; one it completes, connect
   const pending: OAuthRecord = { kind: 'pending', key: alice.record.key }
   // Another process is signing her in, with its page open elsewhere.
   let release!: () => void
+  let locked!: () => void
+  const holding = new Promise<void>((resolve) => (locked = resolve))
   const held = setup.storage.lock(pending, async () => {
+    locked()
     await setup.storage.write(
       pending,
       {
@@ -411,12 +520,12 @@ test('a login another process holds: the page says so; one it completes, connect
     )
     await new Promise<void>((resolve) => (release = resolve))
   })
-  await delay(50)
+  await holding
   const visit = await setup.browser('alice').connect(link)
   assert.equal(visit.response.status, 409)
   assert.match(
     visit.body,
-    /Another supergateway process is signing you in to remote now/,
+    /A sign-in of yours to .* is already under way, started for remote or another server that signs in there/,
   )
   release()
   await held
@@ -428,13 +537,18 @@ test('a login completed by another process while this one waited: connected', as
   const link = (await denialOf(alice.fetch(BASE))).url!
   const pending: OAuthRecord = { kind: 'pending', key: alice.record.key }
   let release!: () => void
+  let locked!: () => void
+  const holding = new Promise<void>((resolve) => (locked = resolve))
   const held = setup.storage.lock(pending, async () => {
+    locked()
     await new Promise<void>((resolve) => (release = resolve))
   })
-  await delay(50)
+  await holding
+  // The page's login waits for theirs, having read her grant first.
+  const asking = askedFor(setup, 'pending')
   const browser = setup.browser('alice')
   const visiting = browser.connect(link)
-  await delay(300)
+  await asking
   // Their login ends with a grant for her.
   const token = 'at-from-elsewhere'
   setup.as.valid.add(token)
@@ -471,8 +585,9 @@ test('turned down at the server: the waiting request is told; the user may try a
   })
   const atIssuer = await browser.request(posted.headers.get('location')!)
   const proven = await browser.request(atIssuer.headers.get('location')!)
+  const entered = waiting(alice)
   const asked = denialOf(alice.fetch(BASE))
-  await delay(100)
+  await entered
   const visit = await browser.follow(proven.headers.get('location')!)
   assert.equal(visit.response.status, 502)
   assert.match(visit.body, /Signing in to remote did not complete/)

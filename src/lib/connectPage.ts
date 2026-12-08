@@ -8,7 +8,9 @@ import { clientFor } from './oauthClient.js'
 import { authServerMetadata, type AuthServer } from './oauthDiscovery.js'
 import {
   FileOAuthStorage,
+  OAuthConflictError,
   tokenDirOf,
+  type OAuthRecord,
   type OAuthStorage,
 } from './oauthStorage.js'
 import type { OAuthClientInfo } from './oauthTokens.js'
@@ -45,21 +47,30 @@ import { CONNECT_PATH } from './serve.js'
  *   given a Referer, and load nothing (CSP `default-src 'none'`);
  * - links and sign-ins under way are bounded, per user and in all.
  *
- * Links and sign-ins under way are kept in this process: behind several
- * gateways, the connect page needs one of them, or sticky routing.
+ * Links and sign-ins under way are kept in the token store (kinds `link`
+ * and `signin`), so gateways sharing it share them: a link made by one
+ * opens in any, each step of a sign-in can reach any, and each is used
+ * once across all of them (a fenced write or removal). The server's login
+ * runs in the gateway its sign-in started it in, which takes its answer
+ * from the store, wherever it came back to.
  */
 export class ConnectPage {
-  private readonly links = new Map<string, Link>()
-  // The live link of each user and server.
-  private readonly live = new Map<string, Link>()
-  private readonly flows = new Map<string, Flow>()
-  // The flows waiting for the issuer, by the state sent to it.
-  private readonly proving = new Map<string, Flow>()
-  // Upstream logins waiting for what comes back, by the state sent.
-  private readonly waiting = new Map<string, Waiter>()
+  // Each server's part of the page, by its name.
+  private readonly sites = new Map<string, ConnectSite>()
+  // This process's live link of each user and server, as made or found.
+  private readonly live = new Map<string, { id: string; expiresAt: number }>()
+  // Links being made here: one at a time for each user and server.
+  private readonly making = new Map<string, Promise<MadeLink>>()
+  // The sign-ins whose server login runs here, by the state it sent: where
+  // its answer is looked for.
+  private readonly relays = new Map<string, Map<string, ConnectSite>>()
+  // Whoever waits on what this process just wrote, by what they wait for.
+  private readonly wakers = new Map<string, Set<() => void>>()
   // Each issuer's metadata, looked up once (again after a failure).
   private readonly metadata = new Map<string, Promise<AuthServer>>()
-  private closed = false
+  // When each store was last cleared of what expired.
+  private readonly pruned = new Map<OAuthStorage, number>()
+  private readonly stopping = new AbortController()
 
   constructor(
     private readonly logger: Logger,
@@ -68,44 +79,54 @@ export class ConnectPage {
   ) {}
 
   /**
-   * The page as one server's users reach it: at `baseUrl`, proving who
-   * they are to its `jwt` issuer. A client the gateway registers there is
-   * kept in `tokenDir`, as the server's grants are.
+   * The page as the users of one server (`server`, its name) reach it: at
+   * `baseUrl`, proving who they are to its `jwt` issuer; `start` starts
+   * their login to it. Links, sign-ins and a client the gateway registers
+   * at the issuer are kept in `tokenDir`, as the server's grants are.
    */
   site({
+    server,
     baseUrl,
     jwt,
     tokenDir,
+    start,
   }: {
+    server: string
     baseUrl: string
     jwt: Pick<InboundJwt, 'oidc' | 'algorithms' | 'clockSkew'>
     tokenDir?: string
+    start: ConnectSite['start']
   }): Connect {
+    const dir = new FileOAuthStorage(tokenDirOf(tokenDir)).dir
+    // One store for each directory, whichever servers keep things there.
+    const storage =
+      [...this.sites.values()].find((site) => site.dir === dir)?.storage ??
+      new FileOAuthStorage(dir)
     const site: ConnectSite = {
-      baseUrl,
+      server,
+      base: baseUrl.replace(/\/+$/, ''),
       oidc: jwt.oidc,
       algorithms: jwt.algorithms,
       clockSkew: jwt.clockSkew,
-      storage: new FileOAuthStorage(tokenDirOf(tokenDir)),
+      dir,
+      storage,
+      start,
     }
-    const base = baseUrl.replace(/\/+$/, '')
+    // The latest settings of a server are the ones its users sign in with.
+    this.sites.set(server, site)
     return {
-      redirectUri: `${base}${CONNECT_PATH}/oauth/callback`,
-      link: (login) => this.link(site, base, login),
+      redirectUri: `${site.base}${CONNECT_PATH}/oauth/callback`,
+      link: (login) => this.link(site, login),
       answer: (state, signal) => this.answer(state, signal),
+      underWay: (principal) => this.underWay(site, principal),
     }
   }
 
-  /** Ends every sign-in under way: the gateway is stopping. */
+  /** Ends every sign-in waiting here: the gateway is stopping. */
   close() {
-    this.closed = true
-    for (const waiter of this.waiting.values())
-      waiter.reject(new Error('The gateway is stopping'))
-    this.waiting.clear()
-    this.links.clear()
+    this.stopping.abort(new Error('The gateway is stopping'))
+    this.relays.clear()
     this.live.clear()
-    this.flows.clear()
-    this.proving.clear()
   }
 
   /**
@@ -122,7 +143,6 @@ export class ConnectPage {
     const path = url.pathname
     if (path !== CONNECT_PATH && !path.startsWith(`${CONNECT_PATH}/`))
       return next()
-    this.prune()
     const rest = path.slice(CONNECT_PATH.length)
     const linkId = /^\/login\/([\w-]{43})$/.exec(rest)?.[1]
     const step =
@@ -137,8 +157,9 @@ export class ConnectPage {
       return void this.start(req, res, linkId).catch(this.failed(res))
     if (req.method !== 'GET' && req.method !== 'HEAD')
       return void page(res, 405, NOT_ALLOWED)
-    if (linkId !== undefined) return this.landing(res, linkId)
-    step!().catch(this.failed(res))
+    ;(linkId !== undefined ? this.landing(res, linkId) : step!()).catch(
+      this.failed(res),
+    )
   }
 
   // Not expected: every step answers its own failures.
@@ -149,58 +170,96 @@ export class ConnectPage {
     }
   }
 
-  // The live link for this user and server, or a new one.
-  private link(site: ConnectSite, base: string, login: UserLogin) {
-    this.prune()
-    const key = `${login.server}\0${login.principal.id}`
-    const kept = this.live.get(key)
-    if (kept) {
-      // The latest sign-in is the one to start: the same, unless the
-      // server's settings were reloaded.
-      kept.login = login
-      return { url: kept.url, expiresAt: kept.expiresAt, fresh: false }
-    }
-    // The oldest goes when there are too many: a link is one user's to
-    // ask for again.
-    if (this.links.size >= this.limits.links) {
-      const [oldest] = this.links.values()
-      this.forget(oldest)
-    }
-    const id = random()
-    const link: Link = {
-      id,
-      key,
-      url: `${base}${CONNECT_PATH}/login/${id}`,
-      expiresAt: this.now() + this.limits.linkLife,
-      site,
-      base,
-      login,
-    }
-    this.links.set(id, link)
-    this.live.set(key, link)
-    return { url: link.url, expiresAt: link.expiresAt, fresh: true }
+  // The live link for this user and server, or a new one. Made one at a
+  // time here, and, across processes, under the store's lock.
+  private link(site: ConnectSite, login: UserLogin): Promise<MadeLink> {
+    const key = `${site.server}\0${login.principal.id}`
+    const making = this.making.get(key)
+    // Asked for again while being made: the same link, told once.
+    if (making) return making.then((made) => ({ ...made, fresh: false }))
+    const made = this.makeLink(site, login, key).finally(() =>
+      this.making.delete(key),
+    )
+    this.making.set(key, made)
+    return made
   }
 
-  private forget(link: Link) {
-    this.links.delete(link.id)
-    // A link is the live one for its user and server until it goes.
-    this.live.delete(link.key)
+  private async makeLink(
+    site: ConnectSite,
+    login: UserLogin,
+    key: string,
+  ): Promise<MadeLink> {
+    const now = this.now()
+    for (const [user, link] of this.live)
+      if (link.expiresAt <= now) this.live.delete(user)
+    const known = this.live.get(key)
+    if (known && (await this.found<LinkValue>(site.storage, 'link', known.id)))
+      return this.made(site, known, false)
+    this.live.delete(key)
+    const lock: OAuthRecord = {
+      kind: 'link',
+      key: { server: site.server, principal: login.principal.id },
+    }
+    return site.storage.lock(lock, async () => {
+      const links = await this.current<LinkValue>(site.storage, 'link')
+      // Another process's.
+      const theirs = links.find(
+        ({ value }) =>
+          value.server === site.server &&
+          value.principal.id === login.principal.id,
+      )
+      if (theirs) {
+        const link = { id: theirs.id, expiresAt: theirs.value.expiresAt }
+        this.live.set(key, link)
+        return this.made(site, link, false)
+      }
+      // The oldest goes when there are too many: a link is one user's to
+      // ask for again.
+      if (links.length >= this.limits.links) {
+        const oldest = links.reduce((a, b) =>
+          b.value.expiresAt < a.value.expiresAt ? b : a,
+        )
+        await this.drop(site.storage, linkRecord(oldest.id), oldest)
+      }
+      const link = {
+        id: random(),
+        expiresAt: this.now() + this.limits.linkLife,
+      }
+      const value: LinkValue = {
+        server: site.server,
+        principal: login.principal,
+        issuer: login.issuer,
+        challenge: login.challenge,
+        expiresAt: link.expiresAt,
+      }
+      await site.storage.write(linkRecord(link.id), value, 0)
+      this.live.set(key, link)
+      return this.made(site, link, true)
+    })
+  }
+
+  private made(
+    site: ConnectSite,
+    { id, expiresAt }: { id: string; expiresAt: number },
+    fresh: boolean,
+  ) {
+    return { url: `${site.base}${CONNECT_PATH}/login/${id}`, expiresAt, fresh }
   }
 
   // Opening the link: what it is for, and a button. The link is used only
   // by the button, so a page fetched by a previewer leaves it.
-  private landing(res: ServerResponse, id: string) {
-    const link = this.links.get(id)
+  private async landing(res: ServerResponse, id: string) {
+    const link = await this.lookUp<LinkValue>('link', id)
     if (!link) return void page(res, 404, EXPIRED)
-    const { login } = link
+    const { value } = link
     page(
       res,
       200,
       {
-        title: `Connect ${login.server}`,
+        title: `Connect ${value.server}`,
         lines: [
-          `Your MCP client needs you to sign in to ${login.server} with your own account.`,
-          `First sign in to ${login.principal.issuer}, to confirm it is you; then to ${login.issuer}.`,
+          `Your MCP client needs you to sign in to ${value.server} with your own account.`,
+          `First sign in to ${value.principal.issuer}, to confirm it is you; then to ${value.issuer}.`,
         ],
         button: 'Continue',
       },
@@ -211,60 +270,78 @@ export class ConnectPage {
 
   // The button: the link used, and the user sent to their issuer.
   private async start(req: IncomingMessage, res: ServerResponse, id: string) {
-    const link = this.links.get(id)
+    const link = await this.lookUp<LinkValue>('link', id)
     if (!link) return void page(res, 404, EXPIRED)
+    const { site, value } = link
     // A form posted from anywhere but the page (CSRF) is refused.
-    if (!fromPage(req, link.base))
+    if (!fromPage(req, site.base))
       return void page(res, 403, { lines: [OTHER_PAGE] })
-    const { login, site, base } = link
-    // Refused for now: the link is left for when there is room.
-    const own = [...this.flows.values()].filter(
-      (flow) => flow.login.principal.id === login.principal.id,
+    // Refused for now: the link is left for when there is room. Counted
+    // across every process sharing the store.
+    const flows = await this.current<SigninValue>(site.storage, 'signin')
+    const own = flows.filter(
+      (flow) => flow.value.principal.id === value.principal.id,
     )
     if (own.length >= this.limits.flowsPerUser)
       return void page(res, 429, { lines: [TOO_MANY] })
-    if (this.flows.size >= this.limits.flows)
+    if (flows.length >= this.limits.flows)
       return void page(res, 503, { lines: [BUSY] })
-    this.forget(link)
+    // Used once, in whichever process: a second press finds it gone.
+    try {
+      await site.storage.remove(linkRecord(id), link.generation)
+    } catch (error) {
+      if (!(error instanceof OAuthConflictError)) throw error
+      return void page(res, 404, EXPIRED)
+    }
+    const key = `${site.server}\0${value.principal.id}`
+    if (this.live.get(key)?.id === id) this.live.delete(key)
     // As the issuer names itself in the user's tokens: one "jwt" accepts.
-    const issuer = login.principal.issuer
+    const issuer = value.principal.issuer
+    const flow = random()
+    const proving = { nonce: random(), codeVerifier: random() }
     let request: IdentityRequest
     try {
-      const server = await this.issuerOf(issuer)
-      const redirectUri = `${base}${CONNECT_PATH}/oidc/callback`
-      request = {
-        server,
-        client: await oidcClient(site, server, redirectUri),
-        redirectUri,
-        state: random(),
-        nonce: random(),
-        codeVerifier: random(),
-      }
+      request = await this.identityRequest(site, issuer, flow, proving)
     } catch (error) {
       this.logger.error(
-        `Connect page: ${login.server}: could not send a user to sign in at ${issuer}: ${(error as Error).message}`,
+        `Connect page: ${site.server}: could not send a user to sign in at ${issuer}: ${(error as Error).message}`,
       )
       return void page(res, 502, {
         lines: [`Could not reach ${issuer} to confirm who you are. ${AGAIN}`],
       })
     }
     const secret = random()
-    const flow: Flow = {
-      id: random(),
-      login,
-      site,
-      cookie: {
-        name: `sg-connect-${randomBytes(8).toString('hex')}`,
-        hash: digest(secret),
-      },
-      cookiePath: `${new URL(base).pathname.replace(/\/+$/, '')}${CONNECT_PATH}`,
-      secure: new URL(base).protocol === 'https:',
+    const signin: SigninValue = {
+      server: site.server,
+      principal: value.principal,
+      issuer: value.issuer,
+      challenge: value.challenge,
+      cookie: digest(secret).toString('hex'),
       expiresAt: this.now() + this.limits.flowLife,
-      request,
+      proving,
     }
-    this.flows.set(flow.id, flow)
-    this.proving.set(request.state, flow)
-    redirect(res, identityUrl(request), cookie(flow, secret, this.limits))
+    await site.storage.write(signinRecord(flow), signin, 0)
+    redirect(res, identityUrl(request), cookie(site, flow, secret, this.limits))
+  }
+
+  // What the browser is sent to the issuer with, and what checks its
+  // answer: the same in whichever process takes it.
+  private async identityRequest(
+    site: ConnectSite,
+    issuer: string,
+    state: string,
+    proving: NonNullable<SigninValue['proving']>,
+  ): Promise<IdentityRequest> {
+    const server = await this.issuerOf(issuer)
+    const redirectUri = `${site.base}${CONNECT_PATH}/oidc/callback`
+    return {
+      server,
+      client: await oidcClient(site, server, redirectUri),
+      redirectUri,
+      // The sign-in is found by the state the issuer sends back.
+      state,
+      ...proving,
+    }
   }
 
   // Back from the issuer: the user proven to be the link's, and sent on to
@@ -275,112 +352,189 @@ export class ConnectPage {
     params: URLSearchParams,
   ) {
     const state = params.get('state') ?? ''
-    const flow = this.proving.get(state)
-    // Each state is answered once.
-    this.proving.delete(state)
-    // A flow that ends takes its state with it.
-    if (!flow) return void page(res, 400, { lines: [NOT_THIS] })
-    if (!fromBrowser(req, flow)) {
-      this.end(flow)
+    const flow = await this.lookUp<SigninValue>('signin', state)
+    if (!flow?.value.proving) return void page(res, 400, { lines: [NOT_THIS] })
+    const { site, value, generation } = flow
+    if (!fromBrowser(req, state, value.cookie)) {
+      await this.end(flow)
       return void page(res, 400, { lines: [OTHER_BROWSER] })
     }
-    const { login, site } = flow
+    // Each state is answered once, in whichever process it reaches first.
+    const proving = value.proving!
+    const taken = { ...value, proving: undefined }
+    let at: number
+    try {
+      at = await site.storage.write(signinRecord(state), taken, generation)
+    } catch (error) {
+      if (!(error instanceof OAuthConflictError)) throw error
+      return void page(res, 400, { lines: [NOT_THIS] })
+    }
     let principal: string
     try {
-      ;({ principal } = await identityOf(flow.request!, params, site))
+      const request = await this.identityRequest(
+        site,
+        value.principal.issuer,
+        state,
+        proving,
+      )
+      ;({ principal } = await identityOf(request, params, site))
     } catch (error) {
-      // Everything it throws is an IdentityError.
-      const denied = (error as IdentityError).kind === 'denied'
+      // Turned down at the issuer; anything else is the gateway's to say.
+      const denied = (error as Partial<IdentityError>).kind === 'denied'
       if (!denied)
         this.logger.error(
-          `Connect page: ${login.server}: could not confirm who signed in: ${(error as Error).message}`,
+          `Connect page: ${site.server}: could not confirm who signed in: ${(error as Error).message}`,
         )
       return this.ended(res, flow, denied ? 403 : 502, {
         lines: [
           denied
-            ? `You did not sign in to ${login.principal.issuer}. ${AGAIN}`
-            : `Could not confirm who you are with ${login.principal.issuer}. ${AGAIN}`,
+            ? `You did not sign in to ${value.principal.issuer}. ${AGAIN}`
+            : `Could not confirm who you are with ${value.principal.issuer}. ${AGAIN}`,
         ],
       })
     }
-    flow.request = undefined
-    if (principal !== login.principal.id) {
+    if (principal !== value.principal.id) {
       this.logger.info(
-        `Connect page: ${login.server}: someone other than the user a link was made for signed in with it; refused`,
+        `Connect page: ${site.server}: someone other than the user a link was made for signed in with it; refused`,
       )
       return this.ended(res, flow, 403, {
         lines: [
-          `You signed in to ${login.principal.issuer} as someone other than the user this link was made for. Sign in with the account your MCP client uses, or ask your client for a new link.`,
+          `You signed in to ${value.principal.issuer} as someone other than the user this link was made for. Sign in with the account your MCP client uses, or ask your client for a new link.`,
         ],
       })
     }
+    // The latest settings of the server sign them in, in this process.
     let started: Started
     try {
-      started = await login.start()
+      started = await site.start(value.principal, value.challenge)
     } catch (error) {
       this.logger.error(
-        `Connect page: ${login.server}: could not start signing a user in to ${login.issuer}: ${(error as Error).message}`,
+        `Connect page: ${site.server}: could not start signing a user in to ${value.issuer}: ${(error as Error).message}`,
       )
       return this.ended(res, flow, 502, {
-        lines: [`Could not start signing you in to ${login.server}. ${AGAIN}`],
+        lines: [`Could not start signing you in to ${site.server}. ${AGAIN}`],
       })
     }
     if ('connected' in started)
-      return this.ended(res, flow, 200, CONNECTED(login.server))
+      return this.ended(res, flow, 200, CONNECTED(site.server))
+    // Another login holds the grant's: this gateway's for another server
+    // at the same authorization server and resource, or another process's.
     if ('elsewhere' in started)
       return this.ended(res, flow, 409, {
         lines: [
-          `Another supergateway process is signing you in to ${login.server} now. Finish there, or try again from your client in a few minutes.`,
+          `A sign-in of yours to ${value.issuer} is already under way, started for ${site.server} or another server that signs in there. Finish it, or try again from your client in a few minutes.`,
         ],
       })
     // Never awaited if the user does not come back.
     started.done.catch(() => {})
-    flow.upstream = { state: stateOf(started.url), done: started.done }
+    const upstream = {
+      state: stateOf(started.url),
+      expiresAt: started.expiresAt ?? value.expiresAt,
+    }
     // Proven: the cookie that proved it is not good for another step.
     const secret = random()
-    flow.cookie.hash = digest(secret)
-    redirect(res, started.url, cookie(flow, secret, this.limits))
+    const signin: SigninValue = {
+      ...taken,
+      cookie: digest(secret).toString('hex'),
+      upstream,
+    }
+    try {
+      await site.storage.write(signinRecord(state), signin, at)
+    } catch (error) {
+      // Ended meanwhile: expired, and cleared by another process.
+      if (!(error instanceof OAuthConflictError)) throw error
+      return void page(res, 400, { lines: [NOT_THIS] })
+    }
+    // Its answer is looked for here, wherever it comes back to.
+    let relay = this.relays.get(upstream.state)
+    if (!relay) this.relays.set(upstream.state, (relay = new Map()))
+    relay.set(state, site)
+    started.done.then(
+      () => this.settle(site, state, upstream.state, 'done'),
+      () => this.settle(site, state, upstream.state, 'failed'),
+    )
+    redirect(res, started.url, cookie(site, state, secret, this.limits))
+  }
+
+  // How the server's login ended, kept for the page the browser comes back
+  // to, wherever that is.
+  private async settle(
+    site: ConnectSite,
+    flow: string,
+    state: string,
+    outcome: SigninValue['outcome'],
+  ) {
+    const relay = this.relays.get(state)
+    relay?.delete(flow)
+    if (relay?.size === 0) this.relays.delete(state)
+    await this.update(site, flow, (value) => ({ ...value, outcome })).catch(
+      (error: unknown) =>
+        this.logger.error(
+          `Connect page: ${site.server}: could not keep how a sign-in ended:`,
+          error,
+        ),
+    )
   }
 
   // Back from the server's authorization server: handed to its login, and
   // the user told how it went.
   private async signedIn(req: IncomingMessage, res: ServerResponse, url: URL) {
     const state = url.searchParams.get('state') ?? ''
-    const flow = [...this.flows.values()].find(
-      (one) => one.upstream?.state === state && fromBrowser(req, one),
-    )
-    const waiter = this.waiting.get(state)
+    // The browser's sign-ins, by their cookies: the one this answer is for.
+    let flow: Found<SigninValue> | undefined
+    for (const [id, value] of browserFlows(req)) {
+      const one = await this.lookUp<SigninValue>('signin', id)
+      if (
+        one?.value.upstream?.state === state &&
+        sameCookie(value, one.value.cookie)
+      ) {
+        flow = one
+        break
+      }
+    }
     if (!flow) return void page(res, 400, { lines: [NOT_THIS] })
-    // Its login gave up waiting, or was answered already: each waiter
-    // takes one answer.
-    if (!waiter) return this.ended(res, flow, 400, { lines: [NOT_THIS] })
-    const { site, login } = flow
-    const { done } = flow.upstream!
+    const { site, value, id } = flow
+    // Answered already: the page that answered it says how it ends.
+    if (value.answer !== undefined || value.taken)
+      return void page(res, 400, { lines: [NOT_THIS] })
+    // Its login gave up waiting, or took another tab's answer: it takes
+    // no more.
+    if (value.outcome || value.answered)
+      return this.ended(res, flow, 400, { lines: [NOT_THIS] })
     // What the authorization server sent, at the address it was sent to.
-    waiter.resolve(
-      `${site.baseUrl.replace(/\/+$/, '')}${CONNECT_PATH}/oauth/callback${url.search}`,
+    const answer = `${site.base}${CONNECT_PATH}/oauth/callback${url.search}`
+    try {
+      await site.storage.write(
+        signinRecord(id),
+        { ...value, answer },
+        flow.generation,
+      )
+    } catch (error) {
+      if (!(error instanceof OAuthConflictError)) throw error
+      return void page(res, 400, { lines: [NOT_THIS] })
+    }
+    this.wake(`answer:${state}`)
+    const ended = await this.waitFor(
+      () => this.lookUp<SigninValue>('signin', id),
+      (now) => now?.value.outcome !== undefined,
+      `outcome:${id}`,
+      this.limits.holdFor,
     )
-    let timer: NodeJS.Timeout | undefined
-    const outcome = await Promise.race([
-      done.then(
-        () => 'done' as const,
-        () => 'failed' as const,
-      ),
-      new Promise<'waiting'>((resolve) => {
-        timer = setTimeout(() => resolve('waiting'), this.limits.holdFor)
-      }),
-    ]).finally(() => clearTimeout(timer))
-    this.ended(
+    const outcome = ended?.value.outcome
+    // Failed before it took this answer: it had given up waiting.
+    if (outcome === 'failed' && !ended!.value.taken)
+      return this.ended(res, flow, 400, { lines: [NOT_THIS] })
+    return this.ended(
       res,
       flow,
       outcome === 'done' ? 200 : outcome === 'failed' ? 502 : 202,
       outcome === 'done'
-        ? CONNECTED(login.server)
+        ? CONNECTED(site.server)
         : {
             lines: [
               outcome === 'failed'
-                ? `Signing in to ${login.server} did not complete. ${AGAIN}`
-                : `Signing in to ${login.server} is taking a while. Try your client again in a moment.`,
+                ? `Signing in to ${site.server} did not complete. ${AGAIN}`
+                : `Signing in to ${site.server} is taking a while. Try your client again in a moment.`,
             ],
           },
     )
@@ -388,42 +542,225 @@ export class ConnectPage {
 
   // The sign-in ends, and the browser that made it is told, its cookie
   // gone.
-  private ended(
+  private async ended(
     res: ServerResponse,
-    flow: Flow,
+    flow: Found<SigninValue>,
     status: number,
     content: Page,
   ) {
-    this.end(flow)
-    page(res, status, content, 'no-referrer', flow)
+    await this.end(flow)
+    page(res, status, content, 'no-referrer', cleared(flow.site, flow.id))
   }
 
   // What comes back to the redirect URI for `state`, for the login that
-  // sent it, until `signal` gives up on it.
-  private answer(state: string, signal: AbortSignal) {
-    if (this.closed) return Promise.reject(new Error('The gateway is stopping'))
-    return new Promise<string>((resolve, reject) => {
-      const stop = () => {
-        if (this.waiting.get(state) === waiter) this.waiting.delete(state)
-        reject(signal.reason)
+  // sent it, until `signal` gives up on it: taken from the sign-in it was
+  // relayed for, wherever it came back to.
+  private async answer(state: string, signal: AbortSignal): Promise<string> {
+    const stops = [signal, this.stopping.signal]
+    for (;;) {
+      for (const stop of stops) stop.throwIfAborted()
+      for (const [flow, site] of this.relays.get(state) ?? []) {
+        const found = await this.found<SigninValue>(
+          site.storage,
+          'signin',
+          flow,
+        )
+        const answer = found?.value.answer
+        if (answer === undefined) continue
+        // Taken once: the record says so, for the page that waits on it.
+        try {
+          await site.storage.write(
+            signinRecord(flow),
+            { ...found!.value, answer: undefined, taken: true },
+            found!.generation,
+          )
+        } catch (error) {
+          if (!(error instanceof OAuthConflictError)) throw error
+          continue
+        }
+        // The login takes one answer: another tab's sign-in that joined it
+        // takes none. Not marked, its page says how the login ended.
+        for (const [other, its] of this.relays.get(state)!)
+          if (other !== flow)
+            await this.update(its, other, (value) => ({
+              ...value,
+              answered: true,
+            })).catch(() => {})
+        return answer
       }
-      const waiter: Waiter = {
-        resolve: (answer) => {
-          this.waiting.delete(state)
-          signal.removeEventListener('abort', stop)
-          resolve(answer)
-        },
-        reject,
+      await this.nap(`answer:${state}`, POLL, stops)
+    }
+  }
+
+  // When a sign-in of `principal`'s to this site's server, under way in
+  // any process, stops waiting for the user; undefined if none is.
+  private async underWay(site: ConnectSite, principal: string) {
+    const now = this.now()
+    const flows = await this.current<SigninValue>(site.storage, 'signin')
+    const until = flows
+      .filter(
+        ({ value }) =>
+          value.server === site.server &&
+          value.principal.id === principal &&
+          value.upstream &&
+          value.upstream.expiresAt > now &&
+          !value.outcome,
+      )
+      .map(({ value }) => Math.min(value.upstream!.expiresAt, value.expiresAt))
+    return until.length ? Math.max(...until) : undefined
+  }
+
+  // Waits for `done` to say yes of what `read` reads, at most `ms`: read
+  // again each POLL, or as soon as this process writes `topic`.
+  private async waitFor<T>(
+    read: () => Promise<T>,
+    done: (value: T) => boolean,
+    topic: string,
+    ms: number,
+  ): Promise<T> {
+    const until = Date.now() + ms
+    for (;;) {
+      const value = await read()
+      const left = until - Date.now()
+      if (done(value) || left <= 0 || this.stopping.signal.aborted) return value
+      await this.nap(topic, Math.min(POLL, left), [this.stopping.signal]).catch(
+        () => {},
+      )
+    }
+  }
+
+  // Waits `ms`, or until this process writes `topic`; rejected once any of
+  // `stops` aborts.
+  private nap(topic: string, ms: number, stops: AbortSignal[]) {
+    return new Promise<void>((resolve, reject) => {
+      let waiting = this.wakers.get(topic)
+      if (!waiting) this.wakers.set(topic, (waiting = new Set()))
+      const done = () => {
+        clearTimeout(timer)
+        for (const stop of stops) stop.removeEventListener('abort', aborted)
+        waiting.delete(woken)
+        if (waiting.size === 0) this.wakers.delete(topic)
       }
-      this.waiting.set(state, waiter)
-      signal.addEventListener('abort', stop, { once: true })
-      if (signal.aborted) stop()
+      const woken = () => {
+        done()
+        resolve()
+      }
+      const aborted = () => {
+        done()
+        reject(stops.find((stop) => stop.aborted)!.reason)
+      }
+      const timer = setTimeout(woken, ms)
+      waiting.add(woken)
+      for (const stop of stops)
+        stop.addEventListener('abort', aborted, { once: true })
     })
   }
 
-  private end(flow: Flow) {
-    this.flows.delete(flow.id)
-    if (flow.request) this.proving.delete(flow.request.state)
+  private wake(topic: string) {
+    for (const done of this.wakers.get(topic) ?? []) done()
+  }
+
+  // Changes a sign-in, as it is now: read again if another process changed
+  // it meanwhile. Nothing to change once it ended.
+  private async update(
+    site: ConnectSite,
+    flow: string,
+    change: (value: SigninValue) => SigninValue,
+  ) {
+    for (;;) {
+      const found = await this.found<SigninValue>(site.storage, 'signin', flow)
+      if (!found) return
+      try {
+        await site.storage.write(
+          signinRecord(flow),
+          change(found.value),
+          found.generation,
+        )
+        this.wake(`outcome:${flow}`)
+        return
+      } catch (error) {
+        if (!(error instanceof OAuthConflictError)) throw error
+      }
+    }
+  }
+
+  // The sign-in ends, as it is now: whatever another process wrote to it
+  // meanwhile (how its login ended) goes with it.
+  private async end({ site, id }: Found<SigninValue>) {
+    const record = signinRecord(id)
+    for (;;) {
+      const now = await site.storage.read(record)
+      if (!now) return
+      try {
+        return await site.storage.remove(record, now.generation)
+      } catch (error) {
+        if (!(error instanceof OAuthConflictError)) throw error
+      }
+    }
+  }
+
+  // Removes what is no longer needed, unless another process changed or
+  // removed it first.
+  private async drop(
+    storage: OAuthStorage,
+    record: OAuthRecord,
+    { generation }: { generation: number },
+  ) {
+    await storage.remove(record, generation).catch((error: unknown) => {
+      if (!(error instanceof OAuthConflictError)) throw error
+    })
+  }
+
+  // A link or sign-in, live, from whichever store of a server served here
+  // has it.
+  private async lookUp<V extends Kept>(
+    kind: 'link' | 'signin',
+    id: string,
+  ): Promise<Found<V> | undefined> {
+    if (!ID.test(id)) return undefined
+    const stores = new Set([...this.sites.values()].map((site) => site.storage))
+    for (const storage of stores) {
+      const found = await this.found<V>(storage, kind, id)
+      if (found) return found
+    }
+    return undefined
+  }
+
+  // A link or sign-in in `storage`, if it is live and its server is served
+  // here.
+  private async found<V extends Kept>(
+    storage: OAuthStorage,
+    kind: 'link' | 'signin',
+    id: string,
+  ): Promise<Found<V> | undefined> {
+    const record = kind === 'link' ? linkRecord(id) : signinRecord(id)
+    const stored = await storage.read(record)
+    const value = stored?.value as V | undefined
+    const site = value && this.sites.get(value.server)
+    if (!value || !site || value.expiresAt <= this.now()) return undefined
+    return { site, id, value, generation: stored!.generation }
+  }
+
+  // Every live link or sign-in in `storage`; those past their time are
+  // removed, at most once a PRUNE here.
+  private async current<V extends Kept>(
+    storage: OAuthStorage,
+    kind: 'link' | 'signin',
+  ) {
+    const now = this.now()
+    const all = await storage.list(kind)
+    const live = all.filter((one) => (one.value as V).expiresAt > now)
+    if (now - (this.pruned.get(storage) ?? -Infinity) >= PRUNE) {
+      this.pruned.set(storage, now)
+      for (const one of all)
+        if ((one.value as V).expiresAt <= now)
+          await this.drop(storage, { kind, key: one.key }, one)
+    }
+    return live.map(({ key, value, generation }) => ({
+      id: key[kind],
+      value: value as V,
+      generation,
+    }))
   }
 
   private issuerOf(issuer: string) {
@@ -447,28 +784,31 @@ export class ConnectPage {
     }
     return found
   }
-
-  // Links and sign-ins past their time are gone.
-  private prune() {
-    const now = this.now()
-    for (const link of this.links.values())
-      if (link.expiresAt <= now) this.forget(link)
-    for (const flow of this.flows.values())
-      if (flow.expiresAt <= now) this.end(flow)
-  }
 }
 
 /** One server's users' part of the connect page. */
 interface ConnectSite {
-  /** The URL people reach the gateway at (`baseUrl`). */
-  baseUrl: string
+  /** The server's name in the configuration. */
+  server: string
+  /** The URL people reach the gateway at (`baseUrl`), without a last /. */
+  base: string
   /** The gateway's own client at the issuer, if registered in advance. */
   oidc?: OidcSettings
   /** As the server's `jwt` checks access tokens: ID tokens are too. */
   algorithms: string[]
   clockSkew: number
-  /** Where a client the gateway registers with the issuer is kept. */
+  /** Where links, sign-ins and a client registered at the issuer are kept. */
+  dir: string
   storage: OAuthStorage
+  /**
+   * Starts signing a user in to the server, or joins the sign-in under way:
+   * where to send the browser, and the login's outcome; or that they are
+   * connected already; or that another process is signing them in.
+   */
+  start(
+    principal: { id: string; issuer: string },
+    challenge: LoginChallenge,
+  ): Promise<Started>
 }
 
 /** The connect page, as one server's sign-ins use it. */
@@ -477,31 +817,48 @@ export interface Connect {
    * The link for this user and server: the live one, or a new one
    * (`fresh`), which the user's client is to be told.
    */
-  link(login: UserLogin): { url: string; expiresAt: number; fresh: boolean }
+  link(login: UserLogin): Promise<MadeLink>
   /** Where the server's authorization server sends the browser back to. */
   redirectUri: string
   /** What came back to `redirectUri` for `state`, once it does. */
   answer(state: string, signal: AbortSignal): Promise<string>
+  /**
+   * When a sign-in of this user's, under way through the page in any
+   * process, stops waiting; undefined if none is.
+   */
+  underWay(principal: string): Promise<number | undefined>
 }
 
-/** Signing one user in to one server, as the connect page starts it. */
+export interface MadeLink {
+  url: string
+  expiresAt: number
+  fresh: boolean
+}
+
+/** What a user's link is for: who signs in, where, and what was asked. */
 export interface UserLogin {
-  /** The server's name in the configuration. */
-  server: string
   /** Who is to sign in: their principal id and their token's issuer. */
   principal: { id: string; issuer: string }
   /** The authorization server they sign in to. */
   issuer: string
-  /**
-   * Starts signing them in, or joins the sign-in under way: where to send
-   * the browser, and the login's outcome; or that they are connected
-   * already; or that another process is signing them in.
-   */
-  start(): Promise<Started>
+  /** What the server asked for, which the login asks for too. */
+  challenge: LoginChallenge
+}
+
+/** A 401 or 403 a server answered with, as far as a login needs it. */
+export interface LoginChallenge {
+  status: number
+  resourceMetadata?: string
+  scope?: string
 }
 
 export type Started =
-  | { url: string; done: Promise<void> }
+  | {
+      url: string
+      done: Promise<void>
+      /** When the login stops waiting for the user. */
+      expiresAt?: number
+    }
   | { connected: true }
   | { elsewhere: true }
 
@@ -518,6 +875,11 @@ export interface ConnectLimits {
   flowsPerUser: number
 }
 
+/**
+ * Counted across every process sharing the store, when a link is made or a
+ * button pressed: two processes doing so at once may each count the other
+ * out, so a limit can be passed by as many as are at it together.
+ */
 export const LIMITS: ConnectLimits = {
   linkLife: 10 * 60_000,
   flowLife: 15 * 60_000,
@@ -527,35 +889,71 @@ export const LIMITS: ConnectLimits = {
   flowsPerUser: 5,
 }
 
-interface Link {
-  id: string
-  key: string
-  url: string
+// How often a process looks for what another wrote, in ms.
+const POLL = 250
+// How often a process clears the store of what expired, at most, in ms.
+const PRUNE = 60_000
+// A link's or sign-in's id: 32 random bytes.
+const ID = /^[\w-]{43}$/
+// The most sign-ins one request's cookies are looked up for.
+const COOKIES = 16
+
+/**
+ * A link, as kept in the store (kind `link`, key `{link: <id>}`). Field
+ * names are part of the store's format: new ones may be added; none may
+ * change meaning.
+ */
+interface LinkValue {
+  /** The server's name in the configuration. */
+  server: string
+  principal: { id: string; issuer: string }
+  /** The authorization server the user signs in to. */
+  issuer: string
+  challenge: LoginChallenge
+  /** ms since the epoch. */
   expiresAt: number
-  site: ConnectSite
-  base: string
-  login: UserLogin
 }
 
-interface Flow {
-  id: string
-  login: UserLogin
-  site: ConnectSite
-  /** The browser's: its name, and the hash of the value it holds now. */
-  cookie: { name: string; hash: Buffer }
-  cookiePath: string
-  secure: boolean
-  expiresAt: number
-  /** The issuer's sign-in, until it answers. */
-  request?: IdentityRequest
-  /** The server's sign-in, once the user is proven. */
-  upstream?: { state: string; done: Promise<void> }
+/**
+ * A sign-in under way, as kept in the store (kind `signin`, key
+ * `{signin: <id>}`, the id also the state sent to the issuer and the
+ * cookie's name). Field names are part of the store's format.
+ */
+interface SigninValue extends LinkValue {
+  /** Hex SHA-256 of the cookie value the browser holds now. */
+  cookie: string
+  /** Proving who the user is, until the issuer answers. */
+  proving?: { nonce: string; codeVerifier: string }
+  /** Once proven, the server's login: the state it sent, and its end. */
+  upstream?: { state: string; expiresAt: number }
+  /** What came back from the server, until its login takes it. */
+  answer?: string
+  /** The login took the answer. */
+  taken?: true
+  /** The login took another sign-in's answer (it joined it). */
+  answered?: true
+  /** How the login ended. */
+  outcome?: 'done' | 'failed'
 }
 
-interface Waiter {
-  resolve(answer: string): void
-  reject(reason: unknown): void
+type Kept = LinkValue
+
+interface Found<V> {
+  site: ConnectSite
+  id: string
+  value: V
+  generation: number
 }
+
+const linkRecord = (id: string): OAuthRecord => ({
+  kind: 'link',
+  key: { link: id },
+})
+
+const signinRecord = (id: string): OAuthRecord => ({
+  kind: 'signin',
+  key: { signin: id },
+})
 
 const random = () => randomBytes(32).toString('base64url')
 
@@ -601,38 +999,57 @@ function fromPage(req: IncomingMessage, base: string) {
   return req.headers['sec-fetch-site'] === 'same-origin'
 }
 
-// Whether the request carries the cookie of the browser that started `flow`.
-function fromBrowser(req: IncomingMessage, flow: Flow) {
-  return (req.headers.cookie ?? '').split(';').some((part) => {
+const COOKIE_PREFIX = 'sg-connect-'
+
+// The sign-ins a request's cookies name, with the value each holds; a few.
+function browserFlows(req: IncomingMessage) {
+  const flows = new Map<string, string>()
+  for (const part of (req.headers.cookie ?? '').split(';')) {
     const at = part.indexOf('=')
-    return (
-      part.slice(0, at).trim() === flow.cookie.name &&
-      timingSafeEqual(digest(part.slice(at + 1).trim()), flow.cookie.hash)
-    )
-  })
+    const name = part.slice(0, at).trim()
+    if (name.startsWith(COOKIE_PREFIX) && flows.size < COOKIES)
+      flows.set(name.slice(COOKIE_PREFIX.length), part.slice(at + 1).trim())
+  }
+  return flows
 }
 
-function cookie(flow: Flow, value: string, limits: ConnectLimits) {
+// Whether the request carries the cookie of the browser that started
+// sign-in `flow`.
+const fromBrowser = (req: IncomingMessage, flow: string, hash: string) => {
+  const value = browserFlows(req).get(flow)
+  return value !== undefined && sameCookie(value, hash)
+}
+
+const sameCookie = (value: string, hash: string) =>
+  timingSafeEqual(digest(value), Buffer.from(hash, 'hex'))
+
+const cookieAttributes = (site: ConnectSite) => [
+  `Path=${new URL(site.base).pathname.replace(/\/+$/, '')}${CONNECT_PATH}`,
+  'HttpOnly',
+  'SameSite=Lax',
+  ...(new URL(site.base).protocol === 'https:' ? ['Secure'] : []),
+]
+
+function cookie(
+  site: ConnectSite,
+  flow: string,
+  value: string,
+  limits: ConnectLimits,
+) {
+  const [path, ...rest] = cookieAttributes(site)
   return [
-    `${flow.cookie.name}=${value}`,
-    `Path=${flow.cookiePath}`,
+    `${COOKIE_PREFIX}${flow}=${value}`,
+    path,
     `Max-Age=${Math.ceil(limits.flowLife / 1000)}`,
-    'HttpOnly',
-    'SameSite=Lax',
-    ...(flow.secure ? ['Secure'] : []),
+    ...rest,
   ].join('; ')
 }
 
-// The flow's cookie, gone.
-const cleared = (flow: Flow) =>
-  [
-    `${flow.cookie.name}=`,
-    `Path=${flow.cookiePath}`,
-    'Max-Age=0',
-    'HttpOnly',
-    'SameSite=Lax',
-    ...(flow.secure ? ['Secure'] : []),
-  ].join('; ')
+// The sign-in's cookie, gone.
+const cleared = (site: ConnectSite, flow: string) => {
+  const [path, ...rest] = cookieAttributes(site)
+  return [`${COOKIE_PREFIX}${flow}=`, path, 'Max-Age=0', ...rest].join('; ')
+}
 
 const STYLE =
   'body{font:16px/1.5 system-ui,sans-serif;max-width:36em;margin:4em auto;padding:0 1em}button{font:inherit;padding:.5em 1.5em}'
@@ -678,14 +1095,14 @@ function page(
   status: number,
   content: Page,
   referrer = 'no-referrer',
-  // The sign-in that ends here, whose cookie goes.
-  ended?: Flow,
+  // The cookie of the sign-in that ends here, gone.
+  setCookie?: string,
 ) {
   const title = escape(content.title ?? 'supergateway')
   res.writeHead(status, {
     ...HEADERS,
     'referrer-policy': referrer,
-    ...(ended && { 'set-cookie': cleared(ended) }),
+    ...(setCookie && { 'set-cookie': setCookie }),
   })
   res.end(
     `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><style>${STYLE}</style><h1>${title}</h1>${content.lines

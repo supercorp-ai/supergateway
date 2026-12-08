@@ -10,8 +10,9 @@ import type { ServerSource } from './serverSource.js'
 import type { LoginEvent } from './loginDenial.js'
 import { withEnv } from './childCommand.js'
 import { type InboundAuth, authOf } from './inboundAuth.js'
-import { remoteFor } from './redirects.js'
+import { remoteFor, remotesOf, signsInEachUser } from './redirects.js'
 import type { Principal } from './principal.js'
+import { userViews } from './userViews.js'
 
 /**
  * The library's hooks, as one server sees them: bound to its name, with the
@@ -152,25 +153,15 @@ export function forClient<S extends ServerSource>(
   return userSource(chosen, authOf(request)?.principal) as S
 }
 
-// Each user's view of a source with a server that signs in each user, the
-// same each time.
-const userViews = new WeakMap<ServerSource, Map<string, ServerSource>>()
-
 // A source as `principal` reaches it: itself, unless a remote server of it
-// signs in each user.
+// signs in each user; then the user's view of it, kept with their other
+// views (see UserViews).
 function userSource(
   source: ServerSource,
   principal: Principal | undefined,
 ): ServerSource {
-  if (!principal) return source
-  const view = userView(source, principal)
-  if (view === source) return source
-  let own = userViews.get(source)
-  if (!own) userViews.set(source, (own = new Map()))
-  const kept = own.get(principal.id)
-  if (kept) return kept
-  own.set(principal.id, view)
-  return view
+  if (!principal || !remotesOf(source).some(signsInEachUser)) return source
+  return userViews().of(principal.id, source, () => userView(source, principal))
 }
 
 function userView(source: ServerSource, principal: Principal): ServerSource {

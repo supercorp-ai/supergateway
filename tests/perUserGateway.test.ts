@@ -24,6 +24,9 @@ import {
   type GuardedMcpServer,
 } from './helpers/guarded-mcp-server.js'
 import { Browser } from './helpers/browser.js'
+// The library's own copy, which the gateway started here keeps its users'
+// views in.
+import { keepUserViews } from '../dist/lib/userViews.js'
 
 // Each user's own account at a remote server (`tokenSharing: "user"`), end
 // to end: the gateway (the built library) lets users in with `jwt`, sends
@@ -62,6 +65,11 @@ interface Setup {
   tokenOf(name: string, audience?: string): Promise<string>
   /** `name`'s browser, signed in at both servers as them. */
   browser(name: string): Browser
+  /**
+   * Another gateway with the same configuration and token store, as a
+   * replica behind a load balancer.
+   */
+  another(): Promise<Setup>
 }
 
 type Entry = (
@@ -112,9 +120,6 @@ const setUp = async (
     } catch {}
   })
   const tokens = join(dir, 'tokens')
-  const logins: SupergatewayLogin[] = []
-  const lines: string[] = []
-  const record = (...args: unknown[]) => lines.push(args.map(String).join(' '))
   const config: Record<string, unknown> = {
     host: '127.0.0.1',
     port: 0,
@@ -126,6 +131,20 @@ const setUp = async (
   }
   for (const [key, value] of Object.entries(config))
     if (value === null) delete config[key]
+  return start(t, { idp, as, mcp, config, tokens })
+}
+
+// A gateway with this configuration: its own logs and logins.
+const start = async (
+  t: TestContext,
+  shared: Pick<Setup, 'idp' | 'as' | 'mcp' | 'tokens'> & {
+    config: Record<string, unknown>
+  },
+): Promise<Setup> => {
+  const { idp, as, mcp, config, tokens } = shared
+  const logins: SupergatewayLogin[] = []
+  const lines: string[] = []
+  const record = (...args: unknown[]) => lines.push(args.map(String).join(' '))
   const gateway = await startSupergateway(
     { config },
     {
@@ -136,6 +155,7 @@ const setUp = async (
   t.after(() => gateway.close())
   const local = `http://127.0.0.1:${gateway.port}`
   return {
+    another: () => start(t, shared),
     idp,
     as,
     mcp,
@@ -868,5 +888,76 @@ test(
     )
     const said = JSON.stringify(setup.gateway.status()) + setup.lines.join('\n')
     assert.ok(!said.includes('oidc-secret'), said)
+  },
+)
+
+test(
+  'two gateways on one token store: a link made by one is completed through the other, and the first sends the grant',
+  options,
+  async (t) => {
+    const here = await setUp(t, perUser('stateless'))
+    const there = await here.another()
+    const alice = await here.tokenOf('alice')
+    const link = linkOf(await whoami(here, 'stateless', alice))
+    // The other gateway hands out the same link while it lives.
+    assert.equal(linkOf(await whoami(there, 'stateless', alice)), link)
+    assert.equal(here.logins.length + there.logins.length, 1)
+    // Every step of hers reaches the other gateway.
+    here.browser('alice')
+    const visit = await new Browser((url) =>
+      url.replace(BASE, there.local),
+    ).connect(link)
+    assert.equal(visit.response.status, 200, visit.body)
+    assert.match(visit.body, /You are signed in to remote/)
+    // This one's next request sends the grant the other's login brought.
+    assert.deepEqual(await whoami(here, 'stateless', alice), {
+      text: 'alice@up',
+    })
+    assert.deepEqual(await whoami(there, 'stateless', alice), {
+      text: 'alice@up',
+    })
+    assert.equal(here.as.grants.authorization_code, 1)
+  },
+)
+
+test(
+  'a user’s views go when idle or past the cap; back, they need no new login',
+  options,
+  async (t) => {
+    let now = Date.now()
+    t.after(keepUserViews({ idle: 60_000, kept: 1 }, () => now))
+    const setup = await setUp(t, perUser('stateless'))
+    const alice = await setup.tokenOf('alice')
+    const bob = await setup.tokenOf('bob')
+    for (const [name, token] of [
+      ['alice', alice],
+      ['bob', bob],
+    ])
+      await setup
+        .browser(name)
+        .connect(linkOf(await whoami(setup, 'stateless', token)))
+    const counted = () =>
+      (setup.gateway.status().servers[0].logins as Record<string, any>).remote
+        .users
+    assert.deepEqual(await whoami(setup, 'stateless', bob), { text: 'bob@up' })
+    // One kept: the user last active.
+    assert.deepEqual(counted(), {
+      total: 1,
+      authorized: 1,
+      refreshing: 0,
+      loginRequired: 0,
+    })
+    const signedIn = setup.as.grants.authorization_code
+    const told = setup.logins.length
+    // Alice, gone past the cap, is back: her grant, from the store.
+    assert.deepEqual(await whoami(setup, 'stateless', alice), {
+      text: 'alice@up',
+    })
+    // Idle past the limit, Bob is gone too; back, his own grant.
+    now += 60_000
+    assert.deepEqual(await whoami(setup, 'stateless', bob), { text: 'bob@up' })
+    assert.equal(counted().total, 1)
+    assert.equal(setup.as.grants.authorization_code, signedIn)
+    assert.equal(setup.logins.length, told)
   },
 )

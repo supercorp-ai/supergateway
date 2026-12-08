@@ -112,14 +112,14 @@ export interface LoginStatus {
   userCode?: string
   error?: string
   /**
-   * `perUser`: the users this gateway has served the server to since it
-   * started, and how many of them stand where; the rest are `none`.
+   * `perUser`: the users the gateway currently tracks (see UserViews), and
+   * how many of them stand where; the rest are `none`.
    */
-  users?: UserLogins
+  users?: UserLoginCounts
 }
 
 /** How a per-user server's logins stand, in counts of users. */
-export interface UserLogins {
+export interface UserLoginCounts {
   total: number
   authorized: number
   refreshing: number

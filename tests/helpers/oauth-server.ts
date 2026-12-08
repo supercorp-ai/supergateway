@@ -63,6 +63,8 @@ export interface OAuthServerOptions {
   scopes?: string[]
   /** How long a device code lasts, in seconds (600 unless set). */
   deviceExpiresIn?: number
+  /** Leaves `verification_uri_complete` out of a device login (as GitHub does). */
+  deviceWithoutComplete?: boolean
   /** Paths that redirect to another site (never followed there). */
   awayFrom?: string[]
 }
@@ -398,7 +400,9 @@ export async function startOAuthServer(
         device_code: deviceCode,
         user_code: 'ABCD-EFGH',
         verification_uri: `${state.origin}${path}/activate`,
-        verification_uri_complete: `${state.origin}${path}/activate?user_code=ABCD-EFGH`,
+        ...(!options.deviceWithoutComplete && {
+          verification_uri_complete: `${state.origin}${path}/activate?user_code=ABCD-EFGH`,
+        }),
         expires_in: options.deviceExpiresIn ?? 600,
         interval: 1,
       })

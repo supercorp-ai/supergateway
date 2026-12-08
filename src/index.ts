@@ -41,11 +41,13 @@ import { onSignals, requestShutdown } from './lib/onSignals.js'
 async function account(args: string[]) {
   const { runLoginCommand } = await import('./loginCommand.js')
   const controller = new AbortController()
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
+  ;(['SIGINT', 'SIGTERM', 'SIGHUP'] as const).forEach((signal) =>
     process.on(signal, () => {
+      // Through process.exit, so the 'exit' handlers still let the locks go.
       if (controller.signal.aborted) process.exit(1)
       controller.abort(new Error(`Caught ${signal}`))
-    })
+    }),
+  )
   const code = await runLoginCommand(args, {
     env: process.env,
     stdin: process.stdin,

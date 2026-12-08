@@ -6,7 +6,6 @@ import { loadConfig, type Config } from './config/configFile.js'
 import { mergeOAuth } from './config/oauthSettings.js'
 import { parseCli } from './cli.js'
 import { headers as headersOf } from './lib/headers.js'
-import { grantClient } from './lib/oauthClient.js'
 import { authServerAt, covers } from './lib/oauthDiscovery.js'
 import type { GrantValue } from './lib/oauthGrant.js'
 import { isLoopback, OAuthHttpError } from './lib/oauthHttp.js'
@@ -16,10 +15,10 @@ import {
   type LoginPrompt,
 } from './lib/oauthLogin.js'
 import { defaultOAuthDir, FileOAuthStorage } from './lib/oauthStorage.js'
-import { OAuthTokenError, revokeToken } from './lib/oauthTokens.js'
+import { OAuthTokenError } from './lib/oauthTokens.js'
 import { openBrowser } from './lib/openBrowser.js'
 import { redirectSafeFetch } from './lib/redirects.js'
-import { UpstreamAuth } from './lib/upstreamAuth.js'
+import { localLogins, revokeGrant, UpstreamAuth } from './lib/upstreamAuth.js'
 import { parseUpstreamUrl, redactUrl } from './lib/urlCredentials.js'
 import type { Logger } from './types.js'
 
@@ -123,9 +122,11 @@ export async function runLoginCommand(
     say(`Error: ${problem}\n\n${USAGE}`)
     return EXIT.failed
   }
-  // What the libraries say goes to stderr too, as a gateway's log does.
-  const tell = (...parts: unknown[]) => say(parts.map(String).join(' '))
-  const logger: Logger = { info: tell, error: tell }
+  // What the libraries log here is only ever a warning (a header ignored, a
+  // redirect followed bare, a server not listed): said as the others are.
+  const warn = (...parts: unknown[]) =>
+    say(`Warning: ${parts.map(String).join(' ')}`)
+  const logger: Logger = { info: warn, error: warn }
   let config: Config | undefined
   if (parsed.config !== undefined) {
     const loaded = readConfig(String(parsed.config), io)
@@ -418,26 +419,23 @@ async function prune(
     .map((one) => one.url.href)
   try {
     let removed = 0
-    for (const kind of ['grant', 'pending'] as const)
-      for (const one of await storage.list(kind, { principal: 'local' })) {
-        if (urls.some((url) => covers(one.key.resource, url))) continue
-        if (kind === 'grant') {
-          const warning = await revokeKept(
-            one.key.issuer,
-            one.value as GrantValue,
-            storage,
-          ).catch(
-            (error: unknown) =>
-              `Could not revoke a login at ${one.key.issuer} (${(error as Error).message}); removed here only`,
-          )
-          if (warning) say(`Warning: ${warning}`)
-        }
-        await storage.discard({ kind, key: one.key })
-        removed++
-        say(
-          `Removed the ${kind === 'grant' ? 'login' : 'login under way'} for ${one.key.resource} at ${one.key.issuer}`,
-        )
-      }
+    for (const one of await localLogins(storage)) {
+      if (urls.some((url) => covers(one.key.resource, url))) continue
+      if (one.kind === 'grant')
+        for (const warning of await revokeKept(
+          one.key.issuer,
+          one.value as GrantValue,
+          storage,
+        ).catch((error: unknown) => [
+          `Could not revoke a login at ${one.key.issuer} (${(error as Error).message}): removed here, it may stay good there until it expires`,
+        ]))
+          say(`Warning: ${warning}`)
+      await storage.discard(one)
+      removed++
+      say(
+        `Removed the ${one.kind === 'grant' ? 'login' : 'login under way'} for ${one.key.resource} at ${one.key.issuer}`,
+      )
+    }
     say(removed ? `Removed ${removed}` : 'Nothing to remove')
     return EXIT.done
   } catch (error) {
@@ -448,30 +446,16 @@ async function prune(
 
 // Revokes a grant no entry uses any more, with what is known of it: its
 // server's metadata and the client it was issued to, if this gateway
-// registered it; else as a public client. What could not be done is said;
-// what could not be tried throws.
+// registered it; else as a public client.
 async function revokeKept(
   issuer: string,
   grant: GrantValue,
   storage: FileOAuthStorage,
 ) {
   const server = await authServerAt(issuer)
-  if (!server?.revocationEndpoint)
-    return `${issuer} offers no way to revoke tokens; removed here only`
-  const { client } = await grantClient(server, {}, grant.clientId, storage)
-  const tokens = [grant.refreshToken, grant.accessToken].filter(
-    (token): token is string => token !== undefined,
-  )
-  let revoked = true
-  for (const token of tokens)
-    revoked =
-      (await revokeToken(
-        server,
-        client,
-        token,
-        token === grant.refreshToken ? 'refresh_token' : 'access_token',
-      )) && revoked
-  return revoked
-    ? undefined
-    : `${issuer} did not revoke a token of a removed login; it may stay good there until it expires`
+  return server
+    ? revokeGrant(server, grant, {}, storage)
+    : [
+        `${issuer} publishes no metadata, so no way to revoke tokens: they are removed here, and stay good there until they expire`,
+      ]
 }

@@ -168,10 +168,11 @@ async function take<T>(
     return await fn({ signal: lost.signal, check })
   } finally {
     clearInterval(renew)
-    held.delete(path)
     // A beat still being written would land in whatever lock is there next.
     await renewing
     await release(path, id, settings.lease).catch(ignore)
+    // Only now: an exit while it was being let go still lets it go.
+    held.delete(path)
   }
 }
 

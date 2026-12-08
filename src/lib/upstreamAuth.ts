@@ -13,7 +13,12 @@ import {
   registeredBy,
   type ClientSettings,
 } from './oauthClient.js'
-import { covers, discover, type Discovered } from './oauthDiscovery.js'
+import {
+  covers,
+  discover,
+  type AuthServer,
+  type Discovered,
+} from './oauthDiscovery.js'
 import {
   accessToken,
   backoffAfter,
@@ -570,59 +575,25 @@ export class UpstreamAuth {
       }
       if (!kept) continue
       if (one.kind === 'grant' && kept.value)
-        warnings.push(
-          ...(await this.revoke(found, kept.value as GrantValue).catch(
-            (error: unknown) => [
-              `Could not revoke the login (${(error as Error).message}): removed here, it may stay good there until it expires`,
-            ],
-          )),
-        )
+        try {
+          // The client too: a key that cannot be read only stops the revoke.
+          warnings.push(
+            ...(await revokeGrant(
+              found.authServer,
+              kept.value as GrantValue,
+              await this.clientSettings(),
+              this.storage,
+            )),
+          )
+        } catch (error) {
+          warnings.push(
+            `Could not revoke the login (${(error as Error).message}): removed here, it may stay good there until it expires`,
+          )
+        }
       await this.storage.discard(one)
       removed++
     }
     return { removed, warnings }
-  }
-
-  // Revokes a grant's tokens where the server offers it (RFC 7009): the
-  // refresh token, which takes its access tokens with it on most servers,
-  // then the access token. What could not be revoked is said.
-  private async revoke(found: Discovered, grant: GrantValue) {
-    const { authServer } = found
-    if (!authServer.revocationEndpoint)
-      return [
-        `${authServer.issuer} offers no way to revoke tokens: they are removed here, and stay good there until they expire`,
-      ]
-    const { client } = await grantClient(
-      authServer,
-      await this.clientSettings(),
-      grant.clientId,
-      this.storage,
-    )
-    const refused: string[] = []
-    if (
-      grant.refreshToken &&
-      !(await revokeToken(
-        authServer,
-        client,
-        grant.refreshToken,
-        'refresh_token',
-      ))
-    )
-      refused.push('refresh token')
-    if (
-      !(await revokeToken(
-        authServer,
-        client,
-        grant.accessToken,
-        'access_token',
-      ))
-    )
-      refused.push('access token')
-    return refused.length
-      ? [
-          `${authServer.issuer} did not revoke the ${refused.join(' or the ')}: removed here, it may stay good there until it expires`,
-        ]
-      : []
   }
 
   // The logins kept for this server's URL, found without asking anyone:
@@ -630,12 +601,11 @@ export class UpstreamAuth {
   private async removeKept() {
     const url = this.options.url.href
     let removed = 0
-    for (const kind of ['grant', 'pending'] as const)
-      for (const one of await this.storage.list(kind, { principal: 'local' }))
-        if (covers(one.key.resource, url)) {
-          await this.storage.discard({ kind, key: one.key })
-          removed++
-        }
+    for (const one of await localLogins(this.storage))
+      if (covers(one.key.resource, url)) {
+        await this.storage.discard(one)
+        removed++
+      }
     return removed
   }
 
@@ -886,6 +856,65 @@ export class UpstreamAuth {
       return this.denial('loginFailed', `the token store: ${message}`)
     return this.denial('loginFailed', message)
   }
+}
+
+/**
+ * Every login kept on this machine for the gateway itself (principal
+ * `local`): the grants, then the logins under way, each as the record it is
+ * read and removed by.
+ */
+export async function localLogins(storage: OAuthStorage) {
+  const local = { principal: 'local' }
+  const grants = await storage.list('grant', local)
+  const pending = await storage.list('pending', local)
+  return [
+    ...grants.map((one) => ({ ...one, kind: 'grant' as const })),
+    ...pending.map((one) => ({ ...one, kind: 'pending' as const })),
+  ]
+}
+
+/**
+ * Revokes a grant's tokens where its server offers it (RFC 7009): the
+ * refresh token, which takes its access tokens with it on most servers, then
+ * the access token, as the client it was issued to. Returns what could not be
+ * revoked, as warnings; throws what could not even be tried.
+ */
+export async function revokeGrant(
+  authServer: AuthServer,
+  grant: GrantValue,
+  settings: ClientSettings,
+  storage: OAuthStorage,
+) {
+  if (!authServer.revocationEndpoint)
+    return [
+      `${authServer.issuer} offers no way to revoke tokens: they are removed here, and stay good there until they expire`,
+    ]
+  const { client } = await grantClient(
+    authServer,
+    settings,
+    grant.clientId,
+    storage,
+  )
+  const refused: string[] = []
+  if (
+    grant.refreshToken &&
+    !(await revokeToken(
+      authServer,
+      client,
+      grant.refreshToken,
+      'refresh_token',
+    ))
+  )
+    refused.push('refresh token')
+  if (
+    !(await revokeToken(authServer, client, grant.accessToken, 'access_token'))
+  )
+    refused.push('access token')
+  return refused.length
+    ? [
+        `${authServer.issuer} did not revoke the ${refused.join(' or the ')}: removed here, it may stay good there until it expires`,
+      ]
+    : []
 }
 
 // A failure that may pass: the server could not be reached, or answer.

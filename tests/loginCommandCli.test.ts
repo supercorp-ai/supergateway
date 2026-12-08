@@ -249,6 +249,41 @@ test(
   },
 )
 
+test(
+  'a second signal does not wait for the login to wind down, and still lets go of its locks',
+  { skip: process.platform === 'win32' && 'no catchable signals' },
+  async (t) => {
+    const setup = await setUp(t)
+    const first = cli(t, [
+      'login',
+      'remote',
+      '--config',
+      setup.config,
+      '--deviceCode',
+    ])
+    await said(first, /ABCD-EFGH/)
+    // Both signals reach it together: held while it is stopped.
+    first.kill('SIGSTOP')
+    first.kill('SIGTERM')
+    first.kill('SIGINT')
+    first.kill('SIGCONT')
+    assert.equal(await first.exited, 1)
+    // Gone before the first could say why it stopped.
+    assert.doesNotMatch(first.stderr(), /\nError: /)
+    const second = cli(t, [
+      'login',
+      'remote',
+      '--config',
+      setup.config,
+      '--deviceCode',
+    ])
+    await said(second, /ABCD-EFGH/)
+    assert.doesNotMatch(second.stderr(), /Another supergateway/)
+    setup.as.approveDevices()
+    assert.equal(await second.exited, 0, second.stderr())
+  },
+)
+
 test('a command line it does not take exits 1 with how to use it', async (t) => {
   const child = cli(t, ['logout', '--stdio', 'node server.js'])
   assert.equal(await child.exited, 1)

@@ -253,6 +253,8 @@ test('a login that needs an address pasted back, with no terminal, exits 3 havin
   for (const oauth of [
     { clientId: 'gw', loginMethod: 'paste' },
     { clientId: 'gw', redirectUrl: 'https://gw.example/callback' },
+    // Plain http is not this machine either, unless it is a loopback host.
+    { clientId: 'gw', redirectUrl: 'http://gw.example/callback' },
   ]) {
     writeFileSync(
       setup.config,
@@ -768,6 +770,12 @@ test('a server that cannot be asked has every login kept for its URL removed, un
     await run(['login', 'remote', '--config', setup.config]).code,
     EXIT.done,
   )
+  // Another server's login, at the same issuer: not this one's to remove.
+  const other: OAuthRecord = {
+    ...setup.record,
+    key: { ...setup.record.key, resource: 'https://other.example/mcp' },
+  }
+  await setup.storage.write(other, (await grantOf(setup))!, 0)
   await setup.mcp.close()
   const out = run(['logout', 'remote', '--config', setup.config])
   assert.equal(await out.code, EXIT.done, out.said())
@@ -776,6 +784,15 @@ test('a server that cannot be asked has every login kept for its URL removed, un
     /^Warning: Could not reach \S+: .*: the logins kept for \S+ are removed without being revoked\nLogged out of remote\n$/,
   )
   assert.equal(await grantOf(setup), undefined)
+  assert.ok(await grantOf(setup, other))
+  // Again, with nothing of its own left: nothing to remove.
+  const again = run(['logout', 'remote', '--config', setup.config])
+  assert.equal(await again.code, EXIT.done, again.said())
+  assert.match(
+    again.said(),
+    /removed without being revoked\nNot logged in to remote: nothing to remove\n$/,
+  )
+  assert.ok(await grantOf(setup, other))
   assert.deepEqual(setup.as.revocations, [])
 })
 
@@ -805,6 +822,12 @@ test('logout --prune removes, and revokes, the logins of servers the file no lon
   )
   const pending: OAuthRecord = { ...gone, kind: 'pending' }
   await setup.storage.write(pending, { started: 1 }, 0)
+  // Not the gateway's own sign-in (another principal): never pruned.
+  const others: OAuthRecord = {
+    ...gone,
+    key: { ...gone.key, principal: 'someone-else' },
+  }
+  await setup.storage.write(others, (await grantOf(setup))!, 0)
   const out = run(['logout', '--prune', '--config', setup.config])
   assert.equal(await out.code, EXIT.done, out.said())
   assert.equal(
@@ -823,6 +846,7 @@ test('logout --prune removes, and revokes, the logins of servers the file no lon
   assert.equal(await setup.storage.read(gone), undefined)
   assert.equal(await setup.storage.read(pending), undefined)
   assert.ok(await grantOf(setup))
+  assert.ok(await setup.storage.read(others))
   const again = run(['logout', '--prune', '--config', setup.config])
   assert.equal(await again.code, EXIT.done)
   assert.equal(again.said(), 'Nothing to remove\n')
@@ -864,27 +888,16 @@ test('a login pruned at a server that cannot revoke it is removed with a warning
   const out = run(['logout', '--prune', '--config', setup.config])
   assert.equal(await out.code, EXIT.done, out.said())
   const said = out.said()
+  for (const warning of [
+    `Warning: ${bare.issuer} publishes no metadata, so no way to revoke tokens: they are removed here, and stay good there until they expire\n`,
+    `Warning: ${noRevoke.issuer} offers no way to revoke tokens: they are removed here, and stay good there until they expire\n`,
+    // Only an access token was kept: it alone was asked for.
+    `Warning: ${refusing.issuer} did not revoke the access token: removed here, it may stay good there until it expires\n`,
+  ])
+    assert.ok(said.includes(warning), said)
   assert.match(
     said,
-    new RegExp(
-      `Warning: ${bare.issuer} offers no way to revoke tokens; removed here only`,
-    ),
-  )
-  assert.match(
-    said,
-    new RegExp(
-      `Warning: ${noRevoke.issuer} offers no way to revoke tokens; removed here only`,
-    ),
-  )
-  assert.match(
-    said,
-    new RegExp(
-      `Warning: ${refusing.issuer} did not revoke a token of a removed login; it may stay good there until it expires`,
-    ),
-  )
-  assert.match(
-    said,
-    /Warning: Could not revoke a login at https:\/\/unreachable\.invalid \(.*\); removed here only/,
+    /Warning: Could not revoke a login at https:\/\/unreachable\.invalid \(.*\): removed here, it may stay good there until it expires\n/,
   )
   assert.match(said, /Removed 4\n$/)
   assert.deepEqual(await storage.list('grant'), [])
@@ -1050,4 +1063,93 @@ test('logout removes a login under way too, and a revoke it cannot even try is a
   )
   assert.deepEqual(await setup.storage.list('grant'), [])
   assert.deepEqual(await setup.storage.list('pending'), [])
+})
+
+test('a code login whose server gives no address with the code in it shows where to enter the code', async (t) => {
+  const setup = await setUp(t, { as: { deviceWithoutComplete: true } })
+  const one = run(['login', 'remote', '--config', setup.config, '--deviceCode'])
+  await until(one, /and check that it shows the code ABCD-EFGH\n/)
+  assert.match(
+    one.said(),
+    /^Sign in to \S+ for remote: open \S+\/activate, and check that it shows the code ABCD-EFGH\n/,
+  )
+  setup.as.approveDevices()
+  assert.equal(await one.code, EXIT.done, one.said())
+})
+
+test('a second login while one is under way shows where to complete that one, and both end when it is', async (t) => {
+  const setup = await setUp(t)
+  const first = run(['login', 'remote', '--config', setup.config], {
+    browse: false,
+  })
+  await until(first, /^Sign in to \S+ for remote: open http\S+\n$/)
+  const second = run(['login', 'remote', '--config', setup.config], {
+    browse: false,
+  })
+  await until(
+    second,
+    /^Another supergateway is signing in to \S+ for remote; to complete it, open http\S+\n$/,
+  )
+  const address = /open (http\S+)/.exec(first.said())![1]
+  assert.equal(/open (http\S+)/.exec(second.said())![1], address)
+  // Only the first opened a browser; the second waits on it.
+  assert.equal(first.opened.length, 1)
+  assert.equal(second.opened.length, 0)
+  await browse(address)
+  assert.equal(await first.code, EXIT.done, first.said())
+  assert.equal(await second.code, EXIT.done, second.said())
+  assert.equal(setup.as.grants.authorization_code, 1)
+  assert.ok(await grantOf(setup))
+})
+
+test('a server that does not ask for a token is signed in to at the authorization server it names', async (t) => {
+  const setup = await setUp(t)
+  // Answers without a token; its origin is an authorization server's.
+  const bare = await startOAuthServer({ prm: 'none' })
+  t.after(() => bare.close())
+  const one = run(['login', `${bare.origin}/open`], {
+    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+  })
+  assert.equal(await one.code, EXIT.done, one.said())
+  assert.match(one.said(), new RegExp(`Logged in to \\S+ at ${bare.issuer}`))
+  const [kept] = await setup.storage.list('grant')
+  assert.equal(kept.key.issuer, bare.issuer)
+})
+
+test('what the libraries log is said as a warning', async (t) => {
+  const setup = await setUp(t, {
+    config: {
+      mcpServers: {
+        remote: {
+          url: 'MCP_URL',
+          type: 'streamableHttp',
+          oauth: {
+            grant: 'client_credentials',
+            // Named by hand, and not one the server lists.
+            issuer: 'https://login.example',
+            tokenUrl: 'TOKEN_URL',
+            clientId: 'svc',
+            clientSecret: 's3cret',
+          },
+        },
+      },
+    },
+  })
+  writeFileSync(
+    setup.config,
+    readFileSync(setup.config, 'utf8')
+      .replace('MCP_URL', `${setup.mcp.origin}/mcp`)
+      .replace('TOKEN_URL', `${setup.as.issuer}/token`),
+  )
+  const one = run(['login', 'remote', '--config', setup.config], {
+    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+  })
+  assert.equal(await one.code, EXIT.done, one.said())
+  assert.match(
+    one.said(),
+    new RegExp(
+      `^Warning: remote: the authorization server configured, https://login\\.example, is not one \\S+ names \\(${setup.as.issuer.replace(/[.]/g, '\\.')}\\)\nLogged in to remote at https://login\\.example`,
+    ),
+  )
+  assert.ok(!one.said().includes('s3cret'))
 })

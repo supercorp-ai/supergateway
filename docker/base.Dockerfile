@@ -16,6 +16,14 @@ RUN echo "$PACKAGE_SHA256  /tmp/supergateway.tgz" | sha256sum -c - \
     && rm /tmp/supergateway.tgz \
     && npm cache clean --force
 
+# Where OAuth sign-ins are kept. Only a server whose entry has "oauth" reads
+# it; nothing else does. It is not a VOLUME, so no one gets an anonymous
+# volume: mount one there to keep sign-ins across containers. The `node`
+# user owns the directory, so a new named volume does too, and the gateway
+# makes `oauth` in it whether it runs as root or as `node`.
+RUN install -d -o node -g node -m 700 /var/lib/supergateway
+ENV SUPERGATEWAY_TOKEN_DIR=/var/lib/supergateway/oauth
+
 EXPOSE 8000
 
 ENTRYPOINT ["supergateway"]

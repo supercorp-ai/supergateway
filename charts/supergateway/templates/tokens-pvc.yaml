@@ -1,0 +1,22 @@
+{{- $claim := include "supergateway.tokenClaim" . }}
+{{- if $claim }}
+{{- $storage := .Values.tokenStorage }}
+{{- $class := $storage.storageClassName | default "" }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $claim }}
+  labels:
+    {{- include "supergateway.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    {{- toYaml ($storage.accessModes | default (list "ReadWriteOnce")) | nindent 4 }}
+  {{- if eq $class "-" }}
+  storageClassName: ""
+  {{- else if $class }}
+  storageClassName: {{ $class | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $storage.size | default "100Mi" | quote }}
+{{- end }}

@@ -1,5 +1,6 @@
 {{- $healthPath := include "supergateway.healthPath" . }}
 {{- $apiKeySecret := include "supergateway.apiKeySecret" . }}
+{{- $tokens := include "supergateway.tokenStorage" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -8,6 +9,10 @@ metadata:
     {{- include "supergateway.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.replicaCount }}
+  {{- with .Values.strategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "supergateway.selectorLabels" . | nindent 6 }}
@@ -43,11 +48,16 @@ spec:
             - name: http
               containerPort: {{ include "supergateway.port" . }}
               protocol: TCP
-          {{- if or $apiKeySecret .Values.extraEnv }}
+          {{- if or $apiKeySecret $tokens .Values.extraEnv }}
           env:
             {{- if $apiKeySecret }}
             - name: SUPERGATEWAY_API_KEY_FILE
               value: /etc/supergateway/api-keys/api-keys
+            {{- end }}
+            {{- if $tokens }}
+            {{- /* A directory the gateway makes in the volume, so it owns it, as the gateway requires. */}}
+            - name: SUPERGATEWAY_TOKEN_DIR
+              value: {{ printf "%s/oauth" (trimSuffix "/" .Values.tokenStorage.mountPath) | quote }}
             {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
@@ -91,6 +101,10 @@ spec:
               mountPath: /etc/supergateway/api-keys
               readOnly: true
             {{- end }}
+            {{- if $tokens }}
+            - name: tokens
+              mountPath: {{ .Values.tokenStorage.mountPath | quote }}
+            {{- end }}
       volumes:
         - name: config
           configMap:
@@ -102,6 +116,15 @@ spec:
             items:
               - key: {{ ternary .Values.apiKey.existingSecretKey "api-keys" (not (empty .Values.apiKey.existingSecret)) }}
                 path: api-keys
+        {{- end }}
+        {{- if $tokens }}
+        - name: tokens
+          {{- if .Values.tokenStorage.volume }}
+          {{- toYaml .Values.tokenStorage.volume | nindent 10 }}
+          {{- else }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.tokenStorage.existingClaim | default (include "supergateway.tokenClaim" .) | quote }}
+          {{- end }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

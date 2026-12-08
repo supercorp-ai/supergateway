@@ -10,6 +10,7 @@ import {
   type Stored,
 } from './oauthStorage.js'
 import {
+  ClientKeyError,
   OAuthTokenError,
   requestTokens,
   type OAuthClientInfo,
@@ -491,6 +492,9 @@ async function refreshHolding(context: GrantContext, refused?: string) {
           { timeout: context.timeout ?? TIMEOUT, signal: held.signal },
         )
       } catch (thrown) {
+        // A key that cannot sign is the configuration's: not the server's
+        // failure, so no pause is kept for it.
+        if (thrown instanceof ClientKeyError) throw thrown
         // requestTokens throws nothing else.
         const error = thrown as OAuthTokenError
         if (error.failure === 'unknown' && attempt === 0) continue

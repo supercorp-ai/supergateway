@@ -47,13 +47,18 @@ const SIGNS_WITH: Record<string, string> = {
   secp521r1: 'ES512',
   ed25519: 'EdDSA',
 }
-// The algorithms a JWK may name, by the kind of key that can make them.
+// The algorithms a JWK may name, by the kind of key that can make them: an
+// EC key only its own curve's (RFC 7518 §3.4).
 const ALGORITHMS: Record<string, string[]> = {
   rsa: ['RS256', 'RS384', 'RS512', 'PS256', 'PS384', 'PS512'],
   'rsa-pss': ['PS256', 'PS384', 'PS512'],
-  ec: ['ES256', 'ES384', 'ES512'],
+  prime256v1: ['ES256'],
+  secp384r1: ['ES384'],
+  secp521r1: ['ES512'],
   ed25519: ['EdDSA', 'Ed25519'],
 }
+// RFC 7518 §3.3: an RSA key signs with 2048 bits or more.
+const RSA_BITS = 2048
 
 /**
  * A client's private key, from PEM (PKCS #8, PKCS #1 or SEC 1) or a JWK.
@@ -83,10 +88,16 @@ export function clientKey(text: string, what = 'clientPrivateKey'): ClientKey {
     throw new ClientKeyError(
       `${what} is a ${kind} key, which private_key_jwt cannot sign with here: use RSA, EC P-256/384/521 or Ed25519`,
     )
-  const named = typeof jwk?.alg === 'string' ? jwk.alg : undefined
-  if (named !== undefined && !ALGORITHMS[type].includes(named))
+  // Node gives every RSA key its size.
+  const bits = key.asymmetricKeyDetails!.modulusLength
+  if (bits !== undefined && bits < RSA_BITS)
     throw new ClientKeyError(
-      `${what} names the algorithm ${named}, which a ${type} key cannot sign with`,
+      `${what} is a ${bits}-bit RSA key; signing needs ${RSA_BITS} bits or more`,
+    )
+  const named = typeof jwk?.alg === 'string' ? jwk.alg : undefined
+  if (named !== undefined && !ALGORITHMS[kind].includes(named))
+    throw new ClientKeyError(
+      `${what} names the algorithm ${named}, which a ${kind} key cannot sign with`,
     )
   return {
     key,
@@ -115,15 +126,22 @@ export async function clientAssertion(
 ) {
   const { key, alg, kid } = client.privateKey!
   const { SignJWT } = await import('jose')
-  return new SignJWT({})
-    .setProtectedHeader({ alg, ...(kid !== undefined && { kid }) })
-    .setIssuer(client.clientId)
-    .setSubject(client.clientId)
-    .setAudience(server.issuer)
-    .setJti(randomUUID())
-    .setIssuedAt()
-    .setExpirationTime(`${ASSERTION_LIFETIME}s`)
-    .sign(key)
+  try {
+    return await new SignJWT({})
+      .setProtectedHeader({ alg, ...(kid !== undefined && { kid }) })
+      .setIssuer(client.clientId)
+      .setSubject(client.clientId)
+      .setAudience(server.issuer)
+      .setJti(randomUUID())
+      .setIssuedAt()
+      .setExpirationTime(`${ASSERTION_LIFETIME}s`)
+      .sign(key)
+  } catch (error) {
+    // The key, as configured, cannot sign: no request can mend that.
+    throw new ClientKeyError(
+      `The client's private key cannot sign with ${alg}: ${(error as Error).message}`,
+    )
+  }
 }
 
 /** Tokens as an authorization server granted them. */

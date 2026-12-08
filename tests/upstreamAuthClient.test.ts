@@ -846,3 +846,50 @@ test('two entries sharing a client but asking for different things each keep the
   )
   assert.deepEqual(kept.key, setup.record.key)
 })
+
+test('a key that cannot sign is a lasting configuration failure when inline; a key file is read again', async (t) => {
+  // An RSA-PSS key held to SHA-512 cannot make PS256.
+  const { privateKey } = generateKeyPairSync('rsa-pss', {
+    modulusLength: 2048,
+    hashAlgorithm: 'sha512',
+    mgf1HashAlgorithm: 'sha512',
+    saltLength: 64,
+  })
+  const unsigning = privateKey
+    .export({ type: 'pkcs8', format: 'pem' })
+    .toString()
+  const setup = await setUp(t, {
+    settings: { clientSecret: undefined, clientPrivateKey: unsigning },
+  })
+  const cannot = denied(
+    'loginFailed',
+    /^.*: The client's private key cannot sign with PS256: /,
+  )
+  await assert.rejects(setup.fetch(setup.as.resource), cannot)
+  const tokenRequests = () =>
+    setup.as.requests.filter((one) => one.path.endsWith('/token')).length
+  const asked = tokenRequests()
+  // Said again, without asking the server again.
+  await assert.rejects(setup.fetch(setup.as.resource), cannot)
+  assert.equal(tokenRequests(), asked)
+  const status = setup.auth.status()
+  assert.equal(status.state, 'loginRequired')
+  assert.equal(status.reason, 'loginFailed')
+  assert.match(status.error!, /cannot sign with PS256/)
+  assert.equal(status.retryAt, undefined)
+
+  // From a file: tried again at the next request, and mended there.
+  const good = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const file = join(setup.dir, 'key.pem')
+  writeFileSync(file, unsigning)
+  const fromFile = await setUp(t, {
+    as: {
+      clients: {},
+      keyClients: { svc: good.publicKey.export({ format: 'jwk' }) as JWK },
+    },
+    settings: { clientSecret: undefined, clientPrivateKeyFile: file },
+  })
+  await assert.rejects(fromFile.fetch(fromFile.as.resource), cannot)
+  writeFileSync(file, good.privateKey.export({ type: 'pkcs8', format: 'pem' }))
+  assert.equal((await fromFile.fetch(fromFile.as.resource)).status, 200)
+})

@@ -1,6 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { generateKeyPairSync } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -27,7 +28,12 @@ import {
   type OAuthRecord,
   type OAuthStorage,
 } from '../src/lib/oauthStorage.js'
-import { OAuthTokenError, requestTokens } from '../src/lib/oauthTokens.js'
+import {
+  clientKey,
+  ClientKeyError,
+  OAuthTokenError,
+  requestTokens,
+} from '../src/lib/oauthTokens.js'
 import {
   startOAuthServer,
   type OAuthServer,
@@ -1297,4 +1303,30 @@ test('a refresh paused after it failed says until when', async (t) => {
   )
   assert.match(again.message, /Refreshing is paused until/)
   assert.equal(again.retryAt, kept.backoff!.until)
+})
+
+test('a refresh whose key cannot sign is the configuration’s failure: no pause is kept', async (t) => {
+  const { as, context } = await setUp(t)
+  await login(as, context)
+  await change(context, ending(1000))
+  // An RSA-PSS key held to SHA-512 cannot make PS256.
+  const { privateKey } = generateKeyPairSync('rsa-pss', {
+    modulusLength: 2048,
+    hashAlgorithm: 'sha512',
+    mgf1HashAlgorithm: 'sha512',
+    saltLength: 64,
+  })
+  const signing: GrantContext = {
+    ...context,
+    client: {
+      clientId: 'gw',
+      authMethod: 'private_key_jwt',
+      privateKey: clientKey(
+        privateKey.export({ format: 'pem', type: 'pkcs8' }).toString(),
+      ),
+    },
+  }
+  await assert.rejects(accessToken(signing), ClientKeyError)
+  assert.equal((await grantOf(context)).value.backoff, undefined)
+  assert.deepEqual(as.grants, {})
 })

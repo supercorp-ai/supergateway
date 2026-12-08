@@ -45,6 +45,7 @@ import {
   type OAuthStorage,
 } from './oauthStorage.js'
 import {
+  ClientKeyError,
   clientKey,
   OAuthTokenError,
   revokeToken,
@@ -867,7 +868,18 @@ export class UpstreamAuth {
     const { message } = error as Error
     if (error instanceof OAuthStorageError)
       return this.denial('loginFailed', `the token store: ${message}`)
-    return this.denial('loginFailed', message)
+    const failed = this.denial('loginFailed', message)
+    // A key that cannot be read or sign is the configuration's: asking again
+    // cannot mend one given inline, so it is said until a restart. A key
+    // file is read again at the next request, and may be mended meanwhile.
+    if (
+      error instanceof ClientKeyError &&
+      this.options.oauth.settings.clientPrivateKeyFile === undefined
+    ) {
+      this.lasting = failed.denial
+      this.reason = 'loginFailed'
+    }
+    return failed
   }
 }
 

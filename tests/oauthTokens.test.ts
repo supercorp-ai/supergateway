@@ -714,3 +714,67 @@ test('a client with a key proves itself with an assertion for this server alone,
   ) as object
   assert.deepEqual(header, { alg: 'EdDSA' })
 })
+
+test('a key that could not sign what it would be asked to is refused up front', () => {
+  const refused = (text: string, message: RegExp) =>
+    assert.throws(
+      () => clientKey(text),
+      (error: Error) =>
+        error instanceof ClientKeyError && message.test(error.message),
+    )
+  // An EC key signs only with its own curve's algorithm.
+  for (const [curve, own, other] of [
+    ['prime256v1', 'ES256', 'ES384'],
+    ['secp384r1', 'ES384', 'ES512'],
+    ['secp521r1', 'ES512', 'ES256'],
+  ]) {
+    const jwk = generateKeyPairSync('ec', {
+      namedCurve: curve,
+    }).privateKey.export({
+      format: 'jwk',
+    })
+    assert.equal(clientKey(JSON.stringify({ ...jwk, alg: own })).alg, own)
+    refused(
+      JSON.stringify({ ...jwk, alg: other }),
+      new RegExp(
+        `^clientPrivateKey names the algorithm ${other}, which a ${curve} key cannot sign with$`,
+      ),
+    )
+  }
+  // An RSA key of fewer than 2048 bits signs nothing.
+  refused(
+    pem('rsa', { modulusLength: 1024 }),
+    /^clientPrivateKey is a 1024-bit RSA key; signing needs 2048 bits or more$/,
+  )
+  assert.equal(clientKey(pem('rsa', { modulusLength: 2048 })).alg, 'RS256')
+})
+
+test('a key that still cannot sign says so as a key problem, never as the server’s failure', async () => {
+  // An RSA-PSS key held to SHA-512 cannot make PS256.
+  const key = clientKey(
+    pem('rsa-pss', {
+      modulusLength: 2048,
+      hashAlgorithm: 'sha512',
+      mgf1HashAlgorithm: 'sha512',
+      saltLength: 64,
+    }),
+  )
+  const server = {
+    issuer: 'https://as.example',
+    tokenEndpoint: new URL('https://as.example/token'),
+    codeChallengeMethods: ['S256'],
+    sendsIssuer: false,
+    acceptsClientUrl: false,
+    guessed: false,
+  } as AuthServer
+  await assert.rejects(
+    requestTokens(
+      server,
+      { clientId: 'c', privateKey: key, authMethod: 'private_key_jwt' },
+      { grant_type: 'client_credentials' },
+    ),
+    (error: Error) =>
+      error instanceof ClientKeyError &&
+      /^The client's private key cannot sign with PS256: /.test(error.message),
+  )
+})

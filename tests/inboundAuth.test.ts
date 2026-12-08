@@ -832,6 +832,23 @@ test('a token’s connection ends when the token expires, the skew past; never w
   assert.deepEqual(ended, ['soon', 'late'])
 })
 
+test('a token’s connection is not ended before it expires, though the timer fires early', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let now = 1000000
+  t.mock.method(Date, 'now', () => now)
+  const req = { headers: {} } as IncomingMessage
+  await guarded(jwtAt(), [], { auth, expires: now + 5000 }).guard.verdict(req)
+  const ended: string[] = []
+  onExpiry(req, () => ended.push('ended'))
+  // The timer is due, but the clock is a millisecond short of the expiry.
+  now += 4999
+  t.mock.timers.tick(5000)
+  assert.deepEqual(ended, [])
+  now += 1
+  t.mock.timers.tick(1)
+  assert.deepEqual(ended, ['ended'])
+})
+
 test('CORS: with jwt, a browser client may read the challenge; without, as always', () => {
   const origin = ['https://app.example']
   assert.deepEqual(corsOptionsOf(origin, [], undefined), { origin })

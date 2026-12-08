@@ -1,12 +1,23 @@
 name: Mutation testing
 
-# Changes the code on every line changed since `base`, one small change at a
-# time, and runs the tests that execute that line: a change no test notices
-# (a survivor) is code that could be rewritten wrongly without anyone knowing.
-# The tools are in scripts/mutation/; each file says what it does.
+# Supercov's mutation pass over the lines changed since `base`: each mutant
+# (StrykerJS's mutators) runs against only the tests that reach it, and a
+# mutant no test notices (a survivor) is code that could be rewritten wrongly
+# without anyone knowing. Mutants that compile to the same code as the
+# original are proven equivalent and not run.
 #
 # Run by hand only. It takes hours of runner time, so it is never part of a
 # push or a pull request, and never a required check.
+#
+# 1. measure: the suite under Supercov in parts, as the coverage gate does,
+#    with the probes the mutants' verdicts read (SUPERCOV_MUTANTS=1).
+# 2. baseline: the parts merged into one run of the whole suite. This is the
+#    baseline: a test that fails while measuring fails its part, and the pass
+#    does not start on a red suite (a failing test would "kill" everything).
+# 3. shard: each job takes that run and runs its share of the mutants without
+#    measuring again (Supercov makes the share's run from the merge, since
+#    every part measured the same command).
+# 4. report: the shards' runs merged; the summary and every verdict.
 on:
   workflow_dispatch:
     inputs:
@@ -14,39 +25,42 @@ on:
         description: Mutate only lines changed since this git ref
         default: v4.4.0
         required: true
-      files:
-        description: Only these files (git pathspec globs, separated by spaces or commas); empty for all of src/
-        default: ''
-        required: false
       shards:
-        description: How many runners to split the mutants across (at most 256)
+        description: How many jobs to split the mutants across (at most 256)
         default: '90'
         required: true
       budget:
-        description: Most seconds one mutant may take before it is left undecided
-        default: '900'
+        description: Seconds each shard may spend before it stops and saves what it decided
+        default: '18000'
         required: true
 
 permissions:
   contents: read
 
+env:
+  SUPERCOV: supercov@4.36.0
+  # One command, measured in parts and run by the shards whole: Supercov
+  # reuses the merged parts only for the command each part measured, so the
+  # part is chosen by the environment, not the command's words.
+  MUTATION_COMMAND: >-
+    npm run build &&
+    node --import tsx --test --test-concurrency=1
+    --experimental-test-module-mocks
+    --test-shard=${MUTATION_PART:-1}/${MUTATION_PARTS:-1}
+    'tests/**/*.test.ts'
+
 jobs:
-  # One run of every test file, unmutated, under coverage: which tests execute
-  # each mutated line, and how long each test takes. It is also the baseline:
-  # a test that fails here is used for no mutant, since it would "kill" every
-  # one of them.
-  setup:
-    name: Plan
+  measure:
+    name: Measure (${{ matrix.part }}/4)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
-    outputs:
-      shards: ${{ steps.plan.outputs.shards }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: true
+      matrix:
+        part: [1, 2, 3, 4]
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          # The base is usually a tag, and the diff needs its history.
-          fetch-depth: 0
       # 24: Node 20's mocked timers misbehave in tests that rely on them.
       - name: Set up Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -55,69 +69,88 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
-      # With source maps, so coverage of the gateways the tests start (which
-      # run dist/) maps back to src/ lines. The shards build without them.
-      - name: Build
-        run: rm -rf dist && npx tsc -p tsconfig.build.json --sourceMap
-      - name: List the mutants
+      - name: Measure part ${{ matrix.part }}
+        timeout-minutes: 40
         env:
-          BASE: ${{ inputs.base }}
-          FILES: ${{ inputs.files }}
-        run: |
-          mkdir -p mutation
-          node scripts/mutation/list.mjs "$BASE" "$FILES" > mutation/mutants.json
-      - name: Map tests to lines
-        timeout-minutes: 100
-        run: node scripts/mutation/map-tests.mjs mutation/mutants.json --jobs 3 > mutation/map.json
-      - name: Split into shards
-        id: plan
-        env:
-          BASE: ${{ inputs.base }}
-          SHARDS: ${{ inputs.shards }}
-          BUDGET: ${{ inputs.budget }}
-        run: |
-          node scripts/mutation/plan.mjs mutation/mutants.json mutation/map.json "$SHARDS" "$BUDGET" > mutation/plan.json 2> mutation/plan.txt
-          cat mutation/plan.txt
-          echo "shards=$(jq -c .shards mutation/plan.json)" >> "$GITHUB_OUTPUT"
-          {
-            echo '## Plan'
-            echo
-            echo "Base \`$BASE\`: $(cat mutation/plan.txt)."
-            echo
-            failed=$(jq -r '.tests | to_entries[] | select(.value.passed | not) | .key' mutation/plan.json)
-            if [ -n "$failed" ]; then
-              echo 'Test files that failed unmutated, used for no mutant:'
-              echo
-              echo "$failed" | sed 's/^/- /'
-            else
-              echo "All $(jq '.tests | length' mutation/plan.json) test files passed unmutated."
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Keep the plan
+          SUPERCOV_MUTANTS: '1'
+          MUTATION_PART: ${{ matrix.part }}
+          MUTATION_PARTS: '4'
+        run: npx -y "$SUPERCOV" -- sh -c "$MUTATION_COMMAND"
+      # The query index is rebuilt wherever the run is read, and is most of it.
+      - name: Keep the run
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: mutation-plan
-          path: mutation/
-          retention-days: 14
+          name: mutation-measure-${{ matrix.part }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+          path: |
+            .supercov/runs
+            !.supercov/runs/**/query-index.v1.bin
+
+  baseline:
+    name: Baseline
+    needs: measure
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      shards: ${{ steps.shards.outputs.shards }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: The parts' runs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: mutation-measure-*
+          merge-multiple: true
+          path: .supercov/runs
+      # Only the merge is kept: with the parts beside it, a shard would make
+      # its run from the newest part, which holds a quarter of the tests.
+      - name: Merge them into one run
+        run: |
+          ls .supercov/runs > parts.txt
+          npx -y "$SUPERCOV" merge
+          while read -r part; do rm -rf ".supercov/runs/$part"; done < parts.txt
+          ls .supercov/runs
+      - name: Keep the merged run
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mutation-baseline
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            .supercov/runs
+            !.supercov/runs/**/query-index.v1.bin
+      - name: The shard numbers
+        id: shards
+        env:
+          SHARDS: ${{ inputs.shards }}
+        run: echo "shards=$(node -e 'const n = Math.max(1, Math.min(256, Number(process.argv[1]))); console.log(JSON.stringify(Array.from({ length: n }, (_, i) => i + 1)))' "$SHARDS")" >> "$GITHUB_OUTPUT"
 
   shard:
     name: Shard ${{ matrix.shard }}
-    needs: setup
-    if: needs.setup.outputs.shards != '[]'
+    needs: baseline
     runs-on: ubuntu-latest
-    # The shard stops starting mutants after 5.5 hours (MUTATION_DEADLINE_S),
-    # so its results are uploaded before this.
-    timeout-minutes: 350
+    # The pass stops itself at its budget and saves what it decided.
+    timeout-minutes: 330
     strategy:
       fail-fast: false
       # The organization runs 120 jobs at once; this leaves the rest to the
       # regular CI.
       max-parallel: 100
       matrix:
-        shard: ${{ fromJSON(needs.setup.outputs.shards) }}
+        shard: ${{ fromJSON(needs.baseline.outputs.shards) }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The base is usually a tag, and --diff needs its history.
+          fetch-depth: 0
       - name: Set up Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -125,62 +158,90 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
-      - name: Build
-        run: npm run build
-      - name: The plan
+      - name: The baseline run
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: mutation-plan
-          path: mutation
-      - name: Run the shard's mutants
+          name: mutation-baseline
+          path: .supercov/runs
+      # Exit 2 is "no mutant could be run" (a share with nothing to run);
+      # anything else that is not 0 fails the job.
+      - name: Run the share's mutants
         env:
+          BASE: ${{ inputs.base }}
+          SHARDS: ${{ strategy.job-total }}
           BUDGET: ${{ inputs.budget }}
-        run: MUTATION_BUDGET_S="$BUDGET" node scripts/mutation/run-shard.mjs mutation/plan.json ${{ matrix.shard }} mutation/results-${{ matrix.shard }}.jsonl
-      - name: Keep the results
+        run: |
+          ls .supercov/runs > restored.txt
+          mkdir -p mutation
+          status=0
+          npx -y "$SUPERCOV" mutants --diff "$BASE" --shard "${{ matrix.shard }}/$SHARDS" --budget "$BUDGET" --json -- sh -c "$MUTATION_COMMAND" > mutation/shard-${{ matrix.shard }}.json || status=$?
+          echo "exit $status"
+          node -e 'const j = JSON.parse(require("fs").readFileSync("mutation/shard-${{ matrix.shard }}.json", "utf8")); console.log(JSON.stringify(j.summary))' || true
+          # Only this share's run goes on: every job holds the baseline.
+          mkdir -p share
+          for run in $(ls .supercov/runs); do grep -qx "$run" restored.txt || mv ".supercov/runs/$run" share/; done
+          ls share
+          [ "$status" = 0 ] || [ "$status" = 2 ]
+      - name: Keep the share's run
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: mutation-results-${{ matrix.shard }}
-          path: mutation/results-${{ matrix.shard }}.jsonl
+          name: mutation-shard-${{ matrix.shard }}
+          include-hidden-files: true
           if-no-files-found: ignore
-          retention-days: 3
+          retention-days: 7
+          path: |
+            share
+            !share/**/query-index.v1.bin
+            mutation/shard-${{ matrix.shard }}.json
 
   report:
     name: Report
-    needs: [setup, shard]
-    if: always() && needs.setup.result == 'success'
+    needs: [baseline, shard]
+    if: always() && needs.baseline.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
       - name: Set up Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-      - name: The plan
+      - name: The baseline run
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: mutation-plan
-          path: mutation
-      - name: The shards' results
+          name: mutation-baseline
+          path: .supercov/runs
+      - name: The shares' runs
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: mutation-results-*
+          pattern: mutation-shard-*
           merge-multiple: true
-          path: mutation/results
-      # The plan goes in too: a mutant no shard reported (a shard that failed
-      # or was cancelled) is listed as undecided rather than missing.
-      - name: Merge and summarize
+          path: shares
+      # The shares' runs are named: `merge` alone looks only for runs measured
+      # on this checkout, and a share's run was made without measuring.
+      - name: Merge the shares
         run: |
-          shopt -s nullglob
-          node scripts/mutation/report.mjs mutation/mutation.jsonl mutation/plan.json mutation/results/*.jsonl > mutation/summary.md
-          cat mutation/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Keep the merged results
+          runs=$(ls shares/share)
+          echo "$(echo "$runs" | wc -l) shares' runs"
+          mv shares/share/* .supercov/runs/
+          npx -y "$SUPERCOV" merge $runs
+      - name: Summarize
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          mkdir -p mutation
+          npx -y "$SUPERCOV" runs latest mutants --diff "$BASE" --format jsonl --output mutation/mutants.jsonl
+          npx -y "$SUPERCOV" runs latest mutants --diff "$BASE" --format markdown --output mutation/supercov.md
+          node scripts/mutation-summary.mjs mutation/mutants.jsonl "$BASE" > mutation/summary.md
+          # A step summary holds at most 1 MiB; the whole is in the artifact.
+          head -c 1000000 mutation/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the verdicts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mutation-report
-          path: |
-            mutation/mutation.jsonl
-            mutation/summary.md
           retention-days: 30
+          path: mutation/

@@ -187,3 +187,18 @@ test('an SSE handshake that may need a login waits for it as well', () => {
   assert.equal(open(oauth({})), SSE_HANDSHAKE_TIMEOUT_MS + LOGIN_WAIT)
   assert.equal(open(oauth({ loginWait: 10 })), SSE_HANDSHAKE_TIMEOUT_MS + 10)
 })
+
+test('an SSE event stream that cannot open for another reason is not a denial', async (t) => {
+  // Nothing listens on port 1.
+  const { transport, stream } = openSseTransport(
+    new URL('http://127.0.0.1:1/sse'),
+    {},
+    logger([]),
+    () => {},
+    () => {},
+  )
+  t.after(() => transport.close())
+  await assert.rejects(transport.start())
+  assert.equal(stream.denial, undefined)
+  assert.equal(stream.opened, false)
+})

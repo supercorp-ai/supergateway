@@ -15,7 +15,6 @@ import {
   RESUMABLE,
   WAIT,
   type LoginContext,
-  type LoginEvent,
   type LoginPrompt,
   type PendingValue,
 } from '../src/lib/oauthLogin.js'
@@ -347,12 +346,17 @@ test('the answer must come from the server signed in to (RFC 9207)', async (t) =
   assert.ok(await grantOf(setup))
 })
 
-test('a sign-in turned down, refused or without a code is reported as such', async (t) => {
+test('a sign-in turned down, refused or without a code is reported as such, as the redirect brought it', async (t) => {
   const denied = await setUp(t, { deny: true })
-  await assert.rejects(
-    login(denied.context),
-    rejects('denied', /did not sign you in \(access_denied\)/, 'access_denied'),
-  )
+  await assert.rejects(login(denied.context), (error: OAuthLoginError) => {
+    rejects(
+      'denied',
+      /did not sign you in \(access_denied\)/,
+      'access_denied',
+    )(error)
+    assert.equal(error.redirected, true)
+    return true
+  })
   assert.equal(await pendingOf(denied), undefined)
   for (const [change, failure, message, code] of [
     [
@@ -374,6 +378,19 @@ test('a sign-in turned down, refused or without a code is reported as such', asy
       /came back from .* without a code/,
       undefined,
     ],
+    // The server could not sign anyone in just then: it may pass.
+    ...(['server_error', 'temporarily_unavailable'] as const).map(
+      (error) =>
+        [
+          (back: URL) => {
+            back.searchParams.delete('code')
+            back.searchParams.set('error', error)
+          },
+          'failed',
+          new RegExp(`\\(${error}\\)`),
+          error,
+        ] as const,
+    ),
   ] as const) {
     const setup = await setUp(
       t,
@@ -388,6 +405,7 @@ test('a sign-in turned down, refused or without a code is reported as such', asy
     await assert.rejects(login(setup.context), (error: OAuthLoginError) => {
       rejects(failure, message, code)(error)
       assert.ok(error.message.length < 400)
+      assert.equal(error.redirected, true)
       return true
     })
     assert.equal(await pendingOf(setup), undefined)
@@ -406,9 +424,6 @@ test('a prompt says which server, member and user the login is for', async (t) =
   assert.equal(prompt.server, 'studio')
   assert.equal(prompt.member, 'video')
   assert.equal(prompt.principal, 'user:5f1d')
-  // What a library hook is told: the prompt, as one type of event.
-  const event: LoginEvent = { type: 'prompt', ...prompt }
-  assert.equal(event.server, 'studio')
 })
 
 test('a code the server will not exchange is refused, and one it could not answer for fails', async (t) => {
@@ -1214,28 +1229,50 @@ test('a device login cut short is resumed with the same code', async (t) => {
     setup.as.requests.filter((one) => one.path.endsWith('/device')).length,
     1,
   )
-  // Another scope, or another client, is a new device login.
+  // Another scope, or another client, is a new device login. The one cut
+  // short is not shown meanwhile, though it is kept and live: it asks
+  // something else, so it is no login this one waits on.
   for (const change of [
     (s: SetUp) => void (s.context.scope = 'write'),
     (s: SetUp) => void (s.context.clientSettings = { clientId: 'other' }),
   ]) {
     const again = await setUp(
       t,
-      { clients: { gw: '', other: '' } },
+      // Each device login's own code, as servers give.
+      { clients: { gw: '', other: '' }, deviceUserCodes: 'each' },
       {
         method: 'device',
         timeout: 100,
       },
     )
     await assert.rejects(login(again.context))
+    assert.equal((await pendingOf(again))!.userCode, 'ABCD-EFGH')
+    const before = again.prompts.length
     change(again)
     again.context.timeout = 20_000
     again.context.onPrompt = (prompt) => {
       again.prompts.push(prompt)
       again.as.approveDevices()
     }
+    // The lock slow to come: this login looks for another's meanwhile.
+    const storage = again.context.storage as FileOAuthStorage
+    const lock = storage.lock.bind(storage)
+    storage.lock = async (...args: Parameters<typeof lock>) => {
+      await timers.setTimeout(150)
+      return lock(...args)
+    }
     await login(again.context)
-    assert.equal(again.prompts[1].resumed, false)
+    // Its own new code alone: never the one cut short as another's.
+    assert.deepEqual(
+      again.prompts
+        .slice(before)
+        .map(({ userCode, resumed, runByAnother }) => ({
+          userCode,
+          resumed,
+          runByAnother,
+        })),
+      [{ userCode: 'ABCD-EFG2', resumed: false, runByAnother: false }],
+    )
   }
 })
 
@@ -1260,6 +1297,21 @@ test('a device login turned down, expired or refused says so, and is not kept', 
     })
     assert.equal(await pendingOf(setup), undefined)
   }
+  // An answer with no device code in it: refused, with no error to go by.
+  const none = await setUp(
+    t,
+    { failing: { '/device': 200 } },
+    { method: 'device' },
+  )
+  await assert.rejects(login(none.context), (error: unknown) => {
+    assert.ok(error instanceof OAuthLoginError, String(error))
+    assert.equal(error.failure, 'refused')
+    assert.match(
+      error.message,
+      /is missing device_code, user_code or verification_uri$/,
+    )
+    return true
+  })
 })
 
 test('a device code that runs out while waiting ends the login', async (t) => {
@@ -1592,14 +1644,58 @@ test('a lock another holds past the store’s own wait is asked for again; one g
   await assert.rejects(login(broken.context), rejects('failed'))
 })
 
+test('a login with no client configured is shown another process’s login of what it asks, whatever client that registered', async (t) => {
+  // Its own client is known only under the lock, which another holds
+  // throughout: the one there registered a client of its own.
+  const setup = await setUp(t, {}, { clientSettings: {} })
+  const storage = setup.storage
+  setup.context.storage = {
+    read: async (r) =>
+      r.kind === 'pending'
+        ? {
+            value: {
+              method: 'browser',
+              clientId: 'registered-elsewhere',
+              scope: setup.context.scope,
+              resource: setup.context.resource,
+              expiresAt: Date.now() + 60000,
+              url: 'https://a.example/elsewhere',
+            } satisfies PendingValue,
+            generation: 1,
+          }
+        : storage.read(r),
+    write: (r, v, e) => storage.write(r, v, e),
+    remove: (r, e) => storage.remove(r, e),
+    list: (k, m) => storage.list(k, m),
+    lock: () => new Promise(() => {}),
+  }
+  const { login } = await polling(t, 'watch-registered')
+  const controller = new AbortController()
+  setup.context.signal = controller.signal
+  // Given up on once shown; not shown, in a few seconds.
+  setup.context.timeout = 3000
+  setup.context.onPrompt = (prompt) => {
+    setup.prompts.push(prompt)
+    controller.abort()
+  }
+  await assert.rejects(login(setup.context))
+  assert.deepEqual(
+    setup.prompts.map(({ url, runByAnother }) => ({ url, runByAnother })),
+    [{ url: 'https://a.example/elsewhere', runByAnother: true }],
+  )
+})
+
 test('while another holds the login, what it shows is looked at again, and a failure to look is ignored', async (t) => {
   // Held elsewhere for a while: the pending record changes, then cannot be
   // read, then the lock comes free as one look is under way.
   const setup = await setUp(t)
   const storage = setup.storage
+  // Asking what this login would: another process's login of it.
   const pending = (url: string): PendingValue => ({
     method: 'browser',
     clientId: 'gw',
+    scope: setup.context.scope,
+    resource: setup.context.resource,
     expiresAt: Date.now() + 60000,
     url,
   })
@@ -1759,26 +1855,51 @@ test('a registration that cannot be let go after a timeout still reports the tim
   assert.equal((await storage.list('client')).length, 1)
 })
 
-test('a device login kept for another resource is started anew', async (t) => {
+test('a device login kept for another resource, or by a client no longer the one, is started anew', async (t) => {
   const { login } = await polling(t, 'device-resource')
-  const setup = await setUp(t, {}, { method: 'device', timeout: 100 })
-  await assert.rejects(login(setup.context))
-  const kept = (await setup.storage.read(setup.pending))!
-  const value = kept.value as PendingValue
-  await setup.storage.write(
-    setup.pending,
-    { ...value, resource: 'https://elsewhere.example/mcp' },
-    kept.generation,
-  )
-  setup.context.timeout = undefined
-  setup.prompts.length = 0
-  setup.context.onPrompt = (prompt) => {
-    setup.prompts.push(prompt)
-    setup.as.approveDevices()
+  for (const [options, change, otherwise] of [
+    [
+      {},
+      { clientSettings: { clientId: 'gw' } },
+      { resource: 'https://elsewhere.example/mcp' },
+    ],
+    // A client registered, not configured: known only under the lock.
+    [
+      { clients: {} },
+      { clientSettings: {} },
+      { clientId: 'registered-before' },
+    ],
+  ] as const) {
+    const setup = await setUp(t, options, { method: 'device', ...change })
+    // Left once shown, its record kept.
+    const shown = setup.context.onPrompt
+    const controller = new AbortController()
+    setup.context.signal = controller.signal
+    setup.context.onPrompt = (prompt) => {
+      shown(prompt)
+      controller.abort()
+    }
+    await assert.rejects(login(setup.context))
+    setup.context.signal = undefined
+    const kept = (await setup.storage.read(setup.pending))!
+    await setup.storage.write(
+      setup.pending,
+      { ...(kept.value as PendingValue), ...otherwise },
+      kept.generation,
+    )
+    setup.prompts.length = 0
+    setup.context.onPrompt = (prompt) => {
+      setup.prompts.push(prompt)
+      setup.as.approveDevices()
+    }
+    await login(setup.context)
+    assert.equal(setup.prompts.length, 1)
+    assert.equal(setup.prompts[0].resumed, false)
+    assert.equal(
+      setup.as.requests.filter((one) => one.path.endsWith('/device')).length,
+      2,
+    )
   }
-  await login(setup.context)
-  assert.equal(setup.prompts.length, 1)
-  assert.equal(setup.prompts[0].resumed, false)
 })
 
 test('the redirect’s host can be an address, and the listener somewhere else', async (t) => {
@@ -1883,6 +2004,69 @@ test('an IPv6 host is written in brackets, and the listener listens where it is 
   }
   await assert.rejects(login(setup.context), rejects('cancelled'))
   assert.equal(answered, 400)
+})
+
+// `hosted`: the browser comes back to the gateway's connect page, which
+// hands over what it was sent. Nothing listens here, even on loopback,
+// where the gateway's own port is the page's.
+test('a hosted login takes the answer the gateway’s page was sent, and opens no browser', async (t) => {
+  // A port something already listens on: the gateway's.
+  const busy = await startOAuthServer()
+  t.after(() => busy.close())
+  const redirectUrl = `${busy.origin}/.supergateway/oauth/callback`
+  let landed: URL | undefined
+  const setup = await setUp(
+    t,
+    { registration: true },
+    {
+      method: 'hosted',
+      clientSettings: {},
+      redirectUrl,
+      onPrompt: (prompt) => {
+        setup.prompts.push(prompt)
+        void landing(prompt.url).then((back) => (landed = back))
+      },
+      readAnswer: async () => {
+        while (!landed) await new Promise((resolve) => setTimeout(resolve, 5))
+        return landed.href
+      },
+    },
+  )
+  await login(setup.context)
+  assert.deepEqual(setup.opened, [])
+  assert.equal(setup.prompts[0].method, 'hosted')
+  assert.equal(landed!.href.split('?')[0], redirectUrl)
+  assert.ok(await grantOf(setup))
+  // It registered as a web client, for that page.
+  const registered = setup.as.requests.find((r) => r.path === '/register')!
+  const asked = JSON.parse(registered.body)
+  assert.equal(asked.application_type, 'web')
+  assert.deepEqual(asked.redirect_uris, [redirectUrl])
+})
+
+test('a browser login still registers as a native client', async (t) => {
+  const setup = await setUp(t, {}, { clientSettings: {} })
+  signInWhenShown(setup)
+  await login(setup.context)
+  const registered = setup.as.requests.find((r) => r.path === '/register')!
+  assert.equal(JSON.parse(registered.body).application_type, 'native')
+})
+
+test('a hosted login needs the page’s address, and what it is sent', async (t) => {
+  for (const change of [
+    { readAnswer: undefined, redirectUrl: 'https://gw.example/cb' },
+    { readAnswer: async () => '', redirectUrl: undefined },
+  ]) {
+    const setup = await setUp(t, {}, { method: 'hosted', ...change })
+    await assert.rejects(
+      login(setup.context),
+      rejects(
+        'unsupported',
+        /Signing in through the gateway's own page needs that page's address, and what is sent to it/,
+      ),
+    )
+    assert.equal(setup.prompts.length, 0)
+  }
 })
 
 test('a server configured by its endpoints alone, that names itself, is told how to be named', async (t) => {

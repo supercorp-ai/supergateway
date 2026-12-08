@@ -14,6 +14,8 @@ import {
 } from '../src/lib/upstreamModernChild.js'
 import { ToolNames } from '../src/lib/toolNames.js'
 import { getVersion } from '../src/lib/getVersion.js'
+import { LoginDenialError } from '../src/lib/loginDenial.js'
+import { probing } from '../src/lib/serverHealth.js'
 
 // Servers combined, for one 2026-07-28 request. The servers are in memory:
 // each instance stands for one process started for one request.
@@ -21,7 +23,7 @@ import { getVersion } from '../src/lib/getVersion.js'
 type Message = Record<string, any>
 type Answers = Record<
   string,
-  (request: Message) => Message | 'hold' | 'die' | 'close'
+  (request: Message) => Message | 'hold' | 'die' | 'close' | 'deny'
 >
 
 interface Spec {
@@ -170,6 +172,16 @@ function fakeMember(name: string, spec: Spec) {
                   }
                   if (answer === 'die') {
                     child.onerror?.(Error(`${name} died`))
+                    return
+                  }
+                  // A remote server's user, yet to sign in to it.
+                  if (answer === 'deny') {
+                    child.onerror?.(
+                      new LoginDenialError({
+                        reason: 'loginRequired',
+                        message: `sign in to ${name}`,
+                      }),
+                    )
                     return
                   }
                   child.onmessage?.({
@@ -666,6 +678,52 @@ test('a retry of a multi-round call goes to the server that has its state', asyn
   )
 })
 
+test('a request continued on its child after the user signs in is never told the sign-in from before', async () => {
+  // The only child used again is one kept for a multi-round call's retry,
+  // and a retry goes to the server with its state, never to the lists that
+  // said to sign in.
+  let denied = true
+  let rounds = 0
+  const { open, servers } = combine({
+    gated: {
+      tools: ['locked'],
+      answers: {
+        'tools/list': () =>
+          denied
+            ? 'deny'
+            : { result: { tools: [{ name: 'locked', inputSchema: {} }] } },
+      },
+    },
+    b: {
+      tools: ['ask'],
+      answers: {
+        'tools/call': () =>
+          ++rounds === 1
+            ? {
+                result: {
+                  resultType: 'input_required',
+                  requestState: 'opaque',
+                },
+              }
+            : { error: { code: -32602, message: 'b: no such tool' } },
+      },
+    },
+  })
+  const { request, said } = open()
+  const first = await request('tools/call', { name: 'ask' }, 1)
+  assert.equal(first!.result.resultType, 'input_required')
+  // Signed in meanwhile; the retry names what no server has.
+  denied = false
+  const second = await request(
+    'tools/call',
+    { name: 'nothing', requestState: 'opaque' },
+    2,
+  )
+  assert.deepEqual(second!.error, { code: -32602, message: 'b: no such tool' })
+  assert.equal(servers.gated.instances.length, 1)
+  assert.ok(!JSON.stringify(said).includes('sign in to gated'))
+})
+
 // --- Notifications, and anything that is no request ---
 
 test('a notification goes to every server; a response to none', async () => {
@@ -834,6 +892,46 @@ test('the answer stands for a minute', async () => {
   now += 1
   await speaks()
   assert.equal(servers.a.instances.length, 2)
+})
+
+test('a server that needs a login first is taken to speak it, unless another does not, and asked again next time', async () => {
+  let denied = true
+  // Asked as a health check is: a login it needs is not started for it.
+  const probes: unknown[] = []
+  const versions = (speaks: boolean) => ({
+    answers: {
+      'server/discover': () =>
+        probes.push(probing.getStore()) && denied
+          ? ('deny' as const)
+          : {
+              result: {
+                supportedVersions: speaks ? [MODERN_VERSION] : ['2025-11-25'],
+              },
+            },
+    },
+  })
+  const { entry, servers, logger, info } = combine({
+    fine: {},
+    gated: versions(false),
+  })
+  const speaks = combinedSpeaksModern(entry, logger, () => 1000)
+  assert.equal(await speaks(), true)
+  assert.deepEqual(info, [])
+  // Within the minute, and signed in: it says it does not.
+  denied = false
+  assert.equal(await speaks(), false)
+  assert.equal(servers.gated.instances.length, 2)
+  assert.deepEqual(info, [
+    'tools: "gated" do not speak 2026-07-28, so the entry answers the earlier versions',
+  ])
+  // One that says no settles it, though another needs a login.
+  denied = true
+  const other = combine({
+    old: { versions: ['2025-11-25'] },
+    gated: versions(true),
+  })
+  assert.equal(await combinedSpeaksModern(other.entry, other.logger)(), false)
+  assert.deepEqual(probes, [true, true, true])
 })
 
 // --- Edges ---

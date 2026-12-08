@@ -10,6 +10,9 @@ import type { ServerSource } from './serverSource.js'
 import type { LoginEvent } from './loginDenial.js'
 import { withEnv } from './childCommand.js'
 import { type InboundAuth, authOf } from './inboundAuth.js'
+import { remoteFor, remotesOf, signsInEachUser } from './redirects.js'
+import type { Principal } from './principal.js'
+import { userViews } from './userViews.js'
 
 /**
  * The library's hooks, as one server sees them: bound to its name, with the
@@ -134,16 +137,56 @@ export const belongs = (session: object, request: object) =>
   owners.get(session) === ownerOf(request)
 
 /**
- * The server as a process for this request's client starts it: `source`
- * itself unless the library's `serverProcess` hook chose otherwise. Nothing
- * is kept per client: what is, is in the pool, with its processes.
+ * The server as this request's client gets it: a process started for it as
+ * the library's `serverProcess` hook chose, if it did; and, of a remote
+ * server that signs in each user (`tokenSharing: "user"`), the view of the
+ * request's user, with their own grant. Otherwise `source` itself. Nothing
+ * is kept per client: what is, is in the pool, with its processes, or the
+ * user's view.
  */
 export function forClient<S extends ServerSource>(
   source: S,
-  request: object | undefined,
+  request: object,
 ): S {
-  const client = request && clients.get(request)
-  return client ? (sourceFor(source, client) as S) : source
+  const client = clients.get(request)
+  const chosen = client ? (sourceFor(source, client) as S) : source
+  return userSource(chosen, authOf(request)?.principal) as S
+}
+
+// A source as `principal` reaches it: itself, unless a remote server of it
+// signs in each user; then the user's view of it, kept with their other
+// views (see UserViews). A service is no user: it has none.
+function userSource(
+  source: ServerSource,
+  principal: Principal | undefined,
+): ServerSource {
+  if (
+    !principal ||
+    principal.type === 'service' ||
+    !remotesOf(source).some(signsInEachUser)
+  )
+    return source
+  return userViews().of(principal.id, source, () => userView(source, principal))
+}
+
+function userView(source: ServerSource, principal: Principal): ServerSource {
+  if (source.upstream) {
+    const upstream = remoteFor(source.upstream, principal)
+    return upstream === source.upstream ? source : { ...source, upstream }
+  }
+  // Servers combined, one of which signs in each user: each member as the
+  // user reaches it, the others as they are.
+  if (source.combined)
+    return {
+      ...source,
+      combined: {
+        ...source.combined,
+        members: source.combined.members.map((member) =>
+          userView(member, principal),
+        ) as typeof source.combined.members,
+      },
+    }
+  return source
 }
 
 export interface HookRequest {
@@ -299,9 +342,10 @@ const frozen = <T>(value: T): T => {
   return value
 }
 
-const requestOf = (
+/** A request as the `request` hook is shown it. */
+export const requestOf = (
   req: IncomingMessage,
-  auth: InboundAuth | undefined,
+  auth?: InboundAuth,
 ): HookRequest => ({
   method: req.method!,
   path: req.url!.split('?')[0],

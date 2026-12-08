@@ -15,6 +15,12 @@ test('login or logout is the command only first, and with nothing after it the c
     ['login', '--help'],
     ['logout', '-h'],
     ['logout', '--prune', '--config=f', '--tokenDir', 'd'],
+    // One user's logins, of a server or of every one.
+    ['logout', 'x', '--user', 'https://idp.example', 'alice'],
+    ['logout', '--all', '--user', 'https://idp.example', 'alice'],
+    ['logout', '--all', '--principal', 'user:00', '--tokenDir', 'd'],
+    ['logout', 'x', '--principal=user:00', '--config', 'f'],
+    ['logout', '--all'],
     // Taken by the command, which says what is wrong with it.
     ['logout', 'x', '--noBrowser'],
     ['login', 'x', '--prune'],
@@ -29,8 +35,9 @@ test('login or logout is the command only first, and with nothing after it the c
     ['login', '--config=c.json'],
     ['logout', '--config', 'c.json', '--tokenDir', 'd'],
     ['login', '--noBrowser'],
-    // --prune is logout's.
+    // --prune is logout's; so is --all.
     ['login', '--prune', '--config', 'c.json'],
+    ['login', '--all', '--user', 'https://idp.example', 'alice'],
     ['--stdio', 'node x.js', 'login'],
     ['remote', 'login'],
     ['Login', 'x'],

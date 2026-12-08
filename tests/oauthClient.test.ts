@@ -214,7 +214,7 @@ test('what a server answers to a registration is checked before it is kept', asy
     ],
     [{}, 201, /refused to register supergateway \(status 201\)/],
     [{ client_id: '' }, 201, /\(status 201\)/],
-    ['not json', 500, /\(status 500\)/],
+    ['not json', 400, /\(status 400\)/],
     ['<html>registered</html>', 201, /\(status 201\)/],
     [{ client_id: 'half' }, 400, /\(status 400\)/],
   ]
@@ -225,6 +225,19 @@ test('what a server answers to a registration is checked before it is kept', asy
     await assert.rejects(clientFor(authServer, {}, needs, storage), {
       name: 'OAuthClientError',
       message,
+    })
+  }
+  // Busy or failing just then: that may pass, so it is no refusal.
+  for (const status of [429, 500, 503]) {
+    const { authServer, storage } = await setUp(t, {
+      registrationChange: () => ({
+        status,
+        body: { error: 'temporarily_unavailable' },
+      }),
+    })
+    await assert.rejects(clientFor(authServer, {}, needs, storage), {
+      name: 'OAuthBusyError',
+      message: `The registration endpoint at ${authServer.registrationEndpoint!.origin} answered ${status}: try again later`,
     })
   }
   // A way to authenticate this cannot do is no registration to use.

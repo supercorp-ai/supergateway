@@ -7,6 +7,8 @@ import {
   remoteSpeaksModern,
 } from '../src/lib/upstreamModernChild.js'
 import { encodedHeader, mirroredHeaders } from '../src/lib/modernHeaders.js'
+import { probing } from '../src/lib/serverHealth.js'
+import { LoginDenialError } from '../src/lib/loginDenial.js'
 
 // A remote server as the 2026-07-28 relay's server for one request, with
 // `fetch` replaced: what it is sent, and what is made of its answers.
@@ -382,10 +384,16 @@ const discovered = (versions: unknown, status = 200) =>
   )
 
 test('a remote server that lists the version among those it supports speaks it', async (t) => {
-  const sent = fetched(t, () => discovered(['2025-11-25', MODERN_VERSION]))
+  // Asked as a health check is: a login it needs is not started for it.
+  const probes: unknown[] = []
+  const sent = fetched(t, () => {
+    probes.push(probing.getStore())
+    return discovered(['2025-11-25', MODERN_VERSION])
+  })
   const { logger, info } = logs()
   const speaks = remoteSpeaksModern(remote, logger)
   assert.equal(await speaks(), true)
+  assert.deepEqual(probes, [true])
   assert.deepEqual(info, ['The remote server speaks 2026-07-28'])
   const { headers, body } = sent[0].init
   assert.deepEqual(headers, {
@@ -465,6 +473,27 @@ test('the answer stands for a minute, and one question is asked at a time', asyn
   now += 1
   assert.equal(await speaks(), false)
   assert.equal(sent.length, 2)
+})
+
+test('a server that needs a login first is taken to speak it, and asked again next time', async (t) => {
+  let denied = true
+  const sent = fetched(t, () => {
+    if (denied)
+      throw new LoginDenialError({
+        reason: 'loginRequired',
+        message: 'sign in first',
+      })
+    return discovered(['2025-11-25'])
+  })
+  const { logger, info } = logs()
+  const speaks = remoteSpeaksModern(remote, logger, () => 1000)
+  assert.equal(await speaks(), true)
+  assert.deepEqual(info, [])
+  // Within the minute, and signed in: it says it does not.
+  denied = false
+  assert.equal(await speaks(), false)
+  assert.equal(sent.length, 2)
+  assert.deepEqual(info, ['The remote server does not speak 2026-07-28'])
 })
 
 test('a message that is no request, or an answer cut mid-event, is handled like any other', async (t) => {

@@ -43,9 +43,12 @@ import { openBrowser } from './openBrowser.js'
  * - `paste`: no browser is opened; the user opens the address anywhere and
  *   pastes back the one the browser ends at (the listener still takes it,
  *   if the browser is on this machine);
- * - `device`: the user enters a code on a page of the server's (RFC 8628).
+ * - `device`: the user enters a code on a page of the server's (RFC 8628);
+ * - `hosted`: the browser comes back to the gateway's own public page
+ *   (`redirectUrl`), which hands the answer over (`readAnswer`): the
+ *   per-user connect page. Nothing listens on this machine for it.
  */
-export type LoginMethod = 'browser' | 'paste' | 'device'
+export type LoginMethod = 'browser' | 'paste' | 'device' | 'hosted'
 
 /** Where the user is to sign in; it must be shown to them. */
 export interface LoginPrompt extends LoginFor {
@@ -83,13 +86,6 @@ export interface LoginFor {
   /** The gateway's user the grant is for (an id, never a token). */
   principal?: string
 }
-
-/**
- * What a library user's `onLogin` hook is told. Only `prompt` now; more
- * types will be added (a login completed, a refresh failed): ignore those
- * you do not know.
- */
-export type LoginEvent = { type: 'prompt' } & LoginPrompt
 
 export interface LoginContext {
   storage: OAuthStorage
@@ -129,7 +125,10 @@ export interface LoginContext {
    * Not called again for what it was already shown.
    */
   onPrompt(prompt: LoginPrompt): void | Promise<void>
-  /** paste: what the user pastes, the address the browser ended at. */
+  /**
+   * paste: what the user pastes, the address the browser ended at; hosted:
+   * the address the gateway's page was sent to.
+   */
   readAnswer?(signal: AbortSignal): Promise<string>
   /** browser: opens the address in a browser (by default, the system's). */
   openBrowser?(url: string): Promise<boolean>
@@ -149,7 +148,9 @@ export interface LoginResult {
  * Why a login did not complete:
  * - `denied`: the user (or the server for them) turned it down;
  * - `refused`: the server refused a request of the login's;
- * - `failed`: something could not be reached, stored or listened on;
+ * - `failed`: something could not be reached, stored or listened on, or
+ *   the server could not answer just then (a 5xx, 429, or its
+ *   `server_error` or `temporarily_unavailable`): it may pass;
  * - `expired`: the device code ran out before it was approved;
  * - `timeout`: nobody completed it in time (it can be resumed for a while);
  * - `cancelled`: stopped by the caller;
@@ -170,15 +171,22 @@ export type LoginFailure =
   | 'mismatch'
 
 export class OAuthLoginError extends Error {
+  /**
+   * The failure came back in the redirect, as the user's browser delivered
+   * it: whoever holds the sign-in could have written it.
+   */
+  readonly redirected: boolean
+
   constructor(
     readonly failure: LoginFailure,
     message: string,
     /** The server's own `error` code, as sent, if it sent one. */
     readonly serverError?: string,
-    options?: ErrorOptions,
+    options?: ErrorOptions & { redirected?: boolean },
   ) {
     super(message, options)
     this.name = 'OAuthLoginError'
+    this.redirected = options?.redirected ?? false
   }
 }
 
@@ -285,6 +293,14 @@ export async function login(context: LoginContext): Promise<LoginResult> {
       'unsupported',
       'Signing in without a browser needs somewhere to paste the address into',
     )
+  if (
+    context.method === 'hosted' &&
+    (!context.readAnswer || context.redirectUrl === undefined)
+  )
+    throw new OAuthLoginError(
+      'unsupported',
+      "Signing in through the gateway's own page needs that page's address, and what is sent to it",
+    )
   for (const name of Object.keys(context.authorizationParams ?? {}))
     if (RESERVED.has(name))
       throw new OAuthLoginError(
@@ -372,6 +388,20 @@ const promptFor = (
 const live = (kept: { value: unknown } | undefined) =>
   kept !== undefined && (kept.value as PendingValue).expiresAt > Date.now()
 
+// Whether a login kept asks the server what this one would: the same scope
+// and resource, of the same client where one is configured (one registered
+// or published is known only under the lock, where a resume compares it
+// too). How the user signs in is no part of it: a login another process
+// runs in the browser brings the grant a device login waits for. A resume
+// holds a kept login to this; one another process runs is shown only if it
+// holds, as one cut short that asked something else is no login this one
+// waits on.
+const asksAlike = (run: Run, pending: PendingValue) =>
+  pending.scope === run.context.scope &&
+  pending.resource === run.context.resource &&
+  (run.context.clientSettings.clientId === undefined ||
+    pending.clientId === run.context.clientSettings.clientId)
+
 // While another holds the login, shows the user what it waits for, as it
 // changes.
 function watchOthers(run: Run) {
@@ -379,8 +409,9 @@ function watchOthers(run: Run) {
   const watcher = { stop: () => void (stopped = true) }
   const look = async () => {
     const kept = await run.context.storage.read(run.pending)
-    if (stopped || !live(kept)) return
-    await show(run, promptFor(run, kept!.value as PendingValue, true, true))
+    const pending = kept?.value as PendingValue | undefined
+    if (stopped || !live(kept) || !asksAlike(run, pending!)) return
+    await show(run, promptFor(run, pending!, true, true))
   }
   void (async () => {
     for (;;) {
@@ -444,6 +475,10 @@ interface CodeFlow extends Flow {
 // (the answer is pasted back).
 type Listener = Callback & { listening: boolean }
 
+// What an authorization server answers the redirect with when it cannot
+// sign anyone in just then (RFC 6749 §4.1.2.1): the next login may work.
+const PASSING = new Set(['server_error', 'temporarily_unavailable'])
+
 async function codeLogin(run: Run): Promise<LoginResult> {
   const { context } = run
   const { server } = context
@@ -489,9 +524,14 @@ async function codeLogin(run: Run): Promise<LoginResult> {
       if (error !== null) {
         const said = describe(params.get('error_description'))
         throw new OAuthLoginError(
-          error === 'access_denied' ? 'denied' : 'refused',
+          error === 'access_denied'
+            ? 'denied'
+            : PASSING.has(error)
+              ? 'failed'
+              : 'refused',
           `The authorization server ${server.issuer} did not sign you in (${error}${said})`,
           error,
+          { redirected: true },
         )
       }
       // RFC 9207: an answer from another server (a mix-up) is refused.
@@ -506,6 +546,8 @@ async function codeLogin(run: Run): Promise<LoginResult> {
         throw new OAuthLoginError(
           'refused',
           `The sign-in came back from ${server.issuer} without a code`,
+          undefined,
+          { redirected: true },
         )
       return {
         grant_type: 'authorization_code',
@@ -711,7 +753,9 @@ async function listenAt(
   redirect: URL,
   state: string,
 ): Promise<Listener> {
-  if (!onThisMachine(redirect))
+  // A hosted login's answer goes to the gateway's own page, even on this
+  // machine, where its port is the gateway's.
+  if (!onThisMachine(redirect) || context.method === 'hosted')
     return {
       redirectUri: redirect.href,
       answer: new Promise(() => {}),
@@ -754,10 +798,15 @@ async function keptPorts(context: LoginContext) {
     .filter((port) => port !== undefined)
 }
 
-const codeNeeds = (context: LoginContext, redirectUri: string) => ({
+const codeNeeds = (
+  context: LoginContext,
+  redirectUri: string,
+): ClientNeeds => ({
   redirectUri,
   grantTypes: CODE_NEEDS,
   scope: context.scope,
+  // The gateway's public page is a web client's redirect, not a native one.
+  ...(context.method === 'hosted' && { applicationType: 'web' }),
 })
 
 // The parameters the authorization server sent back: through the listener,
@@ -826,8 +875,7 @@ async function deviceLogin(run: Run): Promise<LoginResult> {
   if (
     keptValue?.deviceCode &&
     keptValue.expiresAt > Date.now() &&
-    keptValue.scope === context.scope &&
-    keptValue.resource === context.resource &&
+    asksAlike(run, keptValue) &&
     keptValue.clientId === client.clientId
   )
     flow = {
@@ -972,12 +1020,14 @@ async function letGo(run: Run, flow: Flow) {
 // they are.
 function asLoginError(error: unknown) {
   if (error instanceof OAuthTokenError) {
+    // Busy or failing just then, whatever error it names: it may pass.
+    const passing =
+      error.failure === 'transient' ||
+      error.failure === 'unknown' ||
+      error.status === 429 ||
+      (error.status ?? 0) >= 500
     const failure: LoginFailure =
-      error.failure === 'denied'
-        ? 'denied'
-        : error.failure === 'transient' || error.failure === 'unknown'
-          ? 'failed'
-          : 'refused'
+      error.failure === 'denied' ? 'denied' : passing ? 'failed' : 'refused'
     return new OAuthLoginError(failure, error.message, error.serverError, {
       cause: error,
     })

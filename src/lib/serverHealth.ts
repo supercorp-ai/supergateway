@@ -58,9 +58,11 @@ export function probeServer(
         if ('method' in message || !('id' in message)) return
         const answered = waiting.get(String(message.id))
         if (!answered) return
-        if ('error' in message)
-          fail(`the server refused: ${message.error.message}`)
-        else answered()
+        if (!('error' in message)) answered()
+        // A server that signs in each user answered, asking for a token,
+        // which only a user's request is sent: it is up.
+        else if (forUsersOnly(message.error)) settle({ ok: true })
+        else fail(`the server refused: ${message.error.message}`)
       },
       nonJson: () => {},
       stderr: () => {},
@@ -97,6 +99,12 @@ export function probeServer(
     )
   })
 }
+
+// Whether an error is the denial of a request from no user, by a server
+// that signs in each user.
+const forUsersOnly = (error: { data?: unknown }) =>
+  (error.data as { supergateway?: { reason?: string } } | undefined)
+    ?.supergateway?.reason === 'userRequired'
 
 // fetch's own message is only "fetch failed"; why is in its cause.
 const describeError = (err: Error) =>

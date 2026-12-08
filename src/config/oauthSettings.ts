@@ -18,7 +18,19 @@ export interface OAuthSettings {
   clientPrivateKeyFile?: string
   tokenEndpointAuthMethod?:
     'none' | 'client_secret_basic' | 'client_secret_post' | 'private_key_jwt'
+  /**
+   * The client's metadata document (CIMD): its URL is the client_id. Where
+   * each user signs in (`tokenSharing: "user"`) at an https `baseUrl`, the
+   * gateway serves its own, at `<baseUrl>/.supergateway/client.json`, and
+   * signs users in as it unless this, `clientId` or `registration: "dcr"`
+   * is set.
+   */
   clientMetadataUrl?: string
+  /**
+   * How a client is had without `clientId`: `auto` (a metadata document
+   * where the authorization server takes one, else registered, RFC 7591),
+   * `cimd` or `dcr`.
+   */
   registration?: 'auto' | 'cimd' | 'dcr'
   /**
    * `authorization_code`: a user signs in. `client_credentials`: the client
@@ -28,9 +40,11 @@ export interface OAuthSettings {
   grant?: 'authorization_code' | 'client_credentials'
   /**
    * How the user signs in: `auto` (a browser where one opens, the address
-   * printed either way), `browser`, `paste` or `device`.
+   * printed either way), `browser`, `paste` or `device`; or `hosted`, the
+   * gateway's connect page, which a server that signs in each user
+   * (`tokenSharing: "user"`) always uses.
    */
-  loginMethod?: 'auto' | 'browser' | 'paste' | 'device'
+  loginMethod?: 'auto' | 'browser' | 'paste' | 'device' | 'hosted'
   scopes?: string | string[]
   authServerMetadataUrl?: string
   /**
@@ -53,7 +67,12 @@ export interface OAuthSettings {
   loginTimeout?: number
   /** ms a request waits for a login before it is answered without one. */
   loginWait?: number
-  tokenSharing?: 'shared'
+  /**
+   * Whose account the server is reached as, when `jwt` lets in several
+   * users: one for them all (`shared`), or each user's own (`user`), which
+   * each signs in to through the gateway's connect page.
+   */
+  tokenSharing?: 'shared' | 'user'
 }
 
 /** What was read, and what was wrong with it. */
@@ -327,7 +346,7 @@ const READERS: Record<string, Read> = {
   },
   registration: oneOf('auto', 'cimd', 'dcr'),
   grant: oneOf('authorization_code', 'client_credentials'),
-  loginMethod: oneOf('auto', 'browser', 'paste', 'device'),
+  loginMethod: oneOf('auto', 'browser', 'paste', 'device', 'hosted'),
   scopes: (value) => (value === '' ? value : textOrList(value)),
   authServerMetadataUrl: url(false),
   tokenUrl: url(false),
@@ -353,8 +372,19 @@ const READERS: Record<string, Read> = {
   callbackListen: textValue,
   loginTimeout: ms,
   loginWait: ms,
-  tokenSharing: oneOf('shared'),
+  tokenSharing: oneOf('shared', 'user'),
 }
+
+/**
+ * The settings that hold no secret: `--printConfig` shows these as written,
+ * and redacts any other field (`clientSecret`, `clientPrivateKey`, or one
+ * this version does not know, which may be a secret).
+ */
+export const PLAIN_SETTINGS = new Set(
+  Object.keys(READERS).filter(
+    (key) => key !== 'clientSecret' && key !== 'clientPrivateKey',
+  ),
+)
 
 const WANTED: Record<string, string> = {
   clientId: 'a string',
@@ -368,7 +398,7 @@ const WANTED: Record<string, string> = {
   registration: 'one of "auto", "cimd", "dcr"',
   grant:
     'one of "authorization_code", "client_credentials" (for a device login, set "loginMethod": "device")',
-  loginMethod: 'one of "auto", "browser", "paste", "device"',
+  loginMethod: 'one of "auto", "browser", "paste", "device", "hosted"',
   scopes: 'a string or a list of strings',
   authServerMetadataUrl: 'an http(s) URL',
   tokenUrl: 'an http(s) URL',
@@ -382,6 +412,5 @@ const WANTED: Record<string, string> = {
   callbackListen: 'an address',
   loginTimeout: 'a positive number of ms',
   loginWait: 'a positive number of ms',
-  tokenSharing:
-    '"shared" (per-user tokens, "user", are not supported in this version)',
+  tokenSharing: 'one of "shared", "user"',
 }

@@ -5,6 +5,7 @@ import {
   LOGIN_WAIT,
   LoginDenialError,
   type LoginDenial,
+  type LoginCode,
   type LoginEvent,
   type LoginStatus,
 } from './loginDenial.js'
@@ -35,15 +36,16 @@ import {
   login,
   loginScope,
   OAuthLoginError,
+  PEEK,
   type LoginContext,
   type LoginMethod,
   type LoginPrompt,
 } from './oauthLogin.js'
 import {
-  defaultOAuthDir,
+  tokenDirOf,
   FileOAuthStorage,
-  OAuthConflictError,
   OAuthStorageError,
+  racing,
   type OAuthRecord,
   type OAuthStorage,
   type Stored,
@@ -58,6 +60,7 @@ import {
 import { LockBusyError } from './fileLock.js'
 import { busy, OAuthBusyError, OAuthHttpError } from './oauthHttp.js'
 import { probing } from './serverHealth.js'
+import type { Connect, LoginChallenge, Started } from './connectPage.js'
 import type { Fetch } from './upstreamFetch.js'
 import { redactUrl } from './urlCredentials.js'
 
@@ -77,12 +80,17 @@ export interface UpstreamAuthOptions {
   onLogin?: (event: LoginEvent) => void
   /** The Node version; OAuth needs 20 or later. */
   node?: string
+  /**
+   * With `tokenSharing: "user"`: the user whose grant this is (their
+   * principal id, and their token's issuer); none for a request from no
+   * user, which is refused.
+   */
+  user?: { id: string; issuer: string }
+  /** With `tokenSharing: "user"`: the connect page users sign in through. */
+  connect?: Connect
 }
 
-interface Challenge {
-  status: number
-  resourceMetadata?: string
-  scope?: string
+interface Challenge extends LoginChallenge {
   error?: string
 }
 
@@ -90,6 +98,10 @@ interface Challenge {
 interface Running {
   done: Promise<void>
   prompt?: LoginPrompt
+  /** The first prompt; undefined if the login completed without one. */
+  prompted: Promise<LoginPrompt | undefined>
+  /** Settles `prompted`. */
+  told(prompt: LoginPrompt): void
 }
 
 /** How `supergateway login` signs in, beside what is configured. */
@@ -141,6 +153,11 @@ export interface LoggedOut {
  *
  * With `"grant": "client_credentials"` the client is its own account: no one
  * signs in, and a token is asked for whenever one is needed.
+ *
+ * With `tokenSharing: "user"`, there is one for each user (`user`), with
+ * that user's grant; a request is never made with anyone else's. A login
+ * is not started by a request, which is answered with a link to the
+ * connect page: the user starts it there, once they proved who they are.
  */
 export class UpstreamAuth {
   private readonly storage: OAuthStorage
@@ -149,8 +166,9 @@ export class UpstreamAuth {
   private readonly pasteProblem: string[] = []
   private found?: Promise<Discovered>
   private running?: Running
-  // A login that failed in a way that a new one would only repeat.
-  private lasting?: LoginDenial
+  // A login that failed in a way that a new one would only repeat (with
+  // `tokenSharing: "user"`, the server's: see serverFailures).
+  private failedFor?: LoginDenial
   private opened = 0
   // The login whose tokens the server refused: tried again only once
   // another login replaces it.
@@ -161,9 +179,18 @@ export class UpstreamAuth {
   private current?: string
   private expiresAt?: number
   private refreshing = 0
+  // What the server last asked for: what a login from the connect page
+  // asks for too.
+  private challenge?: Challenge
+  private readonly perUser: boolean
+  // The user was sent their link, and has sent no working token since.
+  private linked = false
+  // Why the user's last sign-in failed, for them alone: said with their
+  // next link, until a login of theirs starts again.
+  private lastFailed?: string
   // For status(): why a login is needed, the resource (once the server
   // has said), and the client's way in.
-  private reason?: string
+  private code?: LoginCode
   private resource?: string
   private registration?: LoginStatus['registration']
   // Getting a token failed for now: not tried before this (ms).
@@ -178,13 +205,9 @@ export class UpstreamAuth {
   constructor(private readonly options: UpstreamAuthOptions) {
     const { oauth, headers } = options
     this.storage =
-      options.storage ??
-      new FileOAuthStorage(
-        oauth.tokenDir ??
-          process.env.SUPERGATEWAY_TOKEN_DIR ??
-          defaultOAuthDir(),
-      )
+      options.storage ?? new FileOAuthStorage(tokenDirOf(oauth.tokenDir))
     this.problems = [...oauth.problems]
+    this.perUser = oauth.settings.tokenSharing === 'user'
     const major = Number((options.node ?? process.versions.node).split('.')[0])
     if (major < 20)
       this.problems.push('Signing in to a server needs Node 20 or later')
@@ -250,10 +273,20 @@ export class UpstreamAuth {
   ) {
     const problems = [...this.problems, ...this.pasteProblem]
     if (problems.length) {
-      this.lasting = this.denial('loginFailed', problems.join('; ')).denial
-      this.reason = 'loginFailed'
+      this.failedFor = this.denial('loginFailed', problems.join('; ')).denial
+      this.code = 'loginFailed'
     }
-    if (this.lasting) throw new LoginDenialError(this.lasting)
+    // What no sign-in mends is said first: a request from a user would
+    // fail the same.
+    const lasting = this.lasting
+    if (lasting) throw new LoginDenialError(lasting)
+    // Each user's own grant, and no one's for a request from no user (an
+    // API key's, a health check's).
+    if (this.perUser && !this.options.user)
+      throw this.denial(
+        'userRequired',
+        'each user signs in to it with their own account ("tokenSharing": "user"), and this request is from no user (no access token, an API key, or a token a service got for itself): send it with a user\'s access token that "jwt" accepts',
+      )
     // Not found for now (a server down, or busy): as a server that cannot
     // be reached is, the request fails as it is. Asked again by the next.
     // The server asked all the same: with no token, and nothing kept for
@@ -263,11 +296,15 @@ export class UpstreamAuth {
         if (!mayPass(error)) throw this.failure(error)
         // (Never with a token in use: it was had once the server was found,
         // and what was found is kept.)
-        if (!(await this.anyKept())) this.reason = 'notLoggedIn'
+        if (!(await this.anyKept())) this.code = 'notLoggedIn'
         throw error
       },
     )
+    this.challenge = challenge
     if (this.isClient) return this.clientNext(found, challenge, sent)
+    // Why a login is needed: said by this request's denial, and by status()
+    // until a token is given.
+    let code: LoginCode = 'scopeRequired'
     if (challenge.status === 401) {
       const grant = await this.grant(found)
       if (sent !== undefined && loginOf(grant) === this.rejected)
@@ -276,17 +313,20 @@ export class UpstreamAuth {
       try {
         const token = await accessToken(await this.context(), sent)
         if (token !== sent) return await this.using(token)
+        // Refreshed, the very token the server refused: refused to refresh.
+        code = 'refreshRefused'
       } catch (error) {
         if (!(error instanceof LoginRequiredError)) throw this.failed(error)
-        this.reason = error.code
+        code = error.code
       } finally {
         this.refreshing--
       }
-    } else this.reason = 'scopeRequired'
+    }
+    this.code = code
     // A health check is told, and starts nothing.
     if (probing.getStore())
-      throw this.loginRequired(found, this.running?.prompt)
-    return this.afterLogin(found, challenge, signal)
+      throw this.loginRequired(found, code, this.running?.prompt)
+    return this.afterLogin(found, challenge, code, signal)
   }
 
   // A client that is its own account asks for a new token, unless asking
@@ -302,6 +342,7 @@ export class UpstreamAuth {
         'loginFailed',
         `${redactUrl(this.options.url)} wants the scopes ${challenge.scope ?? '(not named)'} for this, which the client was not granted: add them to "scopes"`,
         found,
+        'scopeRequired',
       )
     if (
       sent !== undefined &&
@@ -313,6 +354,7 @@ export class UpstreamAuth {
         'loginFailed',
         `Getting a token is paused until ${new Date(this.retryAt!).toISOString()} after it failed: ${this.failedWith}`,
         found,
+        'tokenRequestFailed',
       )
     return this.ownToken(sent)
   }
@@ -340,7 +382,10 @@ export class UpstreamAuth {
             : pauseAfterRefusal(this.failures))
         this.failedWith = error.message
       }
-      throw this.failure(error)
+      throw this.failure(
+        error,
+        error instanceof OAuthTokenError ? 'tokenRequestFailed' : undefined,
+      )
     }
   }
 
@@ -351,25 +396,63 @@ export class UpstreamAuth {
 
   // The token sent from now on; its expiry is read once per token.
   private async using(token: string) {
+    this.linked = false
     if (token !== this.current) {
       this.current = token
       const grant = await this.grant(await this.found!)
       this.expiresAt = grant?.expiresAt
+      const { settings } = this.options.oauth
       this.registration =
-        grant && registeredBy(this.options.oauth.settings, grant.clientId)
+        grant &&
+        registeredBy(
+          {
+            clientId: settings.clientId,
+            clientMetadataUrl: this.clientDocument(),
+          },
+          grant.clientId,
+        )
     }
     this.retryAt = undefined
     this.failedWith = undefined
-    this.reason = undefined
+    this.code = undefined
     return token
   }
 
-  // A failure to get a token, as a denial. One that paused refreshing is
-  // said in status() until the pause ends.
+  // A failure another login would only repeat. A user's view shares the
+  // server's, of the gateway's configuration, kept for all.
+  private get lasting() {
+    return (
+      (this.perUser ? serverFailures.get(this.options.oauth) : undefined) ??
+      this.failedFor
+    )
+  }
+
+  /** Whether a login runs here now: what is kept for it can't go. */
+  busy() {
+    return this.running !== undefined
+  }
+
+  /**
+   * The user's login, from the connect page, in whichever process it
+   * reached: the server's metadata found from what it asked for, if this
+   * process has not asked it yet. The one under way, or a new one; none if
+   * they are signed in already (in another tab, say).
+   */
+  async connectLogin(challenge: LoginChallenge): Promise<Started> {
+    const found = await this.discovered(challenge)
+    // What the server asked this process last, if it did, is the latest.
+    this.challenge ??= challenge
+    return this.hosted(found)
+  }
+
+  // A failure to refresh, as a denial (a client that is its own account
+  // asks for its token in ownToken). One that paused refreshing is said in
+  // status() until the pause ends.
   private failed(error: unknown) {
     const retryAt = error instanceof OAuthTokenError ? error.retryAt : undefined
-    if (retryAt !== undefined) this.retryAt = retryAt
-    return this.failure(error)
+    if (retryAt === undefined) return this.failure(error)
+    this.retryAt = retryAt
+    return this.failure(error, 'refreshFailed')
   }
 
   /** Where signing in stands: from what this gateway knows, never asked. */
@@ -379,7 +462,7 @@ export class UpstreamAuth {
       ...(this.registration && { registration: this.registration }),
     }
     // Why a login is needed: said only beside a state that needs one.
-    const why = this.reason === undefined ? {} : { reason: this.reason }
+    const why = this.code === undefined ? {} : { code: this.code }
     const prompt = this.running?.prompt
     if (this.running)
       return {
@@ -391,19 +474,22 @@ export class UpstreamAuth {
           ...(prompt.userCode && { userCode: prompt.userCode }),
         }),
       }
-    if (this.lasting)
+    const lasting = this.lasting
+    if (lasting)
       return {
         state: 'loginRequired',
         ...known,
         ...why,
-        error: this.lasting.message,
+        error: lasting.message,
       }
+    // Sent their link: until they sign in.
+    if (this.linked) return { state: 'loginRequired', ...known, ...why }
     // Until another login brings another token.
     if (this.refused && this.refused.token === this.current)
       return {
         state: 'loginRequired',
         ...known,
-        reason: 'tokenRejected',
+        code: 'tokenRejected',
         error: this.refused.message,
       }
     if (this.refreshing) return { state: 'refreshing', ...known }
@@ -411,14 +497,14 @@ export class UpstreamAuth {
       return {
         state: 'paused',
         ...known,
-        reason: this.isClient ? 'tokenRequestFailed' : 'refreshFailed',
+        code: this.isClient ? 'tokenRequestFailed' : 'refreshFailed',
         ...(this.failedWith !== undefined && { error: this.failedWith }),
         retryAt: new Date(this.retryAt!).toISOString(),
       }
     // The last request could not be given a token (a health check starts
     // no login): someone has to sign in, or mend what failed.
-    if (this.reason !== undefined)
-      return { state: 'loginRequired', ...known, reason: this.reason }
+    if (this.code !== undefined)
+      return { state: 'loginRequired', ...known, code: this.code }
     // Not asked yet: nothing is needed.
     if (this.current === undefined) return { state: 'none', ...known }
     return {
@@ -430,13 +516,22 @@ export class UpstreamAuth {
     }
   }
 
-  // A login, waited for up to `loginWait`.
+  // A login, waited for up to `loginWait`. A user's is started from the
+  // connect page, never here: one under way is waited for, and without
+  // one, the request is answered with the user's link.
   private async afterLogin(
     found: Discovered,
     challenge: Challenge,
+    code: LoginCode,
     signal: AbortSignal | undefined,
   ) {
-    const running = this.login(found, challenge)
+    // A user's login under way in another process: its grant is waited
+    // for in the store.
+    if (this.perUser && !this.running) {
+      if (await this.signedInElsewhere(found, signal)) return this.afterSignIn()
+      throw await this.linkDenial(found, code)
+    }
+    const running = this.running ?? this.login(found, challenge)
     const wait = this.options.oauth.settings.loginWait ?? LOGIN_WAIT
     let timer: NodeJS.Timeout | undefined
     let stop: (() => void) | undefined
@@ -460,7 +555,14 @@ export class UpstreamAuth {
       clearTimeout(timer)
       signal?.removeEventListener('abort', stop!)
     })
-    if (!waited) throw this.loginRequired(found, running.prompt)
+    if (!waited)
+      throw this.perUser
+        ? await this.linkDenial(found, code)
+        : this.loginRequired(found, code, running.prompt)
+    return this.afterSignIn()
+  }
+
+  private async afterSignIn() {
     try {
       return await this.using(await accessToken(await this.context()))
     } catch (error) {
@@ -468,11 +570,52 @@ export class UpstreamAuth {
     }
   }
 
+  // Whether the user's login, under way through the connect page in
+  // another process, brought a grant within `loginWait`: looked for in the
+  // store each PEEK, until it does, or that login ends or stops waiting.
+  private async signedInElsewhere(
+    found: Discovered,
+    signal: AbortSignal | undefined,
+  ) {
+    const { connect, user, oauth } = this.options
+    const until = await connect!.underWay(user!.id)
+    if (until === undefined) return false
+    const before = loginOf(await this.grant(found))
+    const end = Math.min(
+      Date.now() + (oauth.settings.loginWait ?? LOGIN_WAIT),
+      until,
+    )
+    const signedIn = async () => {
+      const grant = await this.grant(found)
+      return (
+        grant !== undefined && !grant.loginRequired && loginOf(grant) !== before
+      )
+    }
+    for (;;) {
+      const left = end - Date.now()
+      if (left <= 0) return false
+      await pause(Math.min(PEEK, left), signal)
+      if (await signedIn()) return true
+      // Ended, the grant written first: one more look settles it.
+      if ((await connect!.underWay(user!.id)) === undefined) return signedIn()
+    }
+  }
+
   // The login under way, or a new one. It goes on after requests stop
   // waiting for it, and its outcome is kept for the next.
   private login(found: Discovered, challenge: Challenge): Running {
     if (this.running) return this.running
-    const running: Running = { done: Promise.resolve() }
+    this.lastFailed = undefined
+    let prompted!: (prompt: LoginPrompt | undefined) => void
+    let failed!: (error: unknown) => void
+    const running: Running = {
+      done: Promise.resolve(),
+      prompted: new Promise((resolve, reject) => {
+        prompted = resolve
+        failed = reject
+      }),
+      told: (prompt) => prompted(prompt),
+    }
     running.done = this.signIn(found, challenge, running)
       .then(() => {
         this.opened = 0
@@ -480,8 +623,12 @@ export class UpstreamAuth {
       .finally(() => {
         this.running = undefined
       })
-    // A request that stopped waiting must not leave it unhandled.
+    // Settled by the first prompt, if the login ends without one.
+    running.done.then(() => prompted(undefined), failed)
+    // A request that stopped waiting must not leave it unhandled, nor a
+    // login nobody started from the connect page.
     running.done.catch(() => {})
+    running.prompted.catch(() => {})
     this.running = running
     return running
   }
@@ -492,25 +639,54 @@ export class UpstreamAuth {
     running: Running,
   ) {
     const { settings } = this.options.oauth
+    const { user, connect } = this.options
     try {
       await login({
         ...(await this.loginContext(found, challenge)),
-        method: settings.loginMethod === 'device' ? 'device' : 'browser',
+        // A user's comes back to the connect page.
+        method: user
+          ? 'hosted'
+          : settings.loginMethod === 'device'
+            ? 'device'
+            : 'browser',
         onPrompt: (prompt) => {
           running.prompt = prompt
-          this.show(prompt)
+          running.told(prompt)
+          // A user's is where the connect page sends their browser, and
+          // shown nowhere else.
+          if (!user) this.show(prompt)
         },
+        ...(user && {
+          readAnswer: (signal: AbortSignal) =>
+            connect!.answer(stateOf(running.prompt!.url), signal),
+        }),
         openBrowser: (url) => this.open(url),
       })
     } catch (error) {
       // Refused, or not possible with this server: another login would
-      // only repeat it. Anything else may go next time.
-      if (
+      // only repeat it. Anything else may go next time, and so may what
+      // came back in the redirect: any client given the address could have
+      // written that. A user's login fails for them alone, said with their
+      // next link, unless the gateway's configuration failed it: that is
+      // the server's, for every user.
+      if (error instanceof OAuthLoginError && !this.perUser) {
+        if (
+          !error.redirected &&
+          (error.failure === 'refused' || error.failure === 'unsupported')
+        )
+          this.failedFor = this.failure(error).denial
+      } else if (
         error instanceof OAuthLoginError &&
-        (error.failure === 'refused' || error.failure === 'unsupported')
-      ) {
-        this.lasting = this.failure(error).denial
-      }
+        configuration(error, settings.clientId !== undefined)
+      )
+        serverFailures.set(
+          this.options.oauth,
+          this.denial(
+            'loginFailed',
+            `signing in fails for every user, as the gateway is configured: ${error.message}`,
+          ).denial,
+        )
+      else if (this.perUser) this.lastFailed = (error as Error).message
       throw error
     }
   }
@@ -521,13 +697,14 @@ export class UpstreamAuth {
     challenge: Challenge,
   ): Promise<Omit<LoginContext, 'method' | 'onPrompt'>> {
     const { settings, server } = this.options.oauth
+    const { user, connect } = this.options
     const grant = await this.grant(found)
     return {
       storage: this.storage,
       record: this.record(found),
       server: found.authServer,
       clientSettings: await this.clientSettings(),
-      for: { server },
+      for: { server, ...(user && { principal: user.id }) },
       resource: found.resource,
       scope: loginScope({
         // A step-up asks for what the server said it needs, too.
@@ -540,7 +717,7 @@ export class UpstreamAuth {
         serverScopes: found.authServer.scopesSupported,
         granted: grant?.scope,
       }),
-      redirectUrl: settings.redirectUrl,
+      redirectUrl: user ? connect!.redirectUri : settings.redirectUrl,
       callbackPort: settings.callbackPort,
       callbackHost: settings.callbackHost,
       callbackListen: settings.callbackListen,
@@ -557,6 +734,7 @@ export class UpstreamAuth {
    * A client that is its own account gets a new token.
    */
   async loginNow(how: CommandLogin): Promise<LoggedIn> {
+    if (this.perUser) throw new OAuthLoginError('unsupported', this.ownEach())
     if (this.problems.length)
       throw new OAuthLoginError('unsupported', this.problems.join('; '))
     const found = await this.foundFor(how)
@@ -595,6 +773,8 @@ export class UpstreamAuth {
    * it is stopped, or the store fails.
    */
   async logout(how: Probe): Promise<LoggedOut> {
+    // Its users' logins are theirs: none is the gateway's to remove.
+    if (this.perUser) return { removed: 0, warnings: [this.ownEach()] }
     let found: Discovered
     try {
       found = await this.foundFor(how)
@@ -632,6 +812,12 @@ export class UpstreamAuth {
       if (out.removed) removed++
     }
     return { removed, warnings }
+  }
+
+  // Why `supergateway login` and `logout` leave a server that signs in
+  // each user alone.
+  private ownEach() {
+    return `${this.options.oauth.server} signs in each user with their own account ("tokenSharing": "user"), through the gateway's connect page: supergateway login and logout are for the gateway's own`
   }
 
   // Whether a grant may be kept for this server, found without asking
@@ -712,7 +898,10 @@ export class UpstreamAuth {
   private show(prompt: LoginPrompt) {
     const { logger, oauth, onLogin } = this.options
     onLogin?.({
+      type: 'prompt',
       server: oauth.server,
+      issuer: prompt.issuer,
+      ...(prompt.resource && { resource: prompt.resource }),
       url: prompt.verificationUriComplete ?? prompt.url,
       ...(prompt.userCode && {
         userCode: prompt.userCode,
@@ -793,7 +982,7 @@ export class UpstreamAuth {
     return {
       kind: 'grant',
       key: {
-        principal: 'local',
+        principal: this.options.user?.id ?? 'local',
         issuer: issuerKey(found.authServer.issuer),
         resource: found.resourceId,
         ...(this.isClient && {
@@ -854,10 +1043,26 @@ export class UpstreamAuth {
           : (await readFile(settings.clientSecretFile, 'utf8')).trim()),
       ...(privateKey && { privateKey }),
       authMethod: settings.tokenEndpointAuthMethod,
-      clientMetadataUrl: settings.clientMetadataUrl,
+      clientMetadataUrl: this.clientDocument(),
       registration: settings.registration,
       warn: (message) => this.options.logger.error(message),
     }
+  }
+
+  // The client metadata document configured; else the gateway's own, at its
+  // https baseUrl: the client users sign in as, where their server signs in each user (only
+  // those are given the connect page) and no client is configured, nor
+  // registering insisted on. Taken only where the authorization server
+  // takes documents (clientFor); else the client is registered, as ever.
+  // Not in `requested()`: a grant names the client it was issued to, and
+  // is refreshed as that one (grantClient), whatever the baseUrl is now.
+  private clientDocument() {
+    const { settings } = this.options.oauth
+    if (settings.clientMetadataUrl !== undefined)
+      return settings.clientMetadataUrl
+    return settings.clientId === undefined && settings.registration !== 'dcr'
+      ? this.options.connect?.clientMetadataUrl
+      : undefined
   }
 
   private requested(): GrantRequest {
@@ -890,7 +1095,76 @@ export class UpstreamAuth {
     )
   }
 
-  private loginRequired(found: Discovered, prompt?: LoginPrompt) {
+  // A user's denial: their link to the connect page, the same until it is
+  // used or expires. A new one is told to the library's `onLogin` too.
+  private async linkDenial(found: Discovered, code: LoginCode) {
+    const { oauth, connect, onLogin, logger } = this.options
+    const user = this.options.user!
+    const issuer = found.authServer.issuer
+    const { status, resourceMetadata, scope } = this.challenge!
+    let link
+    try {
+      link = await connect!.link({
+        principal: user,
+        issuer,
+        challenge: { status, resourceMetadata, scope },
+      })
+    } catch (error) {
+      throw this.failure(error)
+    }
+    const expiresAt = new Date(link.expiresAt).toISOString()
+    this.linked = true
+    if (link.fresh) {
+      logger.info(
+        `${oauth.server}: a user needs to sign in to ${issuer}; their client is sent a link to the connect page`,
+      )
+      onLogin?.({
+        type: 'prompt',
+        server: oauth.server,
+        issuer,
+        ...(found.resource && { resource: found.resource }),
+        url: link.url,
+        expiresAt,
+        principal: user.id,
+      })
+    }
+    const failed = this.lastFailed
+      ? ` (your last sign-in failed: ${this.lastFailed})`
+      : ''
+    return new LoginDenialError({
+      reason: 'loginRequired',
+      code,
+      message: `Login required${failed}: sign in to ${issuer} for ${oauth.server} with your own account: open ${link.url}`,
+      url: link.url,
+      expiresAt,
+      server: oauth.server,
+      issuer,
+      ...(found.resource && { resource: found.resource }),
+    })
+  }
+
+  private async hosted(found: Discovered): Promise<Started> {
+    if (!this.running)
+      try {
+        await accessToken(await this.context())
+        return { connected: true }
+      } catch (error) {
+        if (!(error instanceof LoginRequiredError)) throw error
+      }
+    // A request asked first: its challenge is kept.
+    const running = this.login(found, this.challenge!)
+    const prompt = await running.prompted
+    if (!prompt) return { connected: true }
+    // Its browser comes back to that process's page, not this one's.
+    if (prompt.runByAnother) return { elsewhere: true }
+    return { url: prompt.url, done: running.done, expiresAt: prompt.expiresAt }
+  }
+
+  private loginRequired(
+    found: Discovered,
+    code: LoginCode,
+    prompt?: LoginPrompt,
+  ) {
     const where = prompt
       ? prompt.userCode
         ? `open ${prompt.url} and enter ${prompt.userCode}`
@@ -900,6 +1174,7 @@ export class UpstreamAuth {
         : "a client's request starts the login"
     return new LoginDenialError({
       reason: 'loginRequired',
+      code,
       message: `Login required: sign in to ${found.authServer.issuer} for ${this.options.oauth.server}: ${where}`,
       ...(prompt && {
         url: prompt.verificationUriComplete ?? prompt.url,
@@ -912,13 +1187,17 @@ export class UpstreamAuth {
     })
   }
 
+  // A denial no login mends (one that needs a login is loginRequired's or
+  // linkDenial's); its code, unless said, the category's own.
   private denial(
-    reason: LoginDenial['reason'],
+    reason: Exclude<LoginDenial['reason'], 'loginRequired'>,
     message: string,
     found?: Discovered,
+    code: LoginCode = reason,
   ) {
     return new LoginDenialError({
       reason,
+      code,
       message: `${this.options.oauth.server}: ${message}`,
       server: this.options.oauth.server,
       ...(found && { issuer: found.authServer.issuer }),
@@ -929,14 +1208,22 @@ export class UpstreamAuth {
   // Anything that stopped a sign-in, as the denial a client is given.
   // Everything here throws Errors, never a denial: the store, discovery,
   // the login.
-  private failure(error: unknown): LoginDenialError {
+  // `code`, if it failed for now: why, else `unavailable`.
+  private failure(error: unknown, code?: LoginCode): LoginDenialError {
     const { message } = error as Error
     // Said by status() until a token is given; one that may pass (a server
     // down, or busy, the store held up) needs nobody, and is not.
-    if (!mayPass(error)) this.reason = 'loginFailed'
+    const passing = mayPass(error)
+    if (!passing) this.code = 'loginFailed'
+    const why = passing ? (code ?? 'unavailable') : 'loginFailed'
     if (error instanceof OAuthStorageError)
-      return this.denial('loginFailed', `the token store: ${message}`)
-    const failed = this.denial('loginFailed', message)
+      return this.denial(
+        'loginFailed',
+        `the token store: ${message}`,
+        undefined,
+        why,
+      )
+    const failed = this.denial('loginFailed', message, undefined, why)
     // A key that cannot be read or sign is the configuration's: asking again
     // cannot mend one given inline, so it is said until a restart. A key
     // file is read again at the next request, and may be mended meanwhile.
@@ -944,7 +1231,7 @@ export class UpstreamAuth {
       error instanceof ClientKeyError &&
       this.options.oauth.settings.clientPrivateKeyFile === undefined
     ) {
-      this.lasting = failed.denial
+      this.failedFor = failed.denial
     }
     return failed
   }
@@ -955,10 +1242,12 @@ export class UpstreamAuth {
  * `local`): the grants, then the logins under way, each as the record it is
  * read and removed by.
  */
-export async function localLogins(storage: OAuthStorage) {
-  const local = { principal: 'local' }
-  const grants = await storage.list('grant', local)
-  const pending = await storage.list('pending', local)
+export const localLogins = (storage: OAuthStorage) => loginsOf(storage, 'local')
+
+/** The logins kept for `principal`: grants, and logins under way. */
+export async function loginsOf(storage: OAuthStorage, principal: string) {
+  const grants = await storage.list('grant', { principal })
+  const pending = await storage.list('pending', { principal })
   return [
     ...grants.map((one) => ({ ...one, kind: 'grant' as const })),
     ...pending.map((one) => ({ ...one, kind: 'pending' as const })),
@@ -986,8 +1275,9 @@ export async function signOut(
 ) {
   const warnings: string[] = []
   const read: GrantValue[] = []
-  const take = async (): Promise<boolean> => {
-    for (let attempt = 0; ; attempt++) {
+  // Written meanwhile: read again, and decided on.
+  const take = () =>
+    racing(async (): Promise<boolean> => {
       let kept: Stored | undefined
       try {
         kept = await storage.read(record)
@@ -1008,15 +1298,9 @@ export async function signOut(
         return true
       }
       read.push(value)
-      try {
-        await storage.remove(record, kept.generation)
-        return true
-      } catch (error) {
-        // Written meanwhile: read again, and decided on.
-        if (!(error instanceof OAuthConflictError) || attempt === 4) throw error
-      }
-    }
-  }
+      await storage.remove(record, kept.generation)
+      return true
+    })
   // A login under way is held for as long as it waits: not waited for, and
   // holds no tokens.
   if (record.kind !== 'grant') return { removed: await take(), warnings }
@@ -1088,17 +1372,68 @@ export const pauseAfterRefusal = (failures: number) =>
 /**
  * Whether a failure may pass by itself, with nothing mended and nobody
  * signing in: a server that could not be reached, or could not answer now
- * (5xx, 429), or a store held up by another holder.
+ * (5xx, 429), or a store held up by another holder; a login that failed
+ * for one of these.
  */
-export const mayPass = (error: unknown) =>
+export const mayPass = (error: unknown): boolean =>
   (error instanceof OAuthHttpError && error.unreachable) ||
   error instanceof OAuthBusyError ||
   error instanceof LockBusyError ||
-  (error instanceof OAuthTokenError && forNow(error.failure))
+  (error instanceof OAuthTokenError && forNow(error.failure)) ||
+  (error instanceof OAuthLoginError && mayPass(error.cause))
 
 // A failure that may pass: the server could not be reached, or answer.
 const forNow = (failure: TokenFailure) =>
   failure === 'transient' || failure === 'unknown'
+
+// With `tokenSharing: "user"`, each server's login failure that another
+// would only repeat for any user: the gateway's configuration (its client,
+// its scopes), not one user's sign-in. By the server's settings, so a
+// reload that changes them starts over.
+const serverFailures = new WeakMap<EntryOAuth, LoginDenial>()
+
+// The authorization server's errors that are about the gateway's client or
+// what it asks for, not the user (RFC 6749 §4.1.2.1, §5.2).
+const CONFIGURATION = new Set([
+  'invalid_client',
+  'unauthorized_client',
+  'unsupported_response_type',
+  'unsupported_grant_type',
+  'invalid_scope',
+])
+
+// Whether the gateway's configuration failed a login, as its settings, the
+// server's metadata, or the server's own answer to the gateway proved it:
+// never what came back in the redirect (whoever holds the sign-in could
+// have written that), nor what may pass (`failed`). `invalid_client` is
+// only for a client the operator set (`clientId`): one the gateway
+// registered is forgotten then, and the next login registers again.
+const configuration = (error: OAuthLoginError, clientSet: boolean) =>
+  !error.redirected &&
+  (error.failure === 'unsupported' ||
+    (error.failure === 'refused' &&
+      error.serverError !== undefined &&
+      CONFIGURATION.has(error.serverError) &&
+      (clientSet || error.serverError !== 'invalid_client')))
+
+// Waits `ms`; rejected with the reason once `signal` aborts.
+const pause = (ms: number, signal: AbortSignal | undefined) =>
+  new Promise<void>((resolve, reject) => {
+    const stop = () => {
+      clearTimeout(timer)
+      reject(signal!.reason)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', stop)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', stop, { once: true })
+    if (signal?.aborted) stop()
+  })
+
+// The state an authorization request sends: every one the gateway makes
+// has one.
+const stateOf = (url: string) => new URL(url).searchParams.get('state')!
 
 // Which login a grant is from: its time, or 0 for one from before that was
 // kept.

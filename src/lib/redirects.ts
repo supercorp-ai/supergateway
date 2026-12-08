@@ -1,8 +1,11 @@
 import type { Logger } from '../types.js'
 import type { RemoteServer } from './upstreamPeer.js'
 import { type RemoteSend, upstreamFetch } from './upstreamFetch.js'
-import type { LoginStatus } from './loginDenial.js'
+import type { LoginStatus, UserLoginCounts } from './loginDenial.js'
 import type { ServerSource } from './serverSource.js'
+import type { Principal } from './principal.js'
+import type { LoginChallenge } from './connectPage.js'
+import { userViews } from './userViews.js'
 
 /**
  * `fetch` for a remote server, following its redirects without handing its
@@ -123,14 +126,81 @@ export const remoteFetch = (remote: RemoteServer, logger: Logger) => {
         oauth: remote.oauth,
         // Read when told: the hooks are bound after the server is.
         onLogin: (event) => remote.onLogin?.(event),
+        user: remote.user,
+        connect: remote.connect,
       })),
     )
   return send
 }
 
-/** Where signing in to a remote server with `oauth` stands. */
-export const remoteLogin = (remote: RemoteServer): LoginStatus =>
-  byRemote.get(remote)?.login!() ?? { state: 'none' }
+/** Whether each user signs in to a remote server with their own account. */
+export const signsInEachUser = (remote: RemoteServer) =>
+  remote.oauth?.settings.tokenSharing === 'user'
+
+/**
+ * A remote server as `principal` reaches it: for one that signs in each
+ * user, that user's view of it, with their own grant (the same view while
+ * it is kept, so it signs in once: see UserViews); any other is itself, as
+ * is one reached by no user, or by a service (a token a client got for
+ * itself), which sends no one's grant.
+ */
+export function remoteFor(
+  remote: RemoteServer,
+  principal: (Pick<Principal, 'id' | 'issuer'> & { type?: string }) | undefined,
+): RemoteServer {
+  // A view is already one user's.
+  if (
+    !principal ||
+    principal.type === 'service' ||
+    !signsInEachUser(remote) ||
+    remote.user
+  )
+    return remote
+  return userViews().of(
+    principal.id,
+    remote,
+    (): RemoteServer => ({
+      ...remote,
+      user: { id: principal.id, issuer: principal.issuer },
+    }),
+    // A login of theirs running here keeps it.
+    (view) => byRemote.get(view)?.busy!() ?? false,
+  )
+}
+
+/**
+ * Starts `user`'s login to a server that signs in each user, from the
+ * connect page, in this process: through their view of it.
+ */
+export const remoteConnect = (
+  remote: RemoteServer,
+  user: { id: string; issuer: string },
+  challenge: LoginChallenge,
+  logger: Logger,
+) => remoteFetch(remoteFor(remote, user), logger).connect!(challenge)
+
+/**
+ * Where signing in to a remote server with `oauth` stands. For one that
+ * signs in each user, how many of the users the gateway currently tracks
+ * stand where: never who.
+ */
+export const remoteLogin = (remote: RemoteServer): LoginStatus => {
+  if (!signsInEachUser(remote))
+    return byRemote.get(remote)?.login!() ?? { state: 'none' }
+  const users: UserLoginCounts = {
+    total: 0,
+    authorized: 0,
+    refreshing: 0,
+    paused: 0,
+    loginRequired: 0,
+  }
+  for (const view of userViews().viewsOf<RemoteServer>(remote)) {
+    users.total++
+    const { state } = byRemote.get(view)?.login!() ?? { state: 'none' }
+    if (state !== 'none') users[state as keyof Omit<UserLoginCounts, 'total'>]++
+  }
+  return { state: 'none', tokenSharing: 'user', users }
+}
 
 /** The remote servers a source reaches: itself, or its combined members. */
 export const remotesOf = (source: ServerSource): RemoteServer[] =>

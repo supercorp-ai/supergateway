@@ -127,7 +127,7 @@ test('values that cannot be used are problems for the login, never for the load'
     callbackListen: null,
     loginTimeout: 0,
     loginWait: 1.5,
-    tokenSharing: 'user',
+    tokenSharing: 'everyone',
   })
   assert.deepEqual(warnings, [])
   assert.deepEqual((block as { settings: object }).settings, {})
@@ -140,7 +140,7 @@ test('values that cannot be used are problems for the login, never for the load'
     'oauth.clientMetadataUrl must be an https URL with a path',
     'oauth.registration must be one of "auto", "cimd", "dcr"',
     'oauth.grant must be one of "authorization_code", "client_credentials" (for a device login, set "loginMethod": "device")',
-    'oauth.loginMethod must be one of "auto", "browser", "paste", "device"',
+    'oauth.loginMethod must be one of "auto", "browser", "paste", "device", "hosted"',
     'oauth.scopes must be a string or a list of strings',
     'oauth.authServerMetadataUrl must be an http(s) URL',
     'oauth.tokenUrl must be an http(s) URL',
@@ -154,7 +154,7 @@ test('values that cannot be used are problems for the login, never for the load'
     'oauth.callbackListen must be an address',
     'oauth.loginTimeout must be a positive number of ms',
     'oauth.loginWait must be a positive number of ms',
-    'oauth.tokenSharing must be "shared" (per-user tokens, "user", are not supported in this version)',
+    'oauth.tokenSharing must be one of "shared", "user"',
   ])
   for (const value of ['x', 1, null, []])
     assert.deepEqual(read(value).block, {
@@ -203,7 +203,7 @@ test('values that cannot be used are problems for the login, never for the load'
       }).block as { problems: string[] }
     ).problems,
     [
-      'oauth.loginMethod must be one of "auto", "browser", "paste", "device"',
+      'oauth.loginMethod must be one of "auto", "browser", "paste", "device", "hosted"',
       'oauth.authServerMetadataUrl must be an http(s) URL',
       'oauth.scopes must be a string or a list of strings',
       'oauth.authorizationParams must be an object of strings',
@@ -317,7 +317,7 @@ test('a setting that cannot work never fails the load', () => {
   assert.deepEqual(config.entries[0].oauth!.problems, [
     'oauth.xaa (enterprise-managed authorization) is not supported in this version',
     "oauth.clientId is one server's: set it on the entry",
-    'mcpServers.a.oauth.loginMethod must be one of "auto", "browser", "paste", "device"',
+    'mcpServers.a.oauth.loginMethod must be one of "auto", "browser", "paste", "device", "hosted"',
   ])
 })
 
@@ -618,19 +618,18 @@ test('--printConfig shows oauth as written, its secrets hidden', () => {
   const text = JSON.stringify(printed)
   for (const secret of ['SECRET-1', 'PRIVATE-KEY-2', 'SECRET-3'])
     assert.ok(!text.includes(secret), secret)
+  // As written: the top level's own, and each server's own.
+  assert.deepEqual((printed as { oauth?: unknown }).oauth, { scopes: 'read' })
   assert.deepEqual(printed.mcpServers.a.oauth, {
-    scopes: 'read',
     clientId: 'c',
     clientSecret: '<redacted>',
     authorizationParams: { audience: 'api' },
   })
   assert.deepEqual(printed.mcpServers.b.oauth, {
-    scopes: 'read',
     clientId: 'k',
     clientPrivateKey: '<redacted>',
   })
   assert.deepEqual(printed.mcpServers.combo.mcpServers!.m.oauth, {
-    scopes: 'read',
     clientId: 'm',
     clientSecret: '<redacted>',
   })

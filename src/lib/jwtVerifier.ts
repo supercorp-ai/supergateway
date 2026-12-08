@@ -292,6 +292,11 @@ export class JwtVerifier {
       throw new Refused('the token names no subject')
     if (idToken(protectedHeader.typ, payload))
       throw new Refused('the token is an ID token, not an access token')
+    const claim = this.jwt.principalClaims?.accessToken
+    if (claim !== undefined && !named(payload[claim]))
+      throw new Refused(
+        `the token names no ${claim}, the claim "principalClaim" names users by`,
+      )
     return payload
   }
 
@@ -313,13 +318,17 @@ export class JwtVerifier {
     const clientId = [payload.client_id, payload.azp].find(
       (one): one is string => typeof one === 'string',
     )
+    // `sub`, or the claim users are named by instead.
+    const subject = payload[
+      this.jwt.principalClaims?.accessToken ?? 'sub'
+    ] as string
     return {
       auth: {
         principal: {
-          id: userId(issuer, payload.sub!),
+          id: userId(issuer, subject),
           type: isService(payload) ? 'service' : 'user',
           issuer: payload.iss!,
-          subject: payload.sub!,
+          subject,
           claims: payload,
         },
         scopes,
@@ -329,6 +338,9 @@ export class JwtVerifier {
     }
   }
 }
+
+// A claim that can name someone: a string, not empty.
+const named = (value: unknown) => typeof value === 'string' && value !== ''
 
 /**
  * The token in an `Authorization` header, read by its scheme (RFC 9110

@@ -24,7 +24,9 @@ import {
   effectiveTransport,
 } from './config/configFile.js'
 import { readFileSync } from 'node:fs'
-import { routeConflict } from './lib/serve.js'
+import { CONNECT_PATH, routeConflict } from './lib/serve.js'
+import type { EntryOAuth } from './config/cliForEntry.js'
+import type { MemberServer } from './config/cliConfig.js'
 import { apiKeysOf } from './lib/apiKey.js'
 import {
   type InboundJwt,
@@ -319,6 +321,9 @@ export function checkRun(
   const taken = metadataConflict(servers, jwts, run)
   if (taken)
     return { error: `Error: ${taken.error}`, server: name(taken.index) }
+  const pages = connectConflict(servers, jwts, run)
+  if (pages)
+    return { error: `Error: ${pages.error}`, server: name(pages.index) }
   const exitWith = exitWithProcessOf(argv)
   if ('error' in exitWith) return exitWith
   return {
@@ -366,6 +371,55 @@ function metadataConflict(
   const errors = jwts.map((jwt, index) => jwt && taken(jwt, index))
   const index = errors.findIndex((error) => error !== undefined)
   return index === -1 ? undefined : { error: errors[index]!, index }
+}
+
+/**
+ * Whether a server's users sign in to it through the gateway's connect
+ * page: a remote server of it signs in each user (`tokenSharing: "user"`),
+ * and `jwt` says who they are.
+ */
+export const connectsUsers = ({ argv, jwt }: { argv: Cli; jwt?: InboundJwt }) =>
+  jwt !== undefined &&
+  [
+    argv.oauth as EntryOAuth | undefined,
+    ...((argv.combined as MemberServer[] | undefined) ?? []).map(
+      (member) => member.upstream?.oauth,
+    ),
+  ].some((oauth) => oauth?.settings.tokenSharing === 'user')
+
+/**
+ * Why the connect page can't be served, if it can't: a URL under its path
+ * that a server, or the gateway's health endpoint, answers. Checked only
+ * when there is one: no other configuration is refused for it.
+ */
+function connectConflict(
+  servers: Served[],
+  jwts: (InboundJwt | undefined)[],
+  run: Invocation,
+): { error: string; index: number } | undefined {
+  if (!servers.some((server, i) => connectsUsers({ ...server, jwt: jwts[i] })))
+    return undefined
+  const under = (path: string) =>
+    path === CONNECT_PATH || path.startsWith(`${CONNECT_PATH}/`)
+  const health = ('servers' in run ? run.healthEndpoints : []).find(under)
+  if (health !== undefined)
+    return {
+      error: `The gateway's health endpoint ${health} is where its connect page is, for "tokenSharing": "user": give it another path`,
+      index: servers.findIndex((server, i) =>
+        connectsUsers({ ...server, jwt: jwts[i] }),
+      ),
+    }
+  const index = servers.findIndex(
+    (server) => under(server.path) || routesOf(server.argv).some(under),
+  )
+  if (index === -1) return undefined
+  const route = [servers[index].path, ...routesOf(servers[index].argv)].find(
+    under,
+  )!
+  return {
+    error: `${route} is where the gateway's connect page is, for "tokenSharing": "user": give this server another path`,
+    index,
+  }
 }
 
 // Each server with its logger, keys and `jwt`.

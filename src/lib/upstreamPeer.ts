@@ -9,6 +9,7 @@ import {
 import type { Logger } from '../types.js'
 import type { EntryOAuth } from '../config/cliForEntry.js'
 import type { LoginEvent } from './loginDenial.js'
+import type { Connect } from './connectPage.js'
 import type { StartPeer } from './childHandoff.js'
 import type { OwnedChildProcesses } from './ownedChildProcesses.js'
 import { readWhile } from './outputBackpressure.js'
@@ -26,6 +27,16 @@ export interface RemoteServer {
   oauth?: EntryOAuth
   /** The library's `onLogin`, bound once its hooks are. */
   onLogin?: (event: LoginEvent) => void
+  /**
+   * With `tokenSharing: "user"`, the gateway's connect page, bound once the
+   * gateway has one (it needs `jwt` and `baseUrl`).
+   */
+  connect?: Connect
+  /**
+   * With `tokenSharing: "user"`, the user this is the server as, whose
+   * grant is sent: set only on one user's view of it (see `remoteFor`).
+   */
+  user?: { id: string; issuer: string }
 }
 
 /**

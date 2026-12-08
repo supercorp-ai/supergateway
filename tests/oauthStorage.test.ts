@@ -11,6 +11,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -18,10 +19,15 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
   defaultOAuthDir,
+  KNOWN_MOST,
+  REMOVAL_MOST,
   FileOAuthStorage,
   OAuthConflictError,
   OAuthStorageError,
+  RACES,
+  racing,
   recordId,
+  tokenDirOf,
   type OAuthRecord,
 } from '../src/lib/oauthStorage.js'
 
@@ -91,6 +97,19 @@ test('tokens live in the user’s own config directory unless told otherwise', (
   assert.match(defaultOAuthDir(), /supergateway[\\/]oauth$/)
 })
 
+test('the token directory is the one configured, else SUPERGATEWAY_TOKEN_DIR, else the default', (t) => {
+  const was = process.env.SUPERGATEWAY_TOKEN_DIR
+  t.after(() => {
+    if (was === undefined) delete process.env.SUPERGATEWAY_TOKEN_DIR
+    else process.env.SUPERGATEWAY_TOKEN_DIR = was
+  })
+  process.env.SUPERGATEWAY_TOKEN_DIR = '/from-env'
+  assert.equal(tokenDirOf('/configured'), '/configured')
+  assert.equal(tokenDirOf(undefined), '/from-env')
+  delete process.env.SUPERGATEWAY_TOKEN_DIR
+  assert.equal(tokenDirOf(undefined), defaultOAuthDir())
+})
+
 test('each write is the next generation, read back by the same record in any field order', async (t) => {
   const storage = new FileOAuthStorage(directory(t))
   assert.equal(await storage.read(grant), undefined)
@@ -141,9 +160,22 @@ test('a writer killed part way leaves nothing in the next one’s way', async (t
   writeFileSync(killed, '{"half')
   assert.equal(await storage.write(grant, { next: 1 }, 1), 2)
   assert.equal(await storage.write(grant, { next: 2 }, 2), 3)
-  assert.deepEqual(readdirSync(storage.dir), [
-    `${baseOf(storage.dir).slice(storage.dir.length + 1)}.3.json`,
-  ])
+  const own = `${baseOf(storage.dir).slice(storage.dir.length + 1)}.3.json`
+  const name = killed.slice(storage.dir.length + 1)
+  assert.deepEqual(readdirSync(storage.dir).sort(), [name, own].sort())
+  // Cleared by the look at every file, once no write could still be making
+  // it; one being made now is left alone.
+  const writing = killed.replace(/\.2\./, '.4.')
+  writeFileSync(writing, '{"half')
+  const hours = Date.now() / 1000 - 2 * 3600
+  utimesSync(killed, hours, hours)
+  const other: OAuthRecord = { kind: 'pending', key: { state: 's' } }
+  await storage.write(other, {}, 0)
+  await storage.remove(other, 1)
+  const left = readdirSync(storage.dir)
+  assert.ok(!left.includes(name))
+  assert.ok(left.includes(own))
+  assert.ok(left.includes(writing.slice(storage.dir.length + 1)))
 })
 
 test('another user, upstream, resource or kind is another record', async (t) => {
@@ -398,6 +430,201 @@ test('records are listed by kind and by any of their key’s fields', async (t) 
   assert.deepEqual(await storage.list('grant'), [])
 })
 
+test('a listing reads the directory once, however many records there are', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  for (let i = 0; i < 20; i++)
+    await storage.write({ kind: 'signin', key: { signin: `s${i}` } }, i, 0)
+  // Records of other kinds, and removed ones, are in the directory too.
+  await storage.write(grant, tokens, 0)
+  await storage.remove({ kind: 'signin', key: { signin: 's0' } }, 1)
+  const all = storage['all'].bind(storage)
+  let reads = 0
+  storage['all'] = () => (reads++, all())
+  const listed = await storage.list('signin')
+  assert.equal(listed.length, 19)
+  assert.equal(reads, 1)
+})
+
+test('a record is read, written and removed by name: what it costs does not grow with the store', async (t) => {
+  const dir = directory(t)
+  const storage = new FileOAuthStorage(dir)
+  const other = new FileOAuthStorage(dir)
+  for (let i = 0; i < 300; i++)
+    await other.write({ kind: 'grant', key: { principal: `u${i}` } }, i, 0)
+  await storage.write(grant, tokens, 0)
+  // This process's first removal looks at every file, once an hour.
+  const first: OAuthRecord = { kind: 'pending', key: { state: 'first' } }
+  await storage.write(first, {}, 0)
+  await storage.remove(first, 1)
+  const all = storage['all'].bind(storage)
+  const readFile = storage['readFile'].bind(storage)
+  let listed = 0
+  let opened = 0
+  storage['all'] = () => (listed++, all())
+  storage['readFile'] = (...args: Parameters<typeof readFile>) => (
+    opened++,
+    readFile(...args)
+  )
+  const cost = async (what: () => Promise<unknown>) => {
+    listed = opened = 0
+    await what()
+    return { listed, opened }
+  }
+  // Its newest generation, and that there is none after it.
+  assert.deepEqual(await cost(() => storage.read(grant)), {
+    listed: 0,
+    opened: 3,
+  })
+  assert.deepEqual(await cost(() => storage.write(grant, { next: 1 }, 1)), {
+    listed: 0,
+    opened: 3,
+  })
+  // Moved on by another process, the generation this one knew cleared: read
+  // on from it.
+  await other.write(grant, tokens, 2)
+  assert.deepEqual(await cost(() => storage.read(grant)), {
+    listed: 0,
+    opened: 5,
+  })
+  assert.deepEqual(await storage.read(grant), { value: tokens, generation: 3 })
+  assert.deepEqual(await cost(() => storage.remove(grant, 3)), {
+    listed: 0,
+    opened: 3,
+  })
+  assert.equal(await storage.read(grant), undefined)
+  // One found missing is missing still, for a moment, without listing.
+  const missing: OAuthRecord = { kind: 'grant', key: { principal: 'none' } }
+  assert.equal((await cost(() => storage.read(missing))).listed, 1)
+  assert.deepEqual(await cost(() => storage.read(missing)), {
+    listed: 0,
+    opened: 4,
+  })
+  // Made since by another process: found by name.
+  await other.write(missing, 'made', 0)
+  assert.deepEqual(await storage.read(missing), {
+    value: 'made',
+    generation: 1,
+  })
+  // Found missing a few seconds ago: the directory says, as another process
+  // may have moved one made since past where it starts.
+  const gone: OAuthRecord = { kind: 'grant', key: { principal: 'gone' } }
+  assert.equal(await storage.read(gone), undefined)
+  for (let generation = 0; generation < 3; generation++)
+    await other.write(gone, generation, generation)
+  assert.equal(await storage.read(gone), undefined)
+  const known = storage['known'] as Map<string, { at: number }>
+  for (const one of known.values()) one.at -= 5_000
+  assert.deepEqual(await storage.read(gone), { value: 2, generation: 3 })
+})
+
+test('the newest generations of only so many records are remembered', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  const known = storage['known'] as Map<string, unknown>
+  for (let i = 0; i <= KNOWN_MOST; i++) storage['remember'](`r${i}`, 1)
+  assert.equal(known.size, KNOWN_MOST)
+  assert.ok(!known.has('r0'))
+  // The most recently used is kept.
+  storage['remember']('r1', 2)
+  storage['remember']('extra', 1)
+  assert.ok(known.has('r1'))
+  assert.ok(!known.has('r2'))
+  const removals = storage['removals'] as Map<string, number>
+  for (let i = 0; i < KNOWN_MOST; i++) removals.set(`x${i}`, Date.now())
+  storage['forgotAt'] = Date.now()
+  await storage['forgetRemoved']('y', 1)
+  assert.equal(removals.size, KNOWN_MOST)
+  assert.ok(!removals.has('x0'))
+})
+
+test('a record written again while it is listed is listed as it is now', async (t) => {
+  const dir = directory(t)
+  const storage = new FileOAuthStorage(dir)
+  const other = new FileOAuthStorage(dir)
+  const record: OAuthRecord = { kind: 'signin', key: { signin: 'one' } }
+  await storage.write(record, 'before', 0)
+  // Another process writes it just after this one read the directory: the
+  // generation it read is cleared before it is opened.
+  const all = storage['all'].bind(storage)
+  let reads = 0
+  storage['all'] = async () => {
+    const names = await all()
+    if (reads++ === 0) await other.write(record, 'after', 1)
+    return names
+  }
+  assert.deepEqual(await storage.list('signin'), [
+    { key: record.key, value: 'after', generation: 2 },
+  ])
+})
+
+test('this process’s removals are forgotten a day on by name, at most once a minute, without listing', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  const pending = (state: string): OAuthRecord => ({
+    kind: 'pending',
+    key: { state },
+  })
+  // Made long ago, by this process: its time is remembered with its name.
+  await storage.write(pending('old'), {}, 0)
+  await storage.remove(pending('old'), 1)
+  const [removal] = readdirSync(storage.dir)
+  const day = Date.now() / 1000 - 25 * 3600
+  utimesSync(join(storage.dir, removal), day, day)
+  const removals = storage['removals'] as Map<string, number>
+  for (const [path, at] of removals) removals.set(path, at - 25 * 3600_000)
+  const all = storage['all'].bind(storage)
+  let listed = 0
+  storage['all'] = () => (listed++, all())
+  // Within the minute: the day-old removal is still there.
+  await storage.write(pending('new'), {}, 0)
+  await storage.remove(pending('new'), 1)
+  assert.ok(readdirSync(storage.dir).includes(removal))
+  // A minute on, it is forgotten, by its name: the directory is not read.
+  storage['forgotAt'] -= 60_000
+  await storage.write(pending('next'), {}, 0)
+  await storage.remove(pending('next'), 1)
+  assert.ok(!readdirSync(storage.dir).includes(removal))
+  // A recent one of this process's is not.
+  assert.equal(readdirSync(storage.dir).length, 2)
+  // Each write of a new record looked at the directory twice (to find it,
+  // then to be sure it is the newest): no removal did.
+  assert.equal(listed, 4)
+})
+
+test('removals another process made are forgotten by a look at every file, at most once an hour', async (t) => {
+  const dir = directory(t)
+  const storage = new FileOAuthStorage(dir)
+  const other = new FileOAuthStorage(dir)
+  const pending = (state: string): OAuthRecord => ({
+    kind: 'pending',
+    key: { state },
+  })
+  // This process's first removal looks at every file.
+  await storage.write(pending('first'), {}, 0)
+  await storage.remove(pending('first'), 1)
+  await other.write(pending('theirs'), {}, 0)
+  await other.remove(pending('theirs'), 1)
+  // Too big to be a removal: never read to find out.
+  const big = pending('x'.repeat(REMOVAL_MOST))
+  await other.write(big, {}, 0)
+  await other.remove(big, 1)
+  const day = Date.now() / 1000 - 25 * 3600
+  for (const name of readdirSync(dir)) utimesSync(join(dir, name), day, day)
+  const before = readdirSync(dir).length
+  // A minute on, not an hour: this process forgets its own only.
+  storage['forgotAt'] -= 60_000
+  await storage.write(pending('second'), {}, 0)
+  await storage.remove(pending('second'), 1)
+  assert.equal(readdirSync(dir).length, before + 1)
+  // An hour on: every file is looked at.
+  storage['forgotAt'] -= 60_000
+  storage['sweptAt'] -= 3600_000
+  await storage.write(pending('third'), {}, 0)
+  await storage.remove(pending('third'), 1)
+  const left = readdirSync(dir).map(
+    (name) => JSON.parse(readFileSync(join(dir, name), 'utf8')).key.state,
+  )
+  assert.deepEqual(left.sort(), ['second', 'third', big.key.state].sort())
+})
+
 test('a record with an empty key is a record too, and something that cannot be read is not listed', async (t) => {
   const storage = new FileOAuthStorage(directory(t))
   const only: OAuthRecord = { kind: 'key', key: {} }
@@ -555,6 +782,53 @@ test(
   },
 )
 
+test('a reader lists only the kinds it asks for: links and sign-ins beside grants are left alone', async (t) => {
+  // As a gateway that keeps no links (4.5.0) uses a store one that does
+  // shares: it asks only for its own kinds, and forgets only removals.
+  const storage = new FileOAuthStorage(directory(t))
+  const link: OAuthRecord = { kind: 'link', key: { link: 'a'.repeat(43) } }
+  const signin: OAuthRecord = {
+    kind: 'signin',
+    key: { signin: 'b'.repeat(43) },
+  }
+  const used: OAuthRecord = { kind: 'link', key: { link: 'c'.repeat(43) } }
+  await storage.write(link, { server: 's' }, 0)
+  await storage.write(signin, { server: 's' }, 0)
+  await storage.write(used, { server: 's' }, 0)
+  await storage.remove(used, 1)
+  const day = Date.now() / 1000 - 25 * 3600
+  for (const name of readdirSync(storage.dir))
+    utimesSync(join(storage.dir, name), day, day)
+  for (const kind of ['grant', 'client', 'pending', 'key'] as const)
+    assert.deepEqual(await storage.list(kind), [])
+  storage['forgotAt'] -= 60_000
+  storage['sweptAt'] -= 3600_000
+  await storage.write(grant, tokens, 0)
+  await storage.remove(grant, 1)
+  // The live ones are as they were; the day-old removal is forgotten.
+  assert.deepEqual(await storage.read(link), {
+    value: { server: 's' },
+    generation: 1,
+  })
+  assert.deepEqual(await storage.read(signin), {
+    value: { server: 's' },
+    generation: 1,
+  })
+  assert.deepEqual(
+    readdirSync(storage.dir)
+      .filter((name) => name.startsWith('link-'))
+      .map(
+        (name) =>
+          JSON.parse(readFileSync(join(storage.dir, name), 'utf8')).key.link,
+      ),
+    ['a'.repeat(43)],
+  )
+  assert.deepEqual(
+    (await storage.list('link')).map((one) => one.key),
+    [link.key],
+  )
+})
+
 // discard: a user's own `supergateway logout`, which must work on whatever
 // the record holds.
 
@@ -635,7 +909,7 @@ test('a record written while it is discarded is discarded too; one that keeps ch
   assert.equal(races, -1)
 
   await storage.write(grant, tokens, 0)
-  races = 5
+  races = RACES
   await assert.rejects(storage.discard(grant), OAuthConflictError)
   // The record is the last one written, untouched.
   assert.deepEqual((await storage.read(grant))?.value, { meanwhile: 0 })
@@ -668,7 +942,7 @@ test('an unreadable record written past while it is discarded is discarded past 
   assert.equal(await storage.write(grant, tokens, 0), 5)
 
   tamper(storage.dir, (s) => ({ ...s, format: 2 }))
-  races = 5
+  races = RACES
   await assert.rejects(storage.discard(grant), OAuthConflictError)
   await assert.rejects(storage.read(grant), OAuthStorageError)
 })
@@ -702,4 +976,61 @@ test('a store that fails while discarding says so, rather than trying again', as
   }
   await assert.rejects(storage.discard(grant), /write failed/)
   assert.equal(commits, 1)
+})
+
+test('a record remembered absent that another process has since written twice: the write that conflicts looks again, and the next succeeds', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'oauth-storage-absent-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const record: OAuthRecord = { kind: 'user', key: { user: 'u1' } }
+  const mine = new FileOAuthStorage(dir)
+  const theirs = new FileOAuthStorage(dir)
+  assert.equal(await mine.read(record), undefined)
+  let generation = 0
+  for (const n of [1, 2, 3])
+    generation = await theirs.write(record, { n }, generation)
+  // Still remembered absent: the write conflicts, and forgets that.
+  assert.equal(await mine.read(record), undefined)
+  await assert.rejects(mine.write(record, { n: 'mine' }, 0), OAuthConflictError)
+  assert.deepEqual(await mine.read(record), { value: { n: 3 }, generation: 3 })
+  assert.equal(await mine.write(record, { n: 'mine' }, 3), 4)
+})
+
+test('a step lost to another process is tried again, after a pause that grows, at most RACES times; any other failure is not', async () => {
+  const conflict = new OAuthConflictError(
+    { kind: 'user', key: { user: 'user:a' } },
+    1,
+  )
+  // Lost twice, then done: the pauses between grow.
+  const at: number[] = []
+  const done = await racing(async () => {
+    at.push(performance.now())
+    if (at.length < 4) throw conflict
+    return 'done'
+  })
+  assert.equal(done, 'done')
+  const pauses = at.slice(1).map((one, index) => one - at[index])
+  // 5 * 2 ** attempt ms, from half to one and a half times that.
+  for (const [index, pause] of pauses.entries())
+    assert.ok(pause >= 5 * 2 ** (index + 1) * 0.5 - 1, String(pauses))
+  // Lost every time: given up on after RACES tries, the conflict said.
+  let tries = 0
+  await assert.rejects(
+    racing(async () => {
+      tries++
+      throw conflict
+    }),
+    (error) => error === conflict,
+  )
+  assert.equal(tries, RACES)
+  // Any other failure is said at once.
+  tries = 0
+  const broken = new Error('disk')
+  await assert.rejects(
+    racing(async () => {
+      tries++
+      throw broken
+    }),
+    (error) => error === broken,
+  )
+  assert.equal(tries, 1)
 })

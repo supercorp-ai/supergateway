@@ -370,7 +370,7 @@ test(
     // Asked, with no login kept and none started: no address yet.
     const login = first.status().servers[0].logins!.remote
     assert.equal(login.state, 'loginRequired')
-    assert.equal(login.reason, 'notLoggedIn')
+    assert.equal(login.code, 'notLoggedIn')
     assert.equal(login.url, undefined)
     // A client starts the login, and someone signs in.
     await rpc(first.servers[0].url!, initialize())

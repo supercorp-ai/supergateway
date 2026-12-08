@@ -94,6 +94,8 @@ export interface InnerServer extends ProcessOptions {
   toolNames?: Record<string, string>
   /** How the gateway signs in to it, when it is remote. */
   oauth?: OAuthBlock
+  /** Its own `oauth`, as the file wrote it (for `--printConfig`). */
+  oauthAsWritten?: unknown
 }
 
 export interface Entry extends EndpointOptions {
@@ -104,6 +106,8 @@ export interface Entry extends EndpointOptions {
   server: Omit<InnerServer, 'name'> | { members: InnerServer[] }
   /** How the gateway signs in to its remote server, if it does. */
   oauth?: OAuthBlock
+  /** Its own `oauth`, as the file wrote it (for `--printConfig`). */
+  oauthAsWritten?: unknown
 }
 
 export interface GatewaySettings {
@@ -122,6 +126,8 @@ export interface Config {
   gateway: GatewaySettings
   defaults: EndpointOptions
   entries: Entry[]
+  /** The top level's `oauth`, as the file wrote it (for `--printConfig`). */
+  oauthAsWritten?: unknown
   /**
    * The top level's `oauth`, already in every remote entry's: kept for
    * `supergateway login <url>`, which signs in to a server no entry names.

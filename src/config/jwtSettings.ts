@@ -47,6 +47,48 @@ export interface JwtSettings {
   algorithms?: string[]
   /** ms a token's times may be off by, for clocks that differ: 60000. */
   clockSkew?: number
+  /**
+   * How the gateway itself signs users in at the issuer (OpenID Connect),
+   * when a remote server's `oauth` has `tokenSharing: "user"`: its connect
+   * page asks each user to prove they are the one the link is for. Without
+   * it, the gateway registers itself with the issuer (RFC 7591), where the
+   * issuer lets it.
+   *
+   * The ID token must name the user as their access tokens do: by `sub`,
+   * unless `principalClaim` says otherwise.
+   */
+  oidc?: OidcSettings
+  /**
+   * The claim that names a user, instead of `sub`: one name for access and
+   * ID tokens alike, or one for each. A token without it, as a non-empty
+   * string, is refused. Where an issuer names one person differently to
+   * different apps, users' access tokens and the connect page's ID token
+   * would never match:
+   * - Microsoft Entra: `sub` is pairwise, one for each app; `oid` is the
+   *   user's, in both (the ID token's needs the `profile` scope, which the
+   *   connect page then asks for): `"oid"`;
+   * - Okta: an access token's `sub` is the user's login name, and `uid`
+   *   their id, which is an ID token's `sub`:
+   *   `{"accessToken": "uid", "idToken": "sub"}`.
+   *
+   * Users' ids follow it: set once, before users sign in, as changing it
+   * makes everyone sign in to their servers again.
+   */
+  principalClaim?: string | PrincipalClaims
+}
+
+/** The claim that names a user in each kind of token. */
+export interface PrincipalClaims {
+  accessToken: string
+  idToken: string
+}
+
+/** The gateway's own client at the issuer, registered in advance. */
+export interface OidcSettings {
+  clientId: string
+  /** For a confidential client; or `clientSecretFile`, read when used. */
+  clientSecret?: string
+  clientSecretFile?: string
 }
 
 /** Every asymmetric JWS algorithm: what is accepted unless `algorithms` says. */
@@ -78,7 +120,6 @@ const RESERVED: Record<string, string> = {
   introspectionClientId: 'checking opaque tokens by introspection',
   introspectionClientSecret: 'checking opaque tokens by introspection',
   introspectionClientSecretFile: 'checking opaque tokens by introspection',
-  principalClaim: 'naming users by a claim other than sub',
 }
 
 // What other gateways and libraries call these fields.
@@ -101,6 +142,21 @@ const HINTS: Record<string, string> = {
   supportedAlgorithms: 'algorithms',
   clockTolerance: 'clockSkew',
   leeway: 'clockSkew',
+  oauth: 'oidc',
+  client: 'oidc',
+  userClaim: 'principalClaim',
+  subjectClaim: 'principalClaim',
+  claim: 'principalClaim',
+  clientId: 'oidc.clientId',
+  client_id: 'oidc.clientId',
+}
+
+// What other gateways call the fields of `oidc`.
+const OIDC_HINTS: Record<string, string> = {
+  client_id: 'clientId',
+  client_secret: 'clientSecret',
+  secret: 'clientSecret',
+  clientSecretPath: 'clientSecretFile',
 }
 
 const FIELDS = [
@@ -114,6 +170,8 @@ const FIELDS = [
   'resourceDocumentation',
   'algorithms',
   'clockSkew',
+  'oidc',
+  'principalClaim',
 ]
 
 /**
@@ -170,6 +228,9 @@ export function readJwt(value: unknown, path: Path, fail: Fail): JwtSettings {
   if ('resourceDocumentation' in raw)
     webUrl(raw.resourceDocumentation, at('resourceDocumentation'), fail, true)
   if ('algorithms' in raw) algorithms(raw.algorithms, at('algorithms'), fail)
+  if ('oidc' in raw) oidcClient(raw.oidc, issuers.length, at('oidc'), fail)
+  if ('principalClaim' in raw)
+    principalClaim(raw.principalClaim, at('principalClaim'), fail)
   if ('clockSkew' in raw) {
     const skew = raw.clockSkew
     if (
@@ -188,6 +249,62 @@ export function readJwt(value: unknown, path: Path, fail: Fail): JwtSettings {
 }
 
 type Check = (value: unknown, path: Path, fail: Fail) => unknown
+
+// The gateway's client at the issuer: one issuer only, as one client is
+// registered with one.
+function oidcClient(value: unknown, issuers: number, path: Path, fail: Fail) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value))
+    fail(path, 'Expected an object with "clientId"')
+  if (issuers > 1)
+    fail(
+      path,
+      'One client can\'t be registered with several issuers. Leave "oidc" out: the gateway registers itself with each issuer that lets it',
+    )
+  const raw = value as Record<string, unknown>
+  for (const key of Object.keys(raw))
+    if (!['clientId', 'clientSecret', 'clientSecretFile'].includes(key))
+      fail(
+        [...path, key],
+        `Unknown key "${key}".${key in OIDC_HINTS ? ` Did you mean "${OIDC_HINTS[key]}"?` : ''}`,
+      )
+  if (!('clientId' in raw))
+    fail(
+      path,
+      'Add "clientId": the client the issuer registered the gateway as',
+    )
+  nonEmpty(raw.clientId, [...path, 'clientId'], fail)
+  if ('clientSecret' in raw)
+    nonEmpty(raw.clientSecret, [...path, 'clientSecret'], fail)
+  if ('clientSecretFile' in raw)
+    nonEmpty(raw.clientSecretFile, [...path, 'clientSecretFile'], fail)
+  if ('clientSecret' in raw && 'clientSecretFile' in raw)
+    fail(path, 'Set "clientSecret" or "clientSecretFile", not both')
+}
+
+// A claim name, or one for each kind of token.
+function principalClaim(value: unknown, path: Path, fail: Fail) {
+  if (typeof value === 'string') return claimName(value, path, fail)
+  if (value === null || typeof value !== 'object' || Array.isArray(value))
+    fail(
+      path,
+      'Expected a claim name, or {"accessToken": claim, "idToken": claim}',
+    )
+  const raw = value as Record<string, unknown>
+  for (const key of Object.keys(raw))
+    if (key !== 'accessToken' && key !== 'idToken')
+      fail([...path, key], `Unknown key "${key}"`)
+  for (const key of ['accessToken', 'idToken']) {
+    if (!(key in raw)) fail(path, `Add "${key}": the claim that names a user`)
+    claimName(raw[key], [...path, key], fail)
+  }
+}
+
+// A top-level claim's name.
+function claimName(value: unknown, path: Path, fail: Fail) {
+  const name = nonEmpty(value, path, fail)
+  if (name !== name.trim() || name.includes('.'))
+    fail(path, 'Expected the name of a top-level claim, such as "oid"')
+}
 
 // One value or a non-empty list of them, each checked where it is.
 function listOf(value: unknown, path: Path, fail: Fail, check: Check) {

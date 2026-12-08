@@ -2,9 +2,10 @@ import { type Cli, sessionTimeoutOf } from './cli.js'
 import type { ChildCommand } from './lib/childCommand.js'
 import type { Logger } from './types.js'
 import type { ServerSource } from './lib/serverSource.js'
-import { remotesOf } from './lib/redirects.js'
+import { remoteConnect, remotesOf, signsInEachUser } from './lib/redirects.js'
+import type { ConnectPage } from './lib/connectPage.js'
 import type { MemberServer } from './config/cliConfig.js'
-import type { ServerHooks } from './lib/hooks.js'
+import { requestOf, type ServerHooks } from './lib/hooks.js'
 import type { EntryOAuth, UrlLimits } from './config/cliForEntry.js'
 import type { ProcessOptions } from './config/configTypes.js'
 import { parseUpstreamUrl } from './lib/urlCredentials.js'
@@ -43,6 +44,11 @@ type ServerOptions = Listening & {
   port?: number
   /** The library's hooks, bound to this server. */
   hooks?: ServerHooks
+  /**
+   * The gateway's connect page, where a remote server signs in each user
+   * (`tokenSharing: "user"`): there is one when one does, with `jwt`.
+   */
+  connect?: ConnectPage
 }
 
 // The server a listening gateway serves: the --stdio command, or the --sse
@@ -160,10 +166,30 @@ const listenerArgs = (
     warnUnauthenticated,
     warnBrowsers,
     hooks,
+    connect,
   }: ServerOptions,
 ) => {
   const source = { ...serverOf(argv, logger), hooks }
-  for (const remote of remotesOf(source)) remote.onLogin = hooks?.login
+  for (const remote of remotesOf(source)) {
+    remote.onLogin = hooks?.login
+    // Its users sign in at the gateway's URL, proving who they are to the
+    // issuer of the tokens that let them in.
+    if (connect && jwt && signsInEachUser(remote))
+      remote.connect = connect.site({
+        server: remote.oauth!.server,
+        baseUrl: argv.baseUrl!,
+        jwt,
+        tokenDir: remote.oauth!.tokenDir,
+        // Through the user's view of it, in whichever process the page's
+        // step reached.
+        start: (user, challenge) =>
+          remoteConnect(remote, user, challenge, logger),
+        // Its steps are requests to the server, as its routes are.
+        ...(hooks?.request && {
+          request: (req) => hooks.request!(requestOf(req)),
+        }),
+      })
+  }
   return {
     source,
     shared: {

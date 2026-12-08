@@ -41,6 +41,12 @@ export interface OAuthServerOptions {
   /** Clients registered in advance: id → secret ('' for a public client). */
   clients?: Record<string, string>
   /**
+   * Takes clients named by a metadata document (CIMD): an https client_id
+   * it has not seen is fetched with this (the document's body, as JSON),
+   * and taken, as a public client, if it names itself and the redirect.
+   */
+  clientDocuments?: (url: string) => Promise<unknown>
+  /**
    * Clients registered in advance with a public key, which authenticate
    * with `private_key_jwt` (RFC 7523): id → their public JWK.
    */
@@ -69,6 +75,8 @@ export interface OAuthServerOptions {
   iss?: boolean
   /** The user turns the request down. */
   deny?: boolean
+  /** The request is answered with this error instead of a code. */
+  authorizeError?: string
   /** Scopes the server lists. */
   scopes?: string[]
   /** How long a device code lasts, in seconds (600 unless set). */
@@ -77,6 +85,11 @@ export interface OAuthServerOptions {
   deviceInterval?: number
   /** Leaves `verification_uri_complete` out of a device login (as GitHub does). */
   deviceWithoutComplete?: boolean
+  /**
+   * Gives each device login a user code of its own, as servers do
+   * (ABCD-EFGH, then ABCD-EFG2, ...); else every one is ABCD-EFGH.
+   */
+  deviceUserCodes?: 'each'
   /** Paths answered with a status of their own (a 503, say), as they are. */
   failing?: Record<string, number>
   /** Paths that redirect to another site (never followed there). */
@@ -88,6 +101,12 @@ export interface OAuthServerOptions {
    * `audience`, else this server's own resource.
    */
   jwt?: { audience?: string; subject?: string }
+  /**
+   * Changes made to an ID token's claims before it is signed. One is sent
+   * (OpenID Connect) with the tokens of a code asked for with the `openid`
+   * scope, when the server has keys (`jwt`).
+   */
+  idTokenChange?: (claims: Record<string, unknown>) => void
   /** Answers `/jwks` gives before answering properly (as tokenFailures). */
   jwksFailures?: Array<{ status?: number; body?: unknown; hang?: boolean }>
   /**
@@ -107,6 +126,8 @@ export interface SigningKey {
 export interface Recorded {
   method: string
   path: string
+  /** The query, without its `?`. */
+  query: string
   headers: IncomingMessage['headers']
   body: string
 }
@@ -117,6 +138,9 @@ interface Code {
   challenge: string
   scope: string
   resource?: string
+  /** Who was signed in when it was issued. */
+  subject: string
+  nonce?: string
 }
 
 interface Refresh {
@@ -124,6 +148,7 @@ interface Refresh {
   scope: string
   family: string
   used: boolean
+  subject: string
 }
 
 /** An assertion a client sent, as the server read it. */
@@ -143,12 +168,22 @@ export interface OAuthServer {
   grants: Record<string, number>
   /** Access tokens the server considers valid. */
   valid: Set<string>
+  /**
+   * Who the browser is signed in as here (`sub`): what the authorization
+   * endpoint approves as. `jwt.subject`, or `user-1`, unless a test changes
+   * it.
+   */
+  signedIn: string
+  /** Who each access token issued is for. */
+  subjects: Map<string, string>
   /** Grant families revoked for reuse. */
   revoked: Set<string>
   /** Tokens revoked at the revocation endpoint, with their hint. */
   revocations: Array<{ token: string; hint: string | null; client?: string }>
   /** The client assertions taken, in order. */
   assertions: Assertion[]
+  /** The client metadata documents fetched, in order. */
+  documents: string[]
   options: OAuthServerOptions
   /** The user approves every device code waiting. */
   approveDevices(): void
@@ -200,6 +235,7 @@ export async function startOAuthServer(
 ): Promise<OAuthServer> {
   const codes = new Map<string, Code>()
   const refreshes = new Map<string, Refresh>()
+  let devicesStarted = 0
   const devices = new Map<
     string,
     { clientId: string; scope: string; approved: boolean; polls: number }
@@ -217,9 +253,12 @@ export async function startOAuthServer(
     requests: [],
     grants: {},
     valid: new Set(),
+    signedIn: options.jwt?.subject ?? 'user-1',
+    subjects: new Map(),
     revoked: new Set(),
     revocations: [],
     assertions: [],
+    documents: [],
     options,
     approveDevices: () => devices.forEach((device) => (device.approved = true)),
     keys: [],
@@ -282,15 +321,18 @@ export async function startOAuthServer(
     scope: string,
     family: string,
     resource?: string,
+    subject = state.signedIn,
   ) => {
     const accessToken = options.jwt
       ? await state.mint({
           client_id: clientId,
           scope,
+          sub: subject,
           ...(resource !== undefined && { aud: resource }),
         })
       : `at-${randomBytes(8).toString('hex')}`
     state.valid.add(accessToken)
+    state.subjects.set(accessToken, subject)
     owners.set(accessToken, clientId)
     const body: Record<string, unknown> = {
       access_token: accessToken,
@@ -302,7 +344,13 @@ export async function startOAuthServer(
     } else body.expires_in = 3600
     if (family) {
       const refreshToken = `rt-${randomBytes(8).toString('hex')}`
-      refreshes.set(refreshToken, { clientId, scope, family, used: false })
+      refreshes.set(refreshToken, {
+        clientId,
+        scope,
+        family,
+        used: false,
+        subject,
+      })
       owners.set(refreshToken, clientId)
       body.refresh_token = refreshToken
       if (options.refreshExpiresIn !== undefined)
@@ -367,6 +415,25 @@ export async function startOAuthServer(
     return id
   }
 
+  // A client its metadata document names, if it is one.
+  const fromDocument = async (id: string) => {
+    if (!options.clientDocuments || !id.startsWith('https://')) return undefined
+    state.documents.push(id)
+    const document = (await options.clientDocuments(id)) as {
+      client_id?: string
+      redirect_uris?: string[]
+      token_endpoint_auth_method?: string
+    }
+    if (
+      document?.client_id !== id ||
+      document.token_endpoint_auth_method !== 'none'
+    )
+      return undefined
+    const client = { secret: '', redirectUris: document.redirect_uris ?? [] }
+    clients.set(id, client)
+    return client
+  }
+
   const metadata = () => {
     const base = `${state.origin}${path}`
     const document: Record<string, unknown> = {
@@ -393,6 +460,8 @@ export async function startOAuthServer(
     }
     if (options.registration ?? true)
       document.registration_endpoint = `${base}/register`
+    if (options.clientDocuments)
+      document.client_id_metadata_document_supported = true
     if (options.jwt) document.jwks_uri = `${base}/jwks`
     return options.metadataChange?.(document) ?? document
   }
@@ -413,6 +482,7 @@ export async function startOAuthServer(
     state.requests.push({
       method: req.method!,
       path: url.pathname,
+      query: url.search.slice(1),
       headers: req.headers,
       body,
     })
@@ -498,7 +568,7 @@ export async function startOAuthServer(
       const q = url.searchParams
       const redirect = new URL(q.get('redirect_uri') ?? '')
       const id = q.get('client_id') ?? ''
-      const known = clients.get(id)
+      const known = clients.get(id) ?? (await fromDocument(id))
       if (
         !known ||
         (known.redirectUris.length &&
@@ -507,6 +577,8 @@ export async function startOAuthServer(
         return json(res, 400, { error: 'invalid_request' })
       const reply = new URLSearchParams()
       if (options.deny) reply.set('error', 'access_denied')
+      else if (options.authorizeError)
+        reply.set('error', options.authorizeError)
       else {
         const code = `code-${randomBytes(8).toString('hex')}`
         codes.set(code, {
@@ -515,6 +587,8 @@ export async function startOAuthServer(
           challenge: q.get('code_challenge') ?? '',
           scope: q.get('scope') ?? '',
           resource: q.get('resource') ?? undefined,
+          subject: state.signedIn,
+          nonce: q.get('nonce') ?? undefined,
         })
         reply.set('code', code)
       }
@@ -530,6 +604,11 @@ export async function startOAuthServer(
       const id = await client(req, form)
       if (!id) return json(res, 401, { error: 'invalid_client' })
       const deviceCode = `dc-${randomBytes(8).toString('hex')}`
+      const started = devicesStarted++
+      const userCode =
+        options.deviceUserCodes === 'each' && started > 0
+          ? `ABCD-EFG${started + 1}`
+          : 'ABCD-EFGH'
       devices.set(deviceCode, {
         clientId: id,
         scope: form.get('scope') ?? '',
@@ -538,10 +617,10 @@ export async function startOAuthServer(
       })
       return json(res, 200, {
         device_code: deviceCode,
-        user_code: 'ABCD-EFGH',
+        user_code: userCode,
         verification_uri: `${state.origin}${path}/activate`,
         ...(!options.deviceWithoutComplete && {
-          verification_uri_complete: `${state.origin}${path}/activate?user_code=ABCD-EFGH`,
+          verification_uri_complete: `${state.origin}${path}/activate?user_code=${userCode}`,
         }),
         expires_in: options.deviceExpiresIn ?? 600,
         interval: options.deviceInterval ?? 1,
@@ -606,16 +685,28 @@ export async function startOAuthServer(
           code.challenge !== challenge
         )
           return tokenAnswer(res, 400, { error: 'invalid_grant' })
-        return tokenAnswer(
-          res,
-          200,
-          await tokens(
-            id,
-            code.scope,
-            randomBytes(4).toString('hex'),
-            form.get('resource') ?? code.resource,
-          ),
+        const answer = await tokens(
+          id,
+          code.scope,
+          randomBytes(4).toString('hex'),
+          form.get('resource') ?? code.resource,
+          code.subject,
         )
+        // OpenID Connect: who signed in, for the client that asked.
+        if (code.scope.split(' ').includes('openid') && state.keys.length) {
+          const now = Math.floor(Date.now() / 1000)
+          const claims: Record<string, unknown> = {
+            iss: state.issuer,
+            sub: code.subject,
+            aud: id,
+            iat: now,
+            exp: now + 300,
+            ...(code.nonce !== undefined && { nonce: code.nonce }),
+          }
+          options.idTokenChange?.(claims)
+          answer.id_token = await state.sign(claims, { typ: 'JWT' })
+        }
+        return tokenAnswer(res, 200, answer)
       }
 
       if (grant === 'refresh_token') {
@@ -633,6 +724,7 @@ export async function startOAuthServer(
           known.scope,
           known.family,
           form.get('resource') ?? undefined,
+          known.subject,
         )
         if (!(options.rotate ?? true)) {
           refreshes.delete(String(answer.refresh_token))

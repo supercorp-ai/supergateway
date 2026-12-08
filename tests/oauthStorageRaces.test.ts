@@ -193,6 +193,12 @@ test('a writer that slept while others wrote finds the record moved on, even wit
     value: { generation: 4 },
     generation: 5,
   })
+  // What it put in place, long after its generation was cleared, is gone:
+  // the generations left run up to the newest.
+  assert.deepEqual(
+    readdirSync(dir).map((one) => one.split('.').slice(1).join('.')),
+    ['5.json'],
+  )
 })
 
 test('a writer that loses its generation to another removes what it wrote', async (t) => {
@@ -257,6 +263,80 @@ test('once a write is in place, failing to clear what it superseded does not fai
   refuse = true
   assert.equal(await storage.write(grant, rotated, 1), 2)
   assert.deepEqual(await storage.read(grant), { value: rotated, generation: 2 })
+  // The next write clears all it supersedes, the oldest first. (The
+  // temporary file the refused clearing left goes with the hourly sweep.)
+  refuse = false
+  assert.equal(await storage.write(grant, tokens, 2), 3)
+  assert.deepEqual(
+    readdirSync(storage.dir)
+      .filter((one) => !one.endsWith('.tmp'))
+      .map((one) => one.split('.').slice(1).join('.')),
+    ['3.json'],
+  )
+})
+
+test('a file that cannot be looked at, as a write checks it followed the newest, is taken as there: the write in place stands', async (t) => {
+  onWindows(t)
+  let refuse = false
+  let looks = 0
+  const { FileOAuthStorage } = await storageWith(t, 'lstat-fails', {
+    lstat: (async (...args: Parameters<typeof fs.lstat>) => {
+      if (refuse) {
+        looks++
+        throw failure('EPERM')
+      }
+      return fs.lstat(...args)
+    }) as typeof fs.lstat,
+  })
+  const storage = new FileOAuthStorage(directory(t), { busyFor: 50 })
+  await storage.write(grant, tokens, 0)
+  refuse = true
+  assert.equal(await storage.write(grant, rotated, 1), 2)
+  // Looked at again while it might be let go, then taken as there.
+  assert.ok(looks > 2, String(looks))
+  refuse = false
+  assert.deepEqual(await storage.read(grant), { value: rotated, generation: 2 })
+  // A file that is not there is not, whatever else is.
+  assert.equal(
+    await new FileOAuthStorage(storage.dir).read({
+      ...grant,
+      key: { ...grant.key, principal: 'other' },
+    }),
+    undefined,
+  )
+})
+
+test('a superseded generation that cannot be cleared stops the clearing there: the generations left are one run, and a reader by name finds the newest', async (t) => {
+  let stuck = ''
+  const { FileOAuthStorage } = await storageWith(t, 'clear-stuck', {
+    rm: (async (...args: Parameters<typeof fs.rm>) => {
+      if (stuck && String(args[0]).endsWith(stuck)) throw failure('EPERM')
+      return fs.rm(...args)
+    }) as typeof fs.rm,
+  })
+  const dir = directory(t)
+  const writer = new FileOAuthStorage(dir)
+  const reader = new FileOAuthStorage(dir)
+  await writer.write(grant, tokens, 0)
+  // The reader remembers generation 1.
+  assert.equal((await reader.read(grant))!.generation, 1)
+  stuck = '.1.json'
+  await writer.write(grant, rotated, 1)
+  await writer.write(grant, { access_token: 'a3' }, 2)
+  const generations = () =>
+    readdirSync(dir)
+      .filter((one) => /\.json$/.test(one))
+      .map((one) => Number(one.split('.')[1]))
+      .sort()
+  assert.deepEqual(generations(), [1, 2, 3])
+  assert.deepEqual(await reader.read(grant), {
+    value: { access_token: 'a3' },
+    generation: 3,
+  })
+  // Its write follows the newest; once the file can go, the next clears all.
+  stuck = ''
+  assert.equal(await reader.write(grant, tokens, 3), 4)
+  assert.deepEqual(generations(), [4])
 })
 
 test('a generation cleared between listing and reading it is read again from the newer one', async (t) => {
@@ -288,7 +368,9 @@ test('a kept copy listed but never found is passed over', async (t) => {
   const storage = new FileOAuthStorage(directory(t))
   await storage.write(grant, tokens, 0)
   phantom = `${baseIn(storage.dir).slice(storage.dir.length + 1)}.9.unsaved`
-  assert.deepEqual(await storage.read(grant), { value: tokens, generation: 1 })
+  // Read by a process that has not written it: the directory is listed.
+  const reader = new FileOAuthStorage(storage.dir)
+  assert.deepEqual(await reader.read(grant), { value: tokens, generation: 1 })
 })
 
 test('a record is on disk before it is put in place, and its name is on disk before the save returns', async (t) => {
@@ -327,7 +409,9 @@ test('at one generation, the record put in place wins in whatever order the dire
     `${base}.2.unsaved`,
     readFileSync(`${base}.2.json`, 'utf8').replace('"a2"', '"stale"'),
   )
-  assert.deepEqual(await storage.read(grant), { value: rotated, generation: 2 })
+  // Read by a process that has not written it: the directory is listed.
+  const reader = new FileOAuthStorage(storage.dir)
+  assert.deepEqual(await reader.read(grant), { value: rotated, generation: 2 })
 })
 
 test('on a file system without links, each generation is created whole by one writer only', async (t) => {
@@ -474,6 +558,9 @@ test('removing what is not there writes nothing; a removal is forgotten a day on
   // Unreadable, and old: left alone.
   writeFileSync(join(storage.dir, `pending-${'0'.repeat(32)}.1.json`), 'x')
   utimesSync(join(storage.dir, `pending-${'0'.repeat(32)}.1.json`), day, day)
+  // A minute on, removals are looked for again.
+  storage['forgotAt'] -= 60_000
+  storage['sweptAt'] -= 3600_000
   await storage.write(pending('next'), {}, 0)
   await storage.remove(pending('next'), 1)
   const left = readdirSync(storage.dir)
@@ -498,6 +585,8 @@ test('forgetting removals leaves a link planted among the records alone', async 
   utimesSync(join(storage.dir, removal), day, day)
   const planted = `pending-${'1'.repeat(32)}.1.json`
   symlinkSync(join(storage.dir, removal), join(storage.dir, planted))
+  storage['forgotAt'] -= 60_000
+  storage['sweptAt'] -= 3600_000
   await storage.write({ kind: 'pending', key: { state: 't' } }, {}, 0)
   await storage.remove({ kind: 'pending', key: { state: 't' } }, 1)
   const left = readdirSync(storage.dir)

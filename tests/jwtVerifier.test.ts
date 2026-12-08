@@ -189,6 +189,44 @@ test('the same user has the same id from any token; another user, or issuer, ano
   assert.match(alice, /^user:[0-9a-f]{64}$/)
 })
 
+test('with "principalClaim", the claim it names is who the user is; a token without it is refused', async (t) => {
+  // Okta: an access token's `sub` is the login name, `uid` the user's id.
+  const setup = await setUp(t, {
+    principalClaim: { accessToken: 'uid', idToken: 'sub' },
+  })
+  const verdict = await setup.verifier.verify(
+    bearer(await setup.as.mint({ sub: 'alice@example.com', uid: '00u-alice' })),
+  )
+  assert.ok('auth' in verdict)
+  assert.equal(verdict.auth.principal.subject, '00u-alice')
+  assert.equal(
+    verdict.auth.principal.id,
+    `user:${createHash('sha256')
+      .update(['sg-principal-v1', setup.as.issuer, '00u-alice'].join('\0'))
+      .digest('hex')}`,
+  )
+  // A login name reused by someone else later is not their id.
+  const reused = await setup.verifier.verify(
+    bearer(await setup.as.mint({ sub: 'alice@example.com', uid: '00u-other' })),
+  )
+  assert.ok('auth' in reused)
+  assert.notEqual(reused.auth.principal.id, verdict.auth.principal.id)
+  for (const uid of [undefined, '', 7])
+    assert.deepEqual(
+      await refusal(setup, bearer(await setup.as.mint({ uid }))),
+      invalid(
+        'the token names no uid, the claim "principalClaim" names users by',
+      ),
+    )
+  // One name for both: Entra's `oid`.
+  const entra = await setUp(t, { principalClaim: 'oid' })
+  const named = await entra.verifier.verify(
+    bearer(await entra.as.mint({ sub: 'pairwise', oid: 'alice-oid' })),
+  )
+  assert.ok('auth' in named)
+  assert.equal(named.auth.principal.subject, 'alice-oid')
+})
+
 test('no token is answered with the challenge alone; another scheme is no token', async (t) => {
   const setup = await setUp(t)
   const none = { status: 401, reason: 'no access token was sent' }

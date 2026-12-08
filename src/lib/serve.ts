@@ -1,4 +1,4 @@
-import type { IncomingMessage, Server } from 'http'
+import type { IncomingMessage, Server, ServerResponse } from 'http'
 import type { Duplex } from 'node:stream'
 import type { AddressInfo } from 'node:net'
 import { createServer } from 'http'
@@ -8,6 +8,19 @@ import type { ServerStatus } from './serverStatus.js'
 import type { InboundAuth } from './inboundAuth.js'
 import { keepConnectionsAlive } from './keepConnectionsAlive.js'
 import { listenOn, type ListenerOptions } from './listenHost.js'
+
+/**
+ * Where the gateway serves its own pages, outside every server's routes:
+ * the connect page of `tokenSharing: "user"`, under `baseUrl`.
+ */
+export const CONNECT_PATH = '/.supergateway'
+
+/** The gateway's own pages: what they don't answer is passed on. */
+export type OwnPages = (
+  req: IncomingMessage,
+  res: ServerResponse,
+  next: () => void,
+) => void
 
 /**
  * One server's part of a listening gateway: its routes, ready to be served on
@@ -70,6 +83,8 @@ export type ServeOptions = ListenerOptions & {
   mounts: Mount[]
   /** The gateway's own health endpoints. */
   healthEndpoints: string[]
+  /** The gateway's own pages, if it has any (the connect page). */
+  pages?: OwnPages
   /** Told where the port opened, after the mounts have logged it. */
   onListening?: (bound: AddressInfo) => void
   /** What the `listening` event says about the port: see `announce`. */
@@ -101,12 +116,13 @@ export function serveMounts({
   logger,
   mounts,
   healthEndpoints,
+  pages,
   onListening: told,
   describe,
   ...listener
 }: ServeOptions): Server {
   const { host } = listener
-  const handler = shared(mounts, healthEndpoints)
+  const handler = shared(mounts, healthEndpoints, pages)
 
   const onListening = (bound: AddressInfo) => {
     announce(logger, bound.port, describe)
@@ -149,19 +165,32 @@ export function listenAlone(
   logger: Logger,
   onListening: (bound: AddressInfo) => void,
   describe?: Describe,
+  pages?: OwnPages,
 ): Server {
   const ready = (bound: AddressInfo) => {
     announce(logger, bound.port, describe)
     mount.listening(listener.host, bound.port)
     onListening(bound)
   }
+  // The gateway's own pages first; without any, the server's app as ever.
+  const app = pages ? withPages(mount.app, pages) : mount.app
   if (!mount.upgrade)
-    return keepConnectionsAlive(listenOn(mount.app, listener, ready))
+    return keepConnectionsAlive(listenOn(app, listener, ready))
   // See the createServer note in serveMounts.
   // eslint-disable-next-line @typescript-eslint/no-misused-promises
-  const httpServer = keepConnectionsAlive(createServer(mount.app))
+  const httpServer = keepConnectionsAlive(createServer(app))
   httpServer.on('upgrade', mount.upgrade.handle)
   return listenOn(httpServer, listener, ready)
+}
+
+// An app that answers the gateway's own pages, and passes the rest to
+// `app`, as several servers' shared one does.
+function withPages(app: express.Express, pages: OwnPages) {
+  const outer = express()
+  outer.use(pages)
+  // See the note on Express 4's app in `shared`.
+  outer.use((req, res, next) => void app(req, res, next))
+  return outer
 }
 
 /**
@@ -183,12 +212,17 @@ export function metadataOwners(mounts: Mount[]) {
   return owners
 }
 
-function shared(mounts: Mount[], healthEndpoints: string[]) {
+function shared(
+  mounts: Mount[],
+  healthEndpoints: string[],
+  pages: OwnPages | undefined,
+) {
   const app = express()
   for (const ep of healthEndpoints)
     app.get(ep, (_req, res) => {
       res.send('ok')
     })
+  if (pages) app.use(pages)
   const metadata = metadataOwners(mounts)
   app.use((req, res, next) => {
     // A metadata URL more than one server has goes to none of them.
@@ -197,7 +231,7 @@ function shared(mounts: Mount[], healthEndpoints: string[]) {
       : mountFor(mounts, req.path)
     if (!mount) return next()
     // An Express 4 app returns nothing; @types/express says it may return a
-    // promise (see the createServer note above).
+    // promise (see the createServer note in serveMounts).
     void mount.app(req, res, next)
   })
   return app

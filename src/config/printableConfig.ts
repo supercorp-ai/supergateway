@@ -2,7 +2,7 @@ import type { Config, EndpointOptions, InnerServer } from './configFile.js'
 import { redactQuery } from '../lib/urlCredentials.js'
 import { isSensitiveHeader } from '../lib/headers.js'
 import { PROCESS_KEYS } from './configKeys.js'
-import type { OAuthBlock } from './oauthSettings.js'
+import { PLAIN_SETTINGS } from './oauthSettings.js'
 
 /**
  * The config as a file would write it, secrets redacted unless `redact` is
@@ -17,24 +17,29 @@ export function printableConfig(config: Config, redact = true): unknown {
         isSensitiveHeader(name) ? hidden(value) : value,
       ]),
     )
+  // An `oauth` as the file wrote it: a field that may be a secret redacted.
+  const oauth = (written: unknown) =>
+    written !== null && typeof written === 'object' && !Array.isArray(written)
+      ? Object.fromEntries(
+          Object.entries(written).map(([key, value]) => [
+            key,
+            PLAIN_SETTINGS.has(key) || !redact ? value : '<redacted>',
+          ]),
+        )
+      : written
   const options = (o: EndpointOptions) => {
     const out: Record<string, unknown> = { ...o }
     if (o.apiKey) out.apiKey = o.apiKey.map(hidden)
     if (o.oauth2Bearer) out.oauth2Bearer = hidden(o.oauth2Bearer)
     if (o.headers) out.headers = redactMap(o.headers)
+    const secret = o.jwt?.oidc?.clientSecret
+    if (secret)
+      out.jwt = {
+        ...o.jwt,
+        oidc: { ...o.jwt!.oidc, clientSecret: hidden(secret) },
+      }
     return out
   }
-  // `oauth` as a file writes it, its secrets hidden: the top level's
-  // defaults are in each entry's.
-  const oauth = ({ settings }: OAuthBlock) => ({
-    ...settings,
-    ...(settings.clientSecret !== undefined && {
-      clientSecret: hidden(settings.clientSecret),
-    }),
-    ...(settings.clientPrivateKey !== undefined && {
-      clientPrivateKey: hidden(settings.clientPrivateKey),
-    }),
-  })
   const server = (s: Omit<InnerServer, 'name'>) => {
     const out = sourceFields(s.source, redact)
     // Every value: a secret goes by any name here (DATABASE_URL, PGPASS).
@@ -45,10 +50,10 @@ export function printableConfig(config: Config, redact = true): unknown {
     if (s.cwd) out.cwd = s.cwd
     if (s.headers) out.headers = redactMap(s.headers)
     if (s.oauth2Bearer) out.oauth2Bearer = hidden(s.oauth2Bearer)
+    if (s.oauthAsWritten !== undefined) out.oauth = oauth(s.oauthAsWritten)
     if (s.toolPrefix) out.toolPrefix = s.toolPrefix
     if (s.tools) out.tools = s.tools
     if (s.toolNames) out.toolNames = s.toolNames
-    if (s.oauth) out.oauth = oauth(s.oauth)
     // A combined server's own process settings.
     PROCESS_KEYS.forEach((key) => {
       if (s[key] !== undefined) out[key] = s[key]
@@ -56,23 +61,35 @@ export function printableConfig(config: Config, redact = true): unknown {
     return out
   }
   const entries = Object.fromEntries(
-    config.entries.map(({ name, path, server: s, oauth: o, ...rest }) => [
-      name,
-      {
-        ...('members' in s
-          ? {
-              mcpServers: Object.fromEntries(
-                s.members.map(({ name: member, ...m }) => [member, server(m)]),
-              ),
-            }
-          : server(s)),
-        ...(path === `/${name}` ? {} : { path }),
-        ...options(rest),
-        ...(o && { oauth: oauth(o) }),
-      },
-    ]),
+    config.entries.map(
+      ({ name, path, server: s, oauth: _, oauthAsWritten, ...rest }) => [
+        name,
+        {
+          ...('members' in s
+            ? {
+                mcpServers: Object.fromEntries(
+                  s.members.map(({ name: member, ...m }) => [
+                    member,
+                    server(m),
+                  ]),
+                ),
+              }
+            : server(s)),
+          ...(path === `/${name}` ? {} : { path }),
+          ...options(rest),
+          ...(oauthAsWritten !== undefined && { oauth: oauth(oauthAsWritten) }),
+        },
+      ],
+    ),
   )
-  return { ...config.gateway, ...options(config.defaults), mcpServers: entries }
+  return {
+    ...config.gateway,
+    ...options(config.defaults),
+    ...(config.oauthAsWritten !== undefined && {
+      oauth: oauth(config.oauthAsWritten),
+    }),
+    mcpServers: entries,
+  }
 }
 
 // What to run, or where to connect, as a file writes it.

@@ -32,6 +32,8 @@ export class CombinedCatalog {
     private readonly warned: Set<string>,
     /** The servers still there. */
     private readonly live: () => Backend[],
+    /** Those left out until the session's user signs in to them. */
+    private readonly denied: () => Backend[],
   ) {}
 
   /** What the session knew is no longer so: the next call looks again. */
@@ -128,7 +130,28 @@ export class CombinedCatalog {
       const owner = (await this.table(method, fresh)).get(name as string)
       if (owner && !owner.gone) return owner
     }
-    throw new RpcError(INVALID_PARAMS, `Unknown ${LISTS[method].what}: ${name}`)
+    throw (
+      this.signInFor(method === 'tools/list' ? String(name) : undefined) ??
+      new RpcError(INVALID_PARAMS, `Unknown ${LISTS[method].what}: ${name}`)
+    )
+  }
+
+  // What no server there has may be one's the user is yet to sign in to:
+  // the one whose tool prefix a tool's name has, else the first such
+  // server, is the answer, with the user's link. Once signed in, the next
+  // session has its list.
+  private signInFor(tool: string | undefined) {
+    const denied = this.denied().filter((backend) => {
+      const prefix = backend.member.toolNames?.prefix
+      return !prefix || tool === undefined || tool.startsWith(prefix)
+    })
+    const backend =
+      (tool !== undefined &&
+        denied.find((one) => one.member.toolNames?.prefix)) ||
+      denied[0]
+    if (!backend) return undefined
+    const { code, message, data } = backend.denied!
+    return new RpcError(code, message, data)
   }
 
   // The server with the resource at `uri`: one that lists it, or one with a
@@ -147,6 +170,9 @@ export class CombinedCatalog {
         )
           return owner
     }
-    throw new RpcError(RESOURCE_NOT_FOUND, 'Resource not found', { uri })
+    throw (
+      this.signInFor(undefined) ??
+      new RpcError(RESOURCE_NOT_FOUND, 'Resource not found', { uri })
+    )
   }
 }

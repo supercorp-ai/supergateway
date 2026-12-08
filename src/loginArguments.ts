@@ -2,8 +2,8 @@ import { Parser } from 'yargs/helpers'
 
 /** What `supergateway login` and `logout` take, besides one name or URL. */
 export const LOGIN_OPTIONS = {
-  string: ['config', 'tokenDir'],
-  boolean: ['noBrowser', 'deviceCode', 'prune', 'help'],
+  string: ['config', 'tokenDir', 'user', 'principal'],
+  boolean: ['noBrowser', 'deviceCode', 'prune', 'all', 'help'],
 }
 
 /** The arguments after `login` or `logout`, read as those commands do. */
@@ -11,6 +11,8 @@ export function parseLoginArguments(rest: string[]) {
   // `--no-browser` is `--noBrowser`, not "browser: false".
   return Parser(rest, {
     ...LOGIN_OPTIONS,
+    // `--user <issuer> <subject>`.
+    narg: { user: 2 },
     alias: { help: ['h'] },
     configuration: {
       'strip-dashed': true,
@@ -35,7 +37,8 @@ export function unknownLoginOptions(
 /**
  * Whether a command line is `supergateway login …` or `logout …`: the word
  * first, nothing after it but their own options, and what they act on: one
- * name or URL, or for `logout` `--prune`; or asking how to use them (-h).
+ * name or URL, or for `logout` `--prune` or `--all`; or asking how to use
+ * them (-h).
  * Anything else (`login --stdio …`, `login --port 0`, `login --config f`
  * with no name, two names) is the gateway's command line as it always was,
  * the word a stray argument it warns about and ignores, so a deployment
@@ -50,6 +53,8 @@ export function isLoginCommand(args: string[]): boolean {
   return (
     names === 1 ||
     (names === 0 &&
-      (parsed.help === true || (command === 'logout' && parsed.prune === true)))
+      (parsed.help === true ||
+        (command === 'logout' &&
+          (parsed.prune === true || parsed.all === true))))
   )
 }

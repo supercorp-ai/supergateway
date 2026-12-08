@@ -22,6 +22,11 @@ export interface AuthServer {
   /** It accepts a URL as a client id (Client ID Metadata Documents). */
   acceptsClientUrl: boolean
   /**
+   * Configured by its endpoints with no issuer: known by its token
+   * endpoint, which an `iss` it sends back will not match.
+   */
+  issuerFromTokenUrl?: true
+  /**
    * Found by guessing, for a server from before resource metadata
    * (MCP 2025-03-26): its own origin's /authorize, /token and /register.
    */
@@ -352,7 +357,12 @@ function explicit(
 ): AuthServer {
   const tokenEndpoint = oauthUrl(endpoints.tokenUrl, 'tokenUrl')
   return {
-    issuer: issuer ?? tokenEndpoint.href,
+    // Without one configured, known by its token endpoint: its origin and
+    // path, less what varies (query) and one trailing slash.
+    issuer:
+      issuer ??
+      `${tokenEndpoint.origin}${tokenEndpoint.pathname.replace(/\/$/, '')}`,
+    ...(issuer === undefined && { issuerFromTokenUrl: true }),
     authorizationEndpoint:
       endpoints.authorizationUrl === undefined
         ? undefined

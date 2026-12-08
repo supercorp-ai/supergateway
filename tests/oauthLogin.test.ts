@@ -1181,7 +1181,7 @@ test('a device login cut short is resumed with the same code', async (t) => {
   const { login, OAuthLoginError } = await polling(t, 'device-resume')
   const setup = await setUp(t, {}, { method: 'device', timeout: 100 })
   await assert.rejects(login(setup.context), (error: unknown) => {
-    assert.ok(error instanceof OAuthLoginError)
+    assert.ok(error instanceof OAuthLoginError, String(error))
     assert.equal(error.failure, 'timeout')
     return true
   })
@@ -1238,7 +1238,7 @@ test('a device login turned down, expired or refused says so, and is not kept', 
       { method: 'device' },
     )
     await assert.rejects(login(setup.context), (error: unknown) => {
-      assert.ok(error instanceof OAuthLoginError)
+      assert.ok(error instanceof OAuthLoginError, String(error))
       assert.equal(error.failure, failure)
       return true
     })
@@ -1250,7 +1250,7 @@ test('a device code that runs out while waiting ends the login', async (t) => {
   const { login, OAuthLoginError } = await polling(t, 'device-expiry')
   const setup = await setUp(t, { deviceExpiresIn: 1 }, { method: 'device' })
   await assert.rejects(login(setup.context), (error: unknown) => {
-    assert.ok(error instanceof OAuthLoginError)
+    assert.ok(error instanceof OAuthLoginError, String(error))
     assert.equal(error.failure, 'expired')
     assert.match(
       error.message,
@@ -1274,7 +1274,7 @@ test('a device login where the server offers none, or will not start one, is ref
     { method: 'device' },
   )
   await assert.rejects(login(none.context), (error: unknown) => {
-    assert.ok(error instanceof OAuthLoginError)
+    assert.ok(error instanceof OAuthLoginError, String(error))
     assert.equal(error.failure, 'unsupported')
     return true
   })
@@ -1287,7 +1287,7 @@ test('a device login where the server offers none, or will not start one, is ref
     },
   )
   await assert.rejects(login(unknown.context), (error: unknown) => {
-    assert.ok(error instanceof OAuthLoginError)
+    assert.ok(error instanceof OAuthLoginError, String(error))
     assert.equal(error.failure, 'refused')
     assert.equal(error.serverError, 'invalid_client')
     return true
@@ -1296,7 +1296,7 @@ test('a device login where the server offers none, or will not start one, is ref
   const broken = await setUp(t, {}, { method: 'device' })
   broken.server.deviceAuthorizationEndpoint = new URL('http://127.0.0.1:1/x')
   await assert.rejects(login(broken.context), (error: unknown) => {
-    assert.ok(error instanceof OAuthLoginError)
+    assert.ok(error instanceof OAuthLoginError, String(error))
     assert.equal(error.failure, 'failed')
     return true
   })
@@ -1326,7 +1326,7 @@ test('a device login cancelled while polling stops at once', async (t) => {
     },
   )
   await assert.rejects(login(setup.context), (error: unknown) => {
-    assert.ok(error instanceof OAuthLoginError)
+    assert.ok(error instanceof OAuthLoginError, String(error))
     assert.equal(error.failure, 'cancelled')
     return true
   })
@@ -1403,7 +1403,7 @@ test('a device login cancelled during a poll the server has not answered stops a
   )
   const started = Date.now()
   await assert.rejects(login(setup.context), (error: unknown) => {
-    assert.ok(error instanceof OAuthLoginError)
+    assert.ok(error instanceof OAuthLoginError, String(error))
     assert.equal(error.failure, 'cancelled')
     return true
   })
@@ -1825,4 +1825,49 @@ test('an IPv6 host is written in brackets, and the listener listens where it is 
   }
   await assert.rejects(login(setup.context), rejects('cancelled'))
   assert.equal(answered, 400)
+})
+
+test('a server configured by its endpoints alone, that names itself, is told how to be named', async (t) => {
+  const setup = await setUp(t, { iss: true })
+  const { authServer } = await discover(new URL(setup.as.resource), {
+    endpoints: {
+      tokenUrl: setup.server.tokenEndpoint.href,
+      authorizationUrl: setup.server.authorizationEndpoint!.href,
+    },
+  })
+  const record: OAuthRecord = {
+    kind: 'grant',
+    key: { ...setup.record.key, issuer: authServer.issuer },
+  }
+  const error = await login({
+    ...setup.context,
+    record,
+    server: authServer,
+  }).then(
+    () => assert.fail('signed in'),
+    (error: unknown) => error as Error,
+  )
+  assert.ok(error instanceof OAuthLoginError, String(error))
+  assert.equal(error.failure, 'mismatch')
+  assert.equal(
+    error.message,
+    `The sign-in came back from ${setup.as.issuer}, not ${authServer.issuer}: if ${setup.as.issuer} is the server configured, set its "issuer" to ${setup.as.issuer}`,
+  )
+  // A server whose issuer was looked up or configured is not told so.
+  const named = await setUp(
+    t,
+    { iss: true },
+    {
+      openBrowser: async (url) => {
+        void browse(url, (back) =>
+          back.searchParams.set('iss', 'https://evil.example'),
+        ).catch(() => {})
+        return true
+      },
+    },
+  )
+  await assert.rejects(login(named.context), (error: Error) => {
+    assert.doesNotMatch(error.message, /set its "issuer"/)
+    return true
+  })
 })

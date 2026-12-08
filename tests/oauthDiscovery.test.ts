@@ -591,19 +591,36 @@ test('issuers may be pinned as a list, any of which the resource names; what it 
 test('a server configured by its endpoints is not looked up, and is known by its issuer, else its token endpoint', async (t) => {
   const as = await server(t, { prm: 'none', metadata: 'none' })
   const endpoints = {
-    tokenUrl: 'https://login.example/oauth/token?v=1',
+    tokenUrl: 'https://login.example/oauth/token/?v=1',
     authorizationUrl: 'https://login.example/oauth/authorize',
   }
   const found = await discover(new URL(`${as.resource}?q=1`), { endpoints })
   assert.deepEqual(found.authServer, {
-    issuer: 'https://login.example/oauth/token?v=1',
+    // Known by its token endpoint, less its query and one trailing
+    // slash, so the same server configured either way is one login.
+    issuer: 'https://login.example/oauth/token',
     authorizationEndpoint: new URL(endpoints.authorizationUrl),
     tokenEndpoint: new URL(endpoints.tokenUrl),
     codeChallengeMethods: [],
     sendsIssuer: false,
     acceptsClientUrl: false,
     guessed: false,
+    issuerFromTokenUrl: true,
   })
+  const plain = await discover(new URL(as.resource), {
+    endpoints: { tokenUrl: 'https://login.example/oauth/token' },
+  })
+  assert.equal(plain.authServer.issuer, 'https://login.example/oauth/token')
+  // Only one slash goes: a path that ends in two keeps one.
+  const doubled = await discover(new URL(as.resource), {
+    endpoints: { tokenUrl: 'https://login.example/oauth/token//' },
+  })
+  assert.equal(doubled.authServer.issuer, 'https://login.example/oauth/token/')
+  // At the root, the origin alone.
+  const root = await discover(new URL(as.resource), {
+    endpoints: { tokenUrl: 'https://login.example/' },
+  })
+  assert.equal(root.authServer.issuer, 'https://login.example')
   assert.equal(found.resource, `${as.resource}?q=1`)
   assert.equal(found.resourceId, as.resource)
   assert.equal(found.scopesSupported, undefined)
@@ -618,6 +635,7 @@ test('a server configured by its endpoints is not looked up, and is known by its
   })
   assert.equal(named.authServer.issuer, 'https://login.example')
   assert.equal(named.authServer.authorizationEndpoint, undefined)
+  assert.equal(named.authServer.issuerFromTokenUrl, undefined)
 })
 
 test('a server configured by its endpoints still reads what the resource says of itself', async (t) => {

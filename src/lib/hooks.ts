@@ -339,9 +339,10 @@ const frozen = <T>(value: T): T => {
   return value
 }
 
-const requestOf = (
+/** A request as the `request` hook is shown it. */
+export const requestOf = (
   req: IncomingMessage,
-  auth: InboundAuth | undefined,
+  auth?: InboundAuth,
 ): HookRequest => ({
   method: req.method!,
   path: req.url!.split('?')[0],

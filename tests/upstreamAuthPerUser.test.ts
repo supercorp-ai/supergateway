@@ -531,6 +531,33 @@ test('a login another process holds: the page says so; one it completes, connect
   await held
 })
 
+test('two servers at one resource, in one process: a sign-in for one is under way for the other, and its grant is both’s', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice')
+  const mirrored = setup.userOf('alice', {}, 'mirror')
+  const link = (await denialOf(alice.fetch(BASE))).url!
+  const other = (await denialOf(mirrored.fetch(BASE))).url!
+  // Proven for remote; its login at the server under way.
+  const browser = setup.browser('alice')
+  const posted = await browser.request(link, {
+    method: 'POST',
+    headers: { origin: BASE },
+  })
+  const atIssuer = await browser.request(posted.headers.get('location')!)
+  const proven = await browser.request(atIssuer.headers.get('location')!)
+  const visit = await setup.browser('alice').connect(other)
+  assert.equal(visit.response.status, 409)
+  assert.match(
+    visit.body,
+    /A sign-in of yours to .* is already under way, started for mirror or another server that signs in there\. Finish it/,
+  )
+  assert.doesNotMatch(visit.body, /process/)
+  const done = await browser.follow(proven.headers.get('location')!)
+  assert.equal(done.response.status, 200, done.body)
+  assert.equal(await whoami(alice), 'alice@up')
+  assert.equal(await whoami(mirrored), 'alice@up')
+})
+
 test('a login completed by another process while this one waited: connected', async (t) => {
   const setup = await setUp(t)
   const alice = setup.userOf('alice')

@@ -5,7 +5,7 @@ import type { ServerSource } from './lib/serverSource.js'
 import { remoteConnect, remotesOf, signsInEachUser } from './lib/redirects.js'
 import type { ConnectPage } from './lib/connectPage.js'
 import type { MemberServer } from './config/cliConfig.js'
-import type { ServerHooks } from './lib/hooks.js'
+import { requestOf, type ServerHooks } from './lib/hooks.js'
 import type { EntryOAuth, UrlLimits } from './config/cliForEntry.js'
 import type { ProcessOptions } from './config/configTypes.js'
 import { parseUpstreamUrl } from './lib/urlCredentials.js'
@@ -184,6 +184,10 @@ const listenerArgs = (
         // step reached.
         start: (user, challenge) =>
           remoteConnect(remote, user, challenge, logger),
+        // Its steps are requests to the server, as its routes are.
+        ...(hooks?.request && {
+          request: (req) => hooks.request!(requestOf(req)),
+        }),
       })
   }
   return {

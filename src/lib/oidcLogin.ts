@@ -46,8 +46,12 @@ export class IdentityError extends Error {
   }
 }
 
-/** The address the browser is sent to, to sign in at the issuer. */
-export function identityUrl(request: IdentityRequest) {
+/**
+ * The address the browser is sent to, to sign in at the issuer; with
+ * `selectAccount`, the issuer is asked to let the user choose the account
+ * rather than go on with the one it has signed in.
+ */
+export function identityUrl(request: IdentityRequest, selectAccount = false) {
   const url = new URL(request.server.authorizationEndpoint!)
   const q = url.searchParams
   q.set('response_type', 'code')
@@ -56,6 +60,7 @@ export function identityUrl(request: IdentityRequest) {
   q.set('scope', 'openid')
   q.set('state', request.state)
   q.set('nonce', request.nonce)
+  if (selectAccount) q.set('prompt', 'select_account')
   q.set(
     'code_challenge',
     createHash('sha256').update(request.codeVerifier).digest('base64url'),

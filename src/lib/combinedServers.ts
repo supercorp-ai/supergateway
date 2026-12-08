@@ -8,6 +8,10 @@ import {
   type Params,
 } from './combinedRules.js'
 
+// A login denial, as a server delivers it: the gateway's own data on it.
+const isLoginDenialData = (data: unknown) =>
+  isObject(data) && isObject(data.supergateway)
+
 /**
  * The servers of one combined session: started when the session is, asked
  * what they speak, and left out when one fails to say, cannot speak what the
@@ -100,8 +104,19 @@ export class CombinedServers {
       if (typeof result.instructions === 'string')
         backend.instructions = result.instructions
     } catch (err) {
+      // Its user is to sign in to it: what it said goes to the client.
+      if (err instanceof RpcError && isLoginDenialData(err.data))
+        backend.denied = err
       this.leaveOut(backend, (err as Error).message)
     }
+  }
+
+  /**
+   * Those left out of the session because its user must sign in to them
+   * first, in the order configured.
+   */
+  denied() {
+    return this.backends.filter((backend) => backend.denied)
   }
 
   // A server that answered a later version than another is started again and

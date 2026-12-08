@@ -50,6 +50,13 @@ export interface JwtSettings {
    * page asks each user to prove they are the one the link is for. Without
    * it, the gateway registers itself with the issuer (RFC 7591), where the
    * issuer lets it.
+   *
+   * The ID token must name the user by the same `sub` as their access
+   * tokens do. An issuer whose subjects are pairwise, one for each app
+   * (Microsoft Entra's `sub`), can name them differently for the gateway's
+   * client: every user is then told they signed in as someone else.
+   * Naming users by another claim (`principalClaim`, Entra's `oid`) is
+   * reserved for a later version.
    */
   oidc?: OidcSettings
 }

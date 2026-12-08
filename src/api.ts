@@ -238,7 +238,10 @@ export interface SupergatewayHooks {
   /**
    * Every HTTP request to a server's routes, and every WebSocket upgrade,
    * before anything is done with it. The gateway's own health endpoints,
-   * shared by several servers, are no server's and are not shown.
+   * shared by several servers, are no server's and are not shown. With
+   * `tokenSharing: "user"`, each step of a user's sign-in on the connect
+   * page is shown as the server's, once the link or sign-in it is for is
+   * found (one for none is turned away without it).
    */
   onRequest?(request: {
     server: string

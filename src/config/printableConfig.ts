@@ -1,13 +1,8 @@
-import type {
-  Config,
-  EndpointOptions,
-  Entry,
-  InnerServer,
-} from './configFile.js'
+import type { Config, EndpointOptions, InnerServer } from './configFile.js'
 import { redactQuery } from '../lib/urlCredentials.js'
 import { isSensitiveHeader } from '../lib/headers.js'
 import { PROCESS_KEYS } from './configKeys.js'
-import type { OAuthBlock } from './oauthSettings.js'
+import { PLAIN_SETTINGS } from './oauthSettings.js'
 
 /**
  * The config as a file would write it, secrets redacted unless `redact` is
@@ -22,19 +17,21 @@ export function printableConfig(config: Config, redact = true): unknown {
         isSensitiveHeader(name) ? hidden(value) : value,
       ]),
     )
-  // A sign-in as a file writes it: its settings, the secret redacted.
-  const oauth = ({ settings }: OAuthBlock) => ({
-    ...settings,
-    ...(settings.clientSecret && {
-      clientSecret: hidden(settings.clientSecret),
-    }),
-  })
-  const options = (o: EndpointOptions & Pick<Entry, 'oauth'>) => {
+  // An `oauth` as the file wrote it: a field that may be a secret redacted.
+  const oauth = (written: unknown) =>
+    written !== null && typeof written === 'object' && !Array.isArray(written)
+      ? Object.fromEntries(
+          Object.entries(written).map(([key, value]) => [
+            key,
+            PLAIN_SETTINGS.has(key) || !redact ? value : '<redacted>',
+          ]),
+        )
+      : written
+  const options = (o: EndpointOptions) => {
     const out: Record<string, unknown> = { ...o }
     if (o.apiKey) out.apiKey = o.apiKey.map(hidden)
     if (o.oauth2Bearer) out.oauth2Bearer = hidden(o.oauth2Bearer)
     if (o.headers) out.headers = redactMap(o.headers)
-    if (o.oauth) out.oauth = oauth(o.oauth)
     const secret = o.jwt?.oidc?.clientSecret
     if (secret)
       out.jwt = {
@@ -53,7 +50,7 @@ export function printableConfig(config: Config, redact = true): unknown {
     if (s.cwd) out.cwd = s.cwd
     if (s.headers) out.headers = redactMap(s.headers)
     if (s.oauth2Bearer) out.oauth2Bearer = hidden(s.oauth2Bearer)
-    if (s.oauth) out.oauth = oauth(s.oauth)
+    if (s.oauthAsWritten !== undefined) out.oauth = oauth(s.oauthAsWritten)
     if (s.toolPrefix) out.toolPrefix = s.toolPrefix
     if (s.tools) out.tools = s.tools
     if (s.toolNames) out.toolNames = s.toolNames
@@ -64,22 +61,35 @@ export function printableConfig(config: Config, redact = true): unknown {
     return out
   }
   const entries = Object.fromEntries(
-    config.entries.map(({ name, path, server: s, ...rest }) => [
-      name,
-      {
-        ...('members' in s
-          ? {
-              mcpServers: Object.fromEntries(
-                s.members.map(({ name: member, ...m }) => [member, server(m)]),
-              ),
-            }
-          : server(s)),
-        ...(path === `/${name}` ? {} : { path }),
-        ...options(rest),
-      },
-    ]),
+    config.entries.map(
+      ({ name, path, server: s, oauth: _, oauthAsWritten, ...rest }) => [
+        name,
+        {
+          ...('members' in s
+            ? {
+                mcpServers: Object.fromEntries(
+                  s.members.map(({ name: member, ...m }) => [
+                    member,
+                    server(m),
+                  ]),
+                ),
+              }
+            : server(s)),
+          ...(path === `/${name}` ? {} : { path }),
+          ...options(rest),
+          ...(oauthAsWritten !== undefined && { oauth: oauth(oauthAsWritten) }),
+        },
+      ],
+    ),
   )
-  return { ...config.gateway, ...options(config.defaults), mcpServers: entries }
+  return {
+    ...config.gateway,
+    ...options(config.defaults),
+    ...(config.oauthAsWritten !== undefined && {
+      oauth: oauth(config.oauthAsWritten),
+    }),
+    mcpServers: entries,
+  }
 }
 
 // What to run, or where to connect, as a file writes it.

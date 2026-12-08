@@ -671,3 +671,61 @@ test('--printConfig redacts the gateway’s client secret and each sign-in’s',
   for (const secret of ['oidc-secret', 'up-secret', 'member-secret'])
     assert.ok(unredacted.includes(secret), secret)
 })
+
+test('--printConfig prints each "oauth" as written: the top level’s not merged into the servers’, nothing dropped', () => {
+  const file = {
+    outputTransport: 'streamableHttp',
+    baseUrl: BASE_URL,
+    jwt: { issuer },
+    oauth: { tokenSharing: 'user', scopes: ['read'], loginWait: 3000 },
+    mcpServers: {
+      own: { ...remote, oauth: { clientId: 'gw', clientSecret: 'up-secret' } },
+      inherits: { ...remote },
+      off: { ...remote, oauth: false },
+      on: { ...remote, oauth: true },
+      // A field this version does not know may be a secret: redacted.
+      unknown: {
+        ...remote,
+        oauth: { client_secret: 'hint-secret', registrationToken: 'rt' },
+      },
+      both: {
+        mcpServers: {
+          one: { ...remote, oauth: { scopes: 'write' } },
+          two: { ...remote },
+        },
+      },
+    },
+  }
+  const config = loaded(file)
+  const printed = printableConfig(config) as Record<string, unknown> & {
+    mcpServers: Record<string, Record<string, unknown>>
+  }
+  assert.deepEqual(printed.oauth, file.oauth)
+  assert.deepEqual(printed.mcpServers.own.oauth, {
+    clientId: 'gw',
+    clientSecret: '<redacted>',
+  })
+  assert.ok(!('oauth' in printed.mcpServers.inherits))
+  assert.equal(printed.mcpServers.off.oauth, false)
+  assert.equal(printed.mcpServers.on.oauth, true)
+  assert.deepEqual(printed.mcpServers.unknown.oauth, {
+    client_secret: '<redacted>',
+    registrationToken: '<redacted>',
+  })
+  const both = printed.mcpServers.both.mcpServers as Record<
+    string,
+    Record<string, unknown>
+  >
+  assert.deepEqual(both.one.oauth, { scopes: 'write' })
+  assert.ok(!('oauth' in both.two))
+  // Unredacted, it is the file again: it loads as the same configuration.
+  const again = printableConfig(config, false)
+  assert.deepEqual(again, {
+    ...file,
+    mcpServers: {
+      ...file.mcpServers,
+      both: { mcpServers: file.mcpServers.both.mcpServers },
+    },
+  })
+  assert.deepEqual(loaded(again), config)
+})

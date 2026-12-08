@@ -131,6 +131,7 @@ function readConfig(
   // checked, which would set it aside as a client app's.
   const topOAuth =
     'oauth' in raw ? readOAuth(raw.oauth, ['oauth'], warnings) : undefined
+  const written = asWritten(raw)
   delete raw.oauth
   checkKeys(raw, [], TOP_KEYS, fail, warnings)
   const gateway = readSettings(raw, [], GATEWAY_READERS, fail)
@@ -159,7 +160,7 @@ function readConfig(
     (entry) => effectiveTransport(entry, defaults),
     fail,
   )
-  return { gateway, defaults, entries }
+  return { gateway, defaults, entries, ...written }
 }
 
 // Stdio output carries one entry, and only a remote one: a local server
@@ -205,6 +206,7 @@ function readEntry(
   // A remote server's sign-in; on any other entry it stays a client app's
   // setting, set aside with a warning.
   const remote = 'url' in raw && !('mcpServers' in raw)
+  const written = remote ? asWritten(raw) : {}
   const own = remote ? ownOAuth(raw, path, warnings) : undefined
   checkKeys(raw, path, ENTRY_KEYS, fail, warnings)
   if (!isEnabled(raw, path, fail)) return undefined
@@ -224,7 +226,14 @@ function readEntry(
       : readServer(raw, path, fail, false)
   const oauth = remote ? mergeOAuth(top.oauth, own, ['oauth']) : undefined
   checkSharing(oauth, inherited, own ? [...path, 'oauth'] : ['oauth'], fail)
-  return { name, path: urlPath, ...options, server, ...(oauth && { oauth }) }
+  return {
+    name,
+    path: urlPath,
+    ...options,
+    server,
+    ...(oauth && { oauth }),
+    ...written,
+  }
 }
 
 /** What an entry, and a combined one's servers, take from above them. */
@@ -328,6 +337,11 @@ function connectBase(baseUrl: string | undefined) {
   return undefined
 }
 
+// An `oauth` as the file wrote it, if it wrote one: what `--printConfig`
+// shows, rather than what it means with the top level's merged in.
+const asWritten = (raw: Record<string, unknown>) =>
+  raw.oauth === undefined ? {} : { oauthAsWritten: raw.oauth }
+
 // A remote server's own `oauth`, read and taken out before its keys are
 // checked, which would set it aside as a client app's.
 function ownOAuth(
@@ -401,6 +415,7 @@ function readInner(
   const entry = pathText(parent.slice(0, -1))
   const raw = object(value, path, fail)
   const remote = 'url' in raw
+  const written = remote ? asWritten(raw) : {}
   const own = remote ? ownOAuth(raw, path, warnings) : undefined
   if ('mcpServers' in raw)
     fail(
@@ -422,7 +437,12 @@ function readInner(
   if (!isEnabled(raw, path, fail)) return undefined
   const oauth = remote ? mergeOAuth(inherited.oauth, own, ['oauth']) : undefined
   checkSharing(oauth, inherited, own ? [...path, 'oauth'] : ['oauth'], fail)
-  return { name, ...readServer(raw, path, fail, true), ...(oauth && { oauth }) }
+  return {
+    name,
+    ...readServer(raw, path, fail, true),
+    ...(oauth && { oauth }),
+    ...written,
+  }
 }
 
 /** The output transport an entry ends up with: its own, the file's, the CLI's. */

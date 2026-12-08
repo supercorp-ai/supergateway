@@ -442,7 +442,10 @@ export class UpstreamAuth {
       if (error instanceof OAuthLoginError && !this.perUser) {
         if (error.failure === 'refused' || error.failure === 'unsupported')
           this.failedFor = this.failure(error).denial
-      } else if (error instanceof OAuthLoginError && configuration(error))
+      } else if (
+        error instanceof OAuthLoginError &&
+        configuration(error, settings.clientId !== undefined)
+      )
         serverFailures.set(
           this.options.oauth,
           this.denial(
@@ -723,9 +726,14 @@ const CONFIGURATION = new Set([
   'invalid_scope',
 ])
 
-const configuration = (error: OAuthLoginError) =>
+// Whether the gateway's configuration failed a login. `invalid_client` is
+// only for a client the operator set (`clientId`): one the gateway
+// registered is forgotten then, and the next login registers again.
+const configuration = (error: OAuthLoginError, clientSet: boolean) =>
   error.failure === 'unsupported' ||
-  (error.serverError !== undefined && CONFIGURATION.has(error.serverError))
+  (error.serverError !== undefined &&
+    CONFIGURATION.has(error.serverError) &&
+    (clientSet || error.serverError !== 'invalid_client'))
 
 // Waits `ms`; rejected with the reason once `signal` aborts.
 const pause = (ms: number, signal: AbortSignal | undefined) =>

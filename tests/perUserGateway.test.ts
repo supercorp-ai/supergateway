@@ -12,6 +12,7 @@ import { McpError } from '@modelcontextprotocol/sdk/types.js'
 import {
   startSupergateway,
   type Supergateway,
+  type SupergatewayHooks,
   type SupergatewayLogin,
 } from 'supergateway'
 import {
@@ -84,6 +85,7 @@ const setUp = async (
     top = {},
     idp: idpOptions = {},
     others,
+    hooks,
   }: {
     /** The file's top-level settings; null leaves one out. */
     top?:
@@ -91,6 +93,8 @@ const setUp = async (
     idp?: OAuthServerOptions
     /** More servers, beside `remote`. */
     others?: Entry
+    /** The library's hooks, beside onLogin. */
+    hooks?: SupergatewayHooks
   } = {},
 ): Promise<Setup> => {
   const idp = await startOAuthServer({
@@ -131,7 +135,7 @@ const setUp = async (
   }
   for (const [key, value] of Object.entries(config))
     if (value === null) delete config[key]
-  return start(t, { idp, as, mcp, config, tokens })
+  return start(t, { idp, as, mcp, config, tokens, hooks })
 }
 
 // A gateway with this configuration: its own logs and logins.
@@ -139,15 +143,17 @@ const start = async (
   t: TestContext,
   shared: Pick<Setup, 'idp' | 'as' | 'mcp' | 'tokens'> & {
     config: Record<string, unknown>
+    hooks?: SupergatewayHooks
   },
 ): Promise<Setup> => {
-  const { idp, as, mcp, config, tokens } = shared
+  const { idp, as, mcp, config, tokens, hooks } = shared
   const logins: SupergatewayLogin[] = []
   const lines: string[] = []
   const record = (...args: unknown[]) => lines.push(args.map(String).join(' '))
   const gateway = await startSupergateway(
     { config },
     {
+      ...hooks,
       logger: { info: record, error: record },
       onLogin: (login) => logins.push(login),
     },
@@ -510,11 +516,15 @@ test(
     const alice = await setup.tokenOf('alice')
     const bob = await setup.tokenOf('bob')
     const carol = await setup.tokenOf('carol')
-    // Each is sent their link as a client of the version before (the server
-    // turns them away before it would answer one).
-    await setup
-      .browser('alice')
-      .connect(linkOf(await whoami(setup, 'stateless', alice)))
+    // Alice, with no grant, speaks the version first: asking whether the
+    // server speaks it as her starts nothing, and her request is turned
+    // away with her link, sent once.
+    const first = await modern(setup, alice)
+    assert.equal(first.status, 200, JSON.stringify(first))
+    assert.equal(setup.logins.length, 1)
+    assert.equal(linkOf(first.message), setup.logins[0].url)
+    await setup.browser('alice').connect(setup.logins[0].url)
+    // Bob is sent his as a client of the version before.
     await setup
       .browser('bob')
       .connect(linkOf(await whoami(setup, 'stateless', bob)))
@@ -526,16 +536,9 @@ test(
     assert.deepEqual(his.message.result, {
       content: [{ type: 'text', text: 'bob@up' }],
     })
-    // Carol, with no grant, is relayed no one's: told the version is not
-    // spoken for her, as a server that turns her away does not, her client
-    // falls back, and is sent her link.
+    // Carol, with no grant, is relayed no one's: she is sent her own link.
     const hersNot = await modern(setup, carol)
-    assert.equal(hersNot.status, 400, JSON.stringify(hersNot))
-    assert.match(
-      hersNot.message.error.message,
-      /Unsupported protocol version: 2026-07-28/,
-    )
-    linkOf(await whoami(setup, 'stateless', carol))
+    assert.equal(linkOf(hersNot.message), setup.logins[2].url)
     assert.deepEqual(
       setup.logins.map(({ principal }) => principal),
       ['alice', 'bob', 'carol'].map((sub) =>
@@ -567,11 +570,12 @@ test(
     }))
     const alice = await setup.tokenOf('alice')
     const bob = await setup.tokenOf('bob')
-    // Left out of her session until she connects: her link is told to the
-    // library's onLogin.
+    // Left out of her session until she connects: a call to its tool is
+    // answered with her link, which the library's onLogin is told too.
     const before = await whoami(setup, 'stateful', alice)
-    assert.ok(before.error, JSON.stringify(before))
     assert.equal(setup.logins.length, 1)
+    assert.equal(linkOf(before), setup.logins[0].url)
+    assert.equal(before.error!.data.supergateway.server, 'remote/up')
     assert.equal(setup.logins[0].server, 'remote/up')
     assert.equal(
       setup.logins[0].principal,
@@ -581,9 +585,9 @@ test(
     assert.deepEqual(await whoami(setup, 'stateful', alice), {
       text: 'alice@up',
     })
-    // Bob's session is without it, never with hers.
+    // Bob's session is without it, never with hers: he gets his own link.
     const his = await whoami(setup, 'stateful', bob)
-    assert.ok(his.error, JSON.stringify(his))
+    assert.equal(linkOf(his), setup.logins[1].url)
     assert.equal(
       setup.logins[1].principal,
       principalOf(setup.idp.issuer, 'bob'),
@@ -828,6 +832,10 @@ test(
       setup.logins[0].principal,
       principalOf(setup.idp.issuer, 'alice'),
     )
+    // As a client of 2026-07-28, she is sent the same link.
+    const before = await modern(setup, alice, 'whoami')
+    assert.equal(linkOf(before.message), setup.logins[0].url)
+    assert.equal(setup.logins.length, 1)
     await setup.browser('alice').connect(setup.logins[0].url)
     const hers = await modern(setup, alice, 'whoami')
     assert.deepEqual(
@@ -835,22 +843,29 @@ test(
       { content: [{ type: 'text', text: 'alice@up' }] },
       JSON.stringify(hers),
     )
-    // Bob, with no grant, is told the version is not spoken for him.
+    // Signed in, a name no server has is unknown, not a sign-in.
+    const unknown = await modern(setup, alice, 'nothing')
+    assert.equal(unknown.message.error?.code, -32602, JSON.stringify(unknown))
+    assert.match(unknown.message.error.message, /Unknown tool: nothing/)
+    // Bob, with no grant, is sent his link: asking whether the server
+    // speaks the version as him started nothing.
     const his = await modern(setup, bob, 'whoami')
-    assert.equal(his.status, 400, JSON.stringify(his))
-    assert.match(
-      his.message.error.message,
-      /Unsupported protocol version: 2026-07-28/,
+    assert.equal(setup.logins.length, 2)
+    assert.equal(linkOf(his.message), setup.logins[1].url)
+    assert.equal(
+      setup.logins[1].principal,
+      principalOf(setup.idp.issuer, 'bob'),
     )
-    // As is a request from no user.
+    // A request from no user is told a user's token is needed.
     const nobodys = await modern(setup, undefined, 'whoami', {
       'x-api-key': 'k-123',
     })
-    assert.equal(nobodys.status, 400, JSON.stringify(nobodys))
-    assert.match(
-      nobodys.message.error.message,
-      /Unsupported protocol version: 2026-07-28/,
+    assert.equal(
+      nobodys.message.error?.data?.supergateway?.reason,
+      'userRequired',
+      JSON.stringify(nobodys),
     )
+    assert.equal(setup.logins.length, 2)
     // Only Alice signed in.
     assert.equal(setup.as.grants.authorization_code, 1)
   },
@@ -959,5 +974,294 @@ test(
     assert.equal(counted().total, 1)
     assert.equal(setup.as.grants.authorization_code, signedIn)
     assert.equal(setup.logins.length, told)
+  },
+)
+
+// A stateful session over plain HTTP, as any client speaks it: its
+// initialize declaring `capabilities`, and each request's one answer.
+const session = async (
+  setup: Setup,
+  token: string,
+  capabilities: object = {},
+) => {
+  let id: string | undefined
+  let next = 0
+  const send = async (message: object) => {
+    const response = await fetch(`${setup.local}/mcp`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        ...(id && {
+          'mcp-session-id': id,
+          'mcp-protocol-version': '2025-06-18',
+        }),
+      },
+      body: JSON.stringify(message),
+    })
+    id ??= response.headers.get('mcp-session-id') ?? undefined
+    const body = await response.text()
+    const data = body
+      .split('\n')
+      .filter((line) => line.startsWith('data:'))
+      .at(-1)
+    return data
+      ? JSON.parse(data.slice(5))
+      : body
+        ? JSON.parse(body)
+        : undefined
+  }
+  const ask = (method: string, params: object = {}) =>
+    send({ jsonrpc: '2.0', id: ++next, method, params })
+  const initialized = await ask('initialize', {
+    protocolVersion: '2025-06-18',
+    capabilities,
+    clientInfo: { name: 'e2e', version: '1.0.0' },
+  })
+  await send({ jsonrpc: '2.0', method: 'notifications/initialized' })
+  return { initialized, ask }
+}
+
+test(
+  'combined: a server left out until the user signs in is named, with their link, from the start',
+  options,
+  async (t) => {
+    const setup = await setUp(t, (mcp) => ({
+      path: '/',
+      outputTransport: 'streamableHttp',
+      stateful: true,
+      mcpServers: {
+        local: {
+          command: process.execPath,
+          args: ['tests/helpers/mock-mcp-server.js', 'stdio'],
+        },
+        up: {
+          url: `${mcp.origin}/mcp`,
+          type: 'streamableHttp',
+          oauth: { tokenSharing: 'user' },
+          toolPrefix: 'up_',
+        },
+      },
+    }))
+    const alice = await setup.tokenOf('alice')
+    // Her client declares URL elicitation: told as one.
+    const { initialized, ask } = await session(setup, alice, {
+      elicitation: { url: {} },
+    })
+    assert.equal(setup.logins.length, 1)
+    const link = setup.logins[0].url
+    // Said in initialize's instructions, under the server's name.
+    assert.match(
+      initialized.result.instructions,
+      new RegExp(
+        `## up\\n\\nLogin required: sign in to .* for remote/up with your own account: open ${link}`,
+      ),
+    )
+    // Its tool, by its prefix, is answered with where to sign in.
+    const called = await ask('tools/call', { name: 'up_whoami', arguments: {} })
+    assert.equal(called.error.code, -32042, JSON.stringify(called))
+    assert.equal(called.error.data.elicitations[0].url, link)
+    assert.equal(called.error.data.supergateway.server, 'remote/up')
+    // The local server's tools are its own as ever.
+    const listed = await ask('tools/list')
+    assert.ok(listed.result.tools.length > 0)
+    assert.ok(
+      listed.result.tools.every(
+        (tool: { name: string }) => !tool.name.startsWith('up_'),
+      ),
+    )
+    // A prompt none of them has is the left-out server's too: it may be.
+    const prompt = await ask('prompts/get', { name: 'nothing' })
+    assert.equal(prompt.error.code, -32042, JSON.stringify(prompt))
+    // Once she signs in, her next session has it.
+    await setup.browser('alice').connect(link)
+    const after = await session(setup, alice)
+    assert.ok(!after.initialized.result.instructions?.includes(link))
+    const own = await after.ask('tools/call', {
+      name: 'up_whoami',
+      arguments: {},
+    })
+    assert.equal(own.result.content[0].text, 'alice@up')
+  },
+)
+
+test(
+  'a code the server will not exchange fails that login alone: the next request is sent a new link',
+  options,
+  async (t) => {
+    const setup = await setUp(t, perUser('stateless'))
+    const alice = await setup.tokenOf('alice')
+    const link = linkOf(await whoami(setup, 'stateless', alice))
+    setup.as.options.tokenFailures = [
+      { status: 400, body: { error: 'invalid_grant' } },
+    ]
+    const visit = await setup.browser('alice').connect(link)
+    assert.equal(visit.response.status, 502, visit.body)
+    // Not for good, and not for anyone else.
+    const again = linkOf(await whoami(setup, 'stateless', alice))
+    assert.notEqual(again, link)
+    linkOf(await whoami(setup, 'stateless', await setup.tokenOf('bob')))
+    await setup.browser('alice').connect(again)
+    assert.deepEqual(await whoami(setup, 'stateless', alice), {
+      text: 'alice@up',
+    })
+  },
+)
+
+test(
+  'an error the server sends back to the gateway fails that login alone: the next request is sent a new link',
+  options,
+  async (t) => {
+    const setup = await setUp(t, perUser('stateless'))
+    const alice = await setup.tokenOf('alice')
+    const link = linkOf(await whoami(setup, 'stateless', alice))
+    const browser = setup.browser('alice')
+    await (await browser.request(link)).text()
+    const posted = await browser.request(link, {
+      method: 'POST',
+      headers: { origin: BASE },
+    })
+    const atIssuer = await browser.request(posted.headers.get('location')!)
+    const proven = await browser.request(atIssuer.headers.get('location')!)
+    const upstream = new URL(proven.headers.get('location')!)
+    assert.equal(upstream.origin, setup.as.origin)
+    const back = new URL(`${BASE}/.supergateway/oauth/callback`)
+    back.searchParams.set('error', 'temporarily_unavailable')
+    back.searchParams.set('state', upstream.searchParams.get('state')!)
+    back.searchParams.set('iss', setup.as.issuer)
+    const visit = await browser.follow(back.href)
+    assert.equal(visit.response.status, 502, visit.body)
+    const again = linkOf(await whoami(setup, 'stateless', alice))
+    await setup.browser('alice').connect(again)
+    assert.deepEqual(await whoami(setup, 'stateless', alice), {
+      text: 'alice@up',
+    })
+  },
+)
+
+test(
+  'a login the gateway’s configuration fails is failed for every user, and said to be the configuration’s',
+  options,
+  async (t) => {
+    const setup = await setUp(t, perUser('stateless'))
+    const alice = await setup.tokenOf('alice')
+    const link = linkOf(await whoami(setup, 'stateless', alice))
+    setup.as.options.tokenFailures = [
+      { status: 400, body: { error: 'unauthorized_client' } },
+    ]
+    const visit = await setup.browser('alice').connect(link)
+    assert.equal(visit.response.status, 502, visit.body)
+    // Bob, who never tried, is told so too: no link would help him.
+    for (const token of [alice, await setup.tokenOf('bob')]) {
+      const told = await whoami(setup, 'stateless', token)
+      const denial = told.error!.data.supergateway
+      assert.equal(denial.reason, 'loginFailed', JSON.stringify(told))
+      assert.match(
+        denial.message,
+        /signing in fails for every user, as the gateway is configured: .*unauthorized_client/,
+      )
+      assert.equal(denial.url, undefined)
+    }
+    assert.equal(setup.logins.length, 1)
+  },
+)
+
+test(
+  'a client the gateway registered that the server no longer knows is registered again at the next login',
+  options,
+  async (t) => {
+    const setup = await setUp(t, perUser('stateless'))
+    const alice = await setup.tokenOf('alice')
+    const link = linkOf(await whoami(setup, 'stateless', alice))
+    setup.as.options.tokenFailures = [
+      { status: 401, body: { error: 'invalid_client' } },
+    ]
+    const visit = await setup.browser('alice').connect(link)
+    assert.equal(visit.response.status, 502, visit.body)
+    const again = linkOf(await whoami(setup, 'stateless', alice))
+    await setup.browser('alice').connect(again)
+    assert.deepEqual(await whoami(setup, 'stateless', alice), {
+      text: 'alice@up',
+    })
+    assert.equal(
+      setup.as.requests.filter(({ path }) => path.endsWith('/register')).length,
+      2,
+    )
+  },
+)
+
+test(
+  'a token a service got for itself is told a user’s is needed, and is never sent a link',
+  options,
+  async (t) => {
+    const setup = await setUp(t, perUser('stateless'))
+    const service = await setup.idp.mint({
+      sub: 'reporting-job',
+      client_id: 'reporting-job',
+      aud: `${BASE}/mcp`,
+    })
+    for (const told of [
+      await whoami(setup, 'stateless', service),
+      (await modern(setup, service)).message,
+    ]) {
+      const denial = told.error!.data.supergateway
+      assert.equal(denial.reason, 'userRequired', JSON.stringify(told))
+      assert.match(
+        denial.message,
+        /this request is from no user \(no access token, an API key, or a token a service got for itself\): send it with a user's access token that "jwt" accepts/,
+      )
+      assert.equal(denial.url, undefined)
+    }
+    assert.deepEqual(setup.logins, [])
+  },
+)
+
+test(
+  'each step of the connect page passes the server’s request hook, as its routes do',
+  options,
+  async (t) => {
+    let blocked = false
+    const seen: string[] = []
+    const setup = await setUp(t, perUser('stateless'), {
+      hooks: {
+        onRequest: ({ server, path }) => {
+          if (path.startsWith('/.supergateway')) {
+            seen.push(`${server} ${path}`)
+            if (blocked)
+              return { refuse: { status: 451, message: 'Not from <here>' } }
+          }
+        },
+      },
+    })
+    const alice = await setup.tokenOf('alice')
+    const link = linkOf(await whoami(setup, 'stateless', alice))
+    blocked = true
+    const browser = setup.browser('alice')
+    for (const init of [{}, { method: 'POST', headers: { origin: BASE } }]) {
+      const refused = await browser.request(link, init)
+      assert.equal(refused.status, 451)
+      const body = await refused.text()
+      assert.match(body, /Not from &lt;here&gt;/)
+    }
+    // Refused, the link was left for when the hook lets it through.
+    blocked = false
+    const visit = await browser.connect(link)
+    assert.equal(visit.response.status, 200, visit.body)
+    const id = new URL(link).pathname
+    assert.deepEqual(
+      seen.map((line) => line.replace(/\?.*/, '')),
+      [
+        `remote ${id}`,
+        `remote ${id}`,
+        `remote ${id}`,
+        `remote ${id}`,
+        'remote /.supergateway/oidc/callback',
+        'remote /.supergateway/oauth/callback',
+      ],
+    )
+    assert.deepEqual(await whoami(setup, 'stateless', alice), {
+      text: 'alice@up',
+    })
   },
 )

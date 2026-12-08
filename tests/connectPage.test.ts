@@ -373,8 +373,12 @@ test('under a base path, on loopback http: the cookie is scoped there, and not S
   const ended = await browser.follow(posted.headers.get('location')!)
   assert.equal(ended.response.status, 403, ended.body)
   assert.match(
-    browser.setCookies.at(-1)!,
+    browser.setCookies.at(-2)!,
     /^sg-connect-[\w-]{43}=; Path=\/gw\/\.supergateway; Max-Age=0; HttpOnly; SameSite=Lax$/,
+  )
+  assert.equal(
+    browser.setCookies.at(-1)!,
+    'sg-other-account=1; Path=/gw/.supergateway; Max-Age=600; HttpOnly; SameSite=Lax',
   )
 })
 
@@ -387,7 +391,12 @@ test('a link someone else opens is refused, and used up', async (t) => {
   assert.equal(visit.response.status, 403)
   assert.match(
     visit.body,
-    /You signed in to .* as someone other than the user this link was made for/,
+    /You signed in to .* as someone other than the user this link was made for\. Ask your MCP client for a new link, and sign in with the account it uses: you will be asked which\./,
+  )
+  // Entra, say, gives each app its own subject for one account.
+  assert.match(
+    visit.body,
+    /If that was the account, .* may give this app another subject for it than your client&#39;s tokens carry: tell the gateway&#39;s operator\./,
   )
   assert.equal(setup.starts, 0)
   assert.match(
@@ -396,13 +405,34 @@ test('a link someone else opens is refused, and used up', async (t) => {
   )
   // Nothing of who either is was logged.
   assert.ok(!/alice|mallory|user:/.test(setup.lines.join('\n')))
-  // The cookie went with the sign-in.
-  assert.equal(setup.browser.cookies('gw.example').size, 0)
+  // The cookie went with the sign-in; this browser is to choose next time.
+  assert.deepEqual(
+    [...setup.browser.cookies('gw.example')],
+    [['sg-other-account', '1']],
+  )
+  assert.match(
+    setup.browser.setCookies.at(-1)!,
+    /^sg-other-account=1; Path=\/\.supergateway; Max-Age=600; HttpOnly; SameSite=Lax; Secure$/,
+  )
   assert.equal((await setup.browser.request(link.url)).status, 404)
-  // Alice asks again, and gets on.
+  // Alice asks again, is asked which account, and gets on.
   setup.idp.signedIn = 'alice'
-  const fresh = await setup.connect.link(setup.login('alice'))
-  assert.equal((await setup.browser.connect(fresh.url)).response.status, 200)
+  // What the issuer is asked, and how the sign-in ends.
+  const signIn = async () => {
+    const { url } = await setup.connect.link(setup.login('alice'))
+    const posted = await setup.browser.request(url, {
+      method: 'POST',
+      headers: { origin: BASE },
+    })
+    const to = posted.headers.get('location')!
+    const visit = await setup.browser.follow(to)
+    assert.equal(visit.response.status, 200, visit.body)
+    return new URL(to).searchParams.get('prompt')
+  }
+  assert.equal(await signIn(), 'select_account')
+  assert.equal(setup.browser.cookies('gw.example').size, 0)
+  // Once.
+  assert.equal(await signIn(), null)
 })
 
 // The browser's steps one at a time, up to the issuer's answer.
@@ -658,6 +688,32 @@ test('the gateway registers itself with the issuer as a web client, once', async
   assert.deepEqual(asked.redirect_uris, [`${BASE}/.supergateway/oidc/callback`])
   assert.deepEqual(asked.grant_types, ['authorization_code'])
   assert.equal(asked.scope, 'openid')
+})
+
+test('a client the issuer no longer knows is registered again at the next sign-in, and only then', async (t) => {
+  const setup = await setUp(t)
+  const registrations = () =>
+    setup.idp.requests.filter((r) => r.path === '/register').length
+  setup.idp.options.tokenFailures = [
+    { status: 400, body: { error: 'invalid_grant' } },
+  ]
+  const once = await setup.browser.connect(
+    (await setup.connect.link(setup.login())).url,
+  )
+  assert.equal(once.response.status, 502)
+  setup.idp.options.tokenFailures = [
+    { status: 401, body: { error: 'invalid_client' } },
+  ]
+  const forgotten = await setup.browser.connect(
+    (await setup.connect.link(setup.login())).url,
+  )
+  assert.equal(forgotten.response.status, 502)
+  assert.equal(registrations(), 1)
+  const again = await setup.browser.connect(
+    (await setup.connect.link(setup.login())).url,
+  )
+  assert.equal(again.response.status, 200)
+  assert.equal(registrations(), 2)
 })
 
 test('a client registered in advance is used, its secret read from a file', async (t) => {

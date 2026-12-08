@@ -32,6 +32,11 @@ export class Backend {
   instructions: string | undefined
   /** Stopped, failed, or left out: nothing more goes to it or comes from it. */
   gone = false
+  /**
+   * Left out because the session's user must sign in to it first: the
+   * denial its initialize was answered with, carrying their link.
+   */
+  denied: RpcError | undefined
   /** The client's ids for the requests this server sent it. */
   readonly sent = new Map<Id, string>()
   private asks = 0

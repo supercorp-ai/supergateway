@@ -69,8 +69,12 @@ class Combined implements Peer {
     this.servers = new CombinedServers(entry, members, logger, (backend) =>
       this.ownerOf(backend),
     )
-    this.catalog = new CombinedCatalog(entry, logger, warned, () =>
-      this.servers.live(),
+    this.catalog = new CombinedCatalog(
+      entry,
+      logger,
+      warned,
+      () => this.servers.live(),
+      () => this.servers.denied(),
     )
   }
 
@@ -212,13 +216,18 @@ class Combined implements Peer {
     }
   }
 
-  // What initialize is answered: the servers still there, as one.
+  // What initialize is answered: the servers still there, as one; and of
+  // each left out until the user signs in to it, where to.
   private asOneServer(version: string): Params {
-    const instructions = this.servers
-      .live()
-      .filter((backend) => backend.instructions)
-      .map((backend) => `## ${backend.name}\n\n${backend.instructions}`)
-      .join('\n\n')
+    const instructions = [
+      ...this.servers
+        .live()
+        .filter((backend) => backend.instructions)
+        .map((backend) => `## ${backend.name}\n\n${backend.instructions}`),
+      ...this.servers
+        .denied()
+        .map((backend) => `## ${backend.name}\n\n${backend.denied!.message}`),
+    ].join('\n\n')
     return {
       protocolVersion: version,
       capabilities: this.servers

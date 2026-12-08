@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OidcSettings } from '../config/jwtSettings.js'
 import type { InboundJwt } from './inboundAuth.js'
 import type { Logger } from '../types.js'
-import { clientFor } from './oauthClient.js'
+import { clientFor, forgetClient, type ClientNeeds } from './oauthClient.js'
 import { authServerMetadata, type AuthServer } from './oauthDiscovery.js'
 import {
   FileOAuthStorage,
@@ -13,13 +13,14 @@ import {
   type OAuthRecord,
   type OAuthStorage,
 } from './oauthStorage.js'
-import type { OAuthClientInfo } from './oauthTokens.js'
+import { OAuthTokenError, type OAuthClientInfo } from './oauthTokens.js'
 import {
   identityOf,
   identityUrl,
   type IdentityError,
   type IdentityRequest,
 } from './oidcLogin.js'
+import type { Refusal } from './hooks.js'
 import { CONNECT_PATH } from './serve.js'
 
 /**
@@ -82,7 +83,8 @@ export class ConnectPage {
    * The page as the users of one server (`server`, its name) reach it: at
    * `baseUrl`, proving who they are to its `jwt` issuer; `start` starts
    * their login to it. Links, sign-ins and a client the gateway registers
-   * at the issuer are kept in `tokenDir`, as the server's grants are.
+   * at the issuer are kept in `tokenDir`, as the server's grants are. Each
+   * step of theirs passes `request` first, as the server's routes do.
    */
   site({
     server,
@@ -90,12 +92,14 @@ export class ConnectPage {
     jwt,
     tokenDir,
     start,
+    request,
   }: {
     server: string
     baseUrl: string
     jwt: Pick<InboundJwt, 'oidc' | 'algorithms' | 'clockSkew'>
     tokenDir?: string
     start: ConnectSite['start']
+    request?: ConnectSite['request']
   }): Connect {
     const dir = new FileOAuthStorage(tokenDirOf(tokenDir)).dir
     // One store for each directory, whichever servers keep things there.
@@ -111,6 +115,7 @@ export class ConnectPage {
       dir,
       storage,
       start,
+      request,
     }
     // The latest settings of a server are the ones its users sign in with.
     this.sites.set(server, site)
@@ -157,9 +162,22 @@ export class ConnectPage {
       return void this.start(req, res, linkId).catch(this.failed(res))
     if (req.method !== 'GET' && req.method !== 'HEAD')
       return void page(res, 405, NOT_ALLOWED)
-    ;(linkId !== undefined ? this.landing(res, linkId) : step!()).catch(
+    ;(linkId !== undefined ? this.landing(req, res, linkId) : step!()).catch(
       this.failed(res),
     )
+  }
+
+  // Refused by the server's request hook, as a request to its routes would
+  // be: the refusal said on the page. Asked once the step is known to be
+  // the server's; one that is no server's is turned away regardless.
+  private async refused(
+    req: IncomingMessage,
+    res: ServerResponse,
+    site: ConnectSite,
+  ) {
+    const refusal = await site.request?.(req)
+    if (refusal) page(res, refusal.status ?? 403, { lines: [refusal.message] })
+    return refusal !== undefined
   }
 
   // Not expected: every step answers its own failures.
@@ -248,9 +266,10 @@ export class ConnectPage {
 
   // Opening the link: what it is for, and a button. The link is used only
   // by the button, so a page fetched by a previewer leaves it.
-  private async landing(res: ServerResponse, id: string) {
+  private async landing(req: IncomingMessage, res: ServerResponse, id: string) {
     const link = await this.lookUp<LinkValue>('link', id)
     if (!link) return void page(res, 404, EXPIRED)
+    if (await this.refused(req, res, link.site)) return
     const { value } = link
     page(
       res,
@@ -273,6 +292,7 @@ export class ConnectPage {
     const link = await this.lookUp<LinkValue>('link', id)
     if (!link) return void page(res, 404, EXPIRED)
     const { site, value } = link
+    if (await this.refused(req, res, site)) return
     // A form posted from anywhere but the page (CSRF) is refused.
     if (!fromPage(req, site.base))
       return void page(res, 403, { lines: [OTHER_PAGE] })
@@ -321,7 +341,13 @@ export class ConnectPage {
       proving,
     }
     await site.storage.write(signinRecord(flow), signin, 0)
-    redirect(res, identityUrl(request), cookie(site, flow, secret, this.limits))
+    // This browser signed in as someone else last time: the issuer is
+    // asked to let the user choose, once.
+    const choose = chosenOther(req)
+    redirect(res, identityUrl(request, choose), [
+      cookie(site, flow, secret, this.limits),
+      ...(choose ? [otherCleared(site)] : []),
+    ])
   }
 
   // What the browser is sent to the issuer with, and what checks its
@@ -355,6 +381,7 @@ export class ConnectPage {
     const flow = await this.lookUp<SigninValue>('signin', state)
     if (!flow?.value.proving) return void page(res, 400, { lines: [NOT_THIS] })
     const { site, value, generation } = flow
+    if (await this.refused(req, res, site)) return
     if (!fromBrowser(req, state, value.cookie)) {
       await this.end(flow)
       return void page(res, 400, { lines: [OTHER_BROWSER] })
@@ -370,8 +397,9 @@ export class ConnectPage {
       return void page(res, 400, { lines: [NOT_THIS] })
     }
     let principal: string
+    let request: IdentityRequest | undefined
     try {
-      const request = await this.identityRequest(
+      request = await this.identityRequest(
         site,
         value.principal.issuer,
         state,
@@ -379,6 +407,16 @@ export class ConnectPage {
       )
       ;({ principal } = await identityOf(request, params, site))
     } catch (error) {
+      // The issuer no longer knows the client the gateway registered there:
+      // the next sign-in registers again (one set in "jwt.oidc" is kept).
+      const cause = (error as Error).cause
+      if (cause instanceof OAuthTokenError && cause.failure === 'invalidClient')
+        await forgetClient(
+          request!.server,
+          oidcNeeds(request!.redirectUri),
+          site.storage,
+          request!.client.clientId,
+        ).catch(() => {})
       // Turned down at the issuer; anything else is the gateway's to say.
       const denied = (error as Partial<IdentityError>).kind === 'denied'
       if (!denied)
@@ -397,11 +435,18 @@ export class ConnectPage {
       this.logger.info(
         `Connect page: ${site.server}: someone other than the user a link was made for signed in with it; refused`,
       )
-      return this.ended(res, flow, 403, {
-        lines: [
-          `You signed in to ${value.principal.issuer} as someone other than the user this link was made for. Sign in with the account your MCP client uses, or ask your client for a new link.`,
-        ],
-      })
+      return this.ended(
+        res,
+        flow,
+        403,
+        {
+          lines: [
+            `You signed in to ${value.principal.issuer} as someone other than the user this link was made for. Ask your MCP client for a new link, and sign in with the account it uses: you will be asked which.`,
+            `If that was the account, ${value.principal.issuer} may give this app another subject for it than your client's tokens carry: tell the gateway's operator.`,
+          ],
+        },
+        otherChosen(site, this.limits),
+      )
     }
     // The latest settings of the server sign them in, in this process.
     let started: Started
@@ -453,7 +498,7 @@ export class ConnectPage {
       () => this.settle(site, state, upstream.state, 'done'),
       () => this.settle(site, state, upstream.state, 'failed'),
     )
-    redirect(res, started.url, cookie(site, state, secret, this.limits))
+    redirect(res, started.url, [cookie(site, state, secret, this.limits)])
   }
 
   // How the server's login ended, kept for the page the browser comes back
@@ -494,6 +539,7 @@ export class ConnectPage {
     }
     if (!flow) return void page(res, 400, { lines: [NOT_THIS] })
     const { site, value, id } = flow
+    if (await this.refused(req, res, site)) return
     // Answered already: the page that answered it says how it ends.
     if (value.answer !== undefined || value.taken)
       return void page(res, 400, { lines: [NOT_THIS] })
@@ -547,9 +593,13 @@ export class ConnectPage {
     flow: Found<SigninValue>,
     status: number,
     content: Page,
+    setCookie?: string,
   ) {
     await this.end(flow)
-    page(res, status, content, 'no-referrer', cleared(flow.site, flow.id))
+    page(res, status, content, 'no-referrer', [
+      cleared(flow.site, flow.id),
+      ...(setCookie ? [setCookie] : []),
+    ])
   }
 
   // What comes back to the redirect URI for `state`, for the login that
@@ -809,6 +859,11 @@ interface ConnectSite {
     principal: { id: string; issuer: string },
     challenge: LoginChallenge,
   ): Promise<Started>
+  /**
+   * The server's `request` hook, if it has one: a refusal turns a step
+   * away, as it would a request to the server's routes.
+   */
+  request?(req: IncomingMessage): Promise<Refusal | undefined>
 }
 
 /** The connect page, as one server's sign-ins use it. */
@@ -978,18 +1033,16 @@ async function oidcClient(
           ? undefined
           : (await readFile(oidc.clientSecretFile, 'utf8')).trim()),
     }
-  return clientFor(
-    server,
-    {},
-    {
-      redirectUri,
-      grantTypes: ['authorization_code'],
-      scope: 'openid',
-      applicationType: 'web',
-    },
-    site.storage,
-  )
+  return clientFor(server, {}, oidcNeeds(redirectUri), site.storage)
 }
+
+// What the gateway registers itself at the issuer as.
+const oidcNeeds = (redirectUri: string): ClientNeeds => ({
+  redirectUri,
+  grantTypes: ['authorization_code'],
+  scope: 'openid',
+  applicationType: 'web',
+})
 
 // Whether a POST came from the page itself: its Origin, or, from a
 // browser that sends none, its fetch metadata.
@@ -1051,6 +1104,32 @@ const cleared = (site: ConnectSite, flow: string) => {
   return [`${COOKIE_PREFIX}${flow}=`, path, 'Max-Age=0', ...rest].join('; ')
 }
 
+// Set where a browser signed in at the issuer as someone other than the
+// link's user: its next sign-in there lets the user choose the account.
+// Outside COOKIE_PREFIX, which names sign-ins.
+const OTHER_COOKIE = 'sg-other-account'
+
+// For as long as a link lasts: the new one the user asks their client for.
+const otherChosen = (site: ConnectSite, limits: ConnectLimits) => {
+  const [path, ...rest] = cookieAttributes(site)
+  return [
+    `${OTHER_COOKIE}=1`,
+    path,
+    `Max-Age=${Math.ceil(limits.linkLife / 1000)}`,
+    ...rest,
+  ].join('; ')
+}
+
+const otherCleared = (site: ConnectSite) => {
+  const [path, ...rest] = cookieAttributes(site)
+  return [`${OTHER_COOKIE}=`, path, 'Max-Age=0', ...rest].join('; ')
+}
+
+const chosenOther = (req: IncomingMessage) =>
+  (req.headers.cookie ?? '')
+    .split(';')
+    .some((part) => part.trim() === `${OTHER_COOKIE}=1`)
+
 const STYLE =
   'body{font:16px/1.5 system-ui,sans-serif;max-width:36em;margin:4em auto;padding:0 1em}button{font:inherit;padding:.5em 1.5em}'
 const STYLE_HASH = createHash('sha256').update(STYLE).digest('base64')
@@ -1095,8 +1174,8 @@ function page(
   status: number,
   content: Page,
   referrer = 'no-referrer',
-  // The cookie of the sign-in that ends here, gone.
-  setCookie?: string,
+  // The cookie of the sign-in that ends here, gone; and any other.
+  setCookie?: string[],
 ) {
   const title = escape(content.title ?? 'supergateway')
   res.writeHead(status, {
@@ -1113,7 +1192,7 @@ function page(
   )
 }
 
-function redirect(res: ServerResponse, location: string, setCookie: string) {
+function redirect(res: ServerResponse, location: string, setCookie: string[]) {
   res.writeHead(303, {
     ...HEADERS,
     'referrer-policy': 'no-referrer',

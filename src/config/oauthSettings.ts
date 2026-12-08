@@ -271,6 +271,15 @@ const READERS: Record<string, Read> = {
   tokenSharing: oneOf('shared', 'user'),
 }
 
+/**
+ * The settings that hold no secret: `--printConfig` shows these as written,
+ * and redacts any other field (`clientSecret`, or one this version does not
+ * know, which may be a secret).
+ */
+export const PLAIN_SETTINGS = new Set(
+  Object.keys(READERS).filter((key) => key !== 'clientSecret'),
+)
+
 const WANTED: Record<string, string> = {
   clientId: 'a string',
   clientSecret: 'a string',

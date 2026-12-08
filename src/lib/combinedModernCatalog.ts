@@ -22,6 +22,7 @@ import {
   type Params,
 } from './combinedRules.js'
 import { getVersion } from './getVersion.js'
+import { LoginDenialError } from './loginDenial.js'
 
 /** Every server of the entry, started for this request, and how to ask it. */
 type AskEach = (
@@ -37,6 +38,10 @@ type AskEach = (
  * and which server a name or a resource is on.
  */
 export class CombinedModernCatalog {
+  // The servers whose lists this request was refused for want of the
+  // user's login, in the order configured.
+  private readonly denied = new Map<ModernMember, LoginDenialError>()
+
   constructor(
     private readonly entry: CombinedModernEntry,
     private readonly logger: Logger,
@@ -94,12 +99,21 @@ export class CombinedModernCatalog {
     const pages = await Promise.all(
       servers.map((server) =>
         // A server whose list fails is left out of it; the others' stand.
-        allPages(server).catch((err: Error) => {
-          this.logger.error(
-            `${this.entry.name}: ${method} of server "${server.member.name}" failed: ${err.message}`,
-          )
-          return []
-        }),
+        // One the user is to sign in to is told of until it lists.
+        allPages(server).then(
+          (results) => {
+            this.denied.delete(server.member)
+            return results
+          },
+          (err: Error) => {
+            if (err instanceof LoginDenialError)
+              this.denied.set(server.member, err)
+            this.logger.error(
+              `${this.entry.name}: ${method} of server "${server.member.name}" failed: ${err.message}`,
+            )
+            return []
+          },
+        ),
       ),
     )
     const owners = new Map<string, { member: ModernMember; own: string }>()
@@ -183,9 +197,14 @@ export class CombinedModernCatalog {
     if (named) {
       const owner = await this.owner(named[0], named[1], meta)
       if (owner) return owner
-      throw new RpcError(
-        INVALID_PARAMS,
-        `Unknown ${LISTS[named[0]].what}: ${named[1]}`,
+      throw (
+        this.signInFor(
+          named[0] === 'tools/list' ? String(named[1]) : undefined,
+        ) ??
+        new RpcError(
+          INVALID_PARAMS,
+          `Unknown ${LISTS[named[0]].what}: ${named[1]}`,
+        )
       )
     }
     if (!completes && !BY_URI.has(method))
@@ -195,6 +214,22 @@ export class CombinedModernCatalog {
       (await this.owner('resources/list', uri, meta)) ??
       (await this.templateOwner(uri, meta))
     if (owner) return owner
-    throw new RpcError(RESOURCE_NOT_FOUND, 'Resource not found', { uri })
+    throw (
+      this.signInFor(undefined) ??
+      new RpcError(RESOURCE_NOT_FOUND, 'Resource not found', { uri })
+    )
+  }
+
+  // What no server listed may be one's the user is yet to sign in to: the
+  // one whose tool prefix a tool's name has, else the first such server,
+  // answers it with where to sign in (as combinedCatalog does).
+  private signInFor(tool: string | undefined) {
+    const denied = [...this.denied].filter(([member]) => {
+      const prefix = member.toolNames?.prefix
+      return !prefix || tool === undefined || tool.startsWith(prefix)
+    })
+    return ((tool !== undefined &&
+      denied.find(([member]) => member.toolNames?.prefix)) ||
+      denied[0])?.[1]
   }
 }

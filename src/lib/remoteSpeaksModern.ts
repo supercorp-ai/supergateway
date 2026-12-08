@@ -3,6 +3,8 @@ import type { Logger } from '../types.js'
 import { MODERN_VERSION } from './modernVersion.js'
 import { getVersion } from './getVersion.js'
 import { remoteFetch } from './redirects.js'
+import { LoginDenialError } from './loginDenial.js'
+import { probing } from './serverHealth.js'
 
 /** How long an answer about what a remote server speaks stands. */
 export const SPEAKS_FOR_MS = 60_000
@@ -16,6 +18,11 @@ const DISCOVER_TIMEOUT_MS = 10_000
  * relay for it: its clients are told the version is not supported, and fall
  * back to the one it speaks. Sending it their 2026-07-28 requests instead
  * would answer them with whatever it makes of those.
+ *
+ * Asked as a health check is: a server that needs a login it has no grant
+ * for is not signed in to, nor is anyone sent a link. It cannot say, so it
+ * is taken to speak it, and asked again next time: its 2026-07-28 clients
+ * are then answered with where to sign in, as the server's own denial.
  */
 export function remoteSpeaksModern(
   remote: RemoteServer,
@@ -25,11 +32,16 @@ export function remoteSpeaksModern(
   let last: { at: number; speaks: Promise<boolean> } | undefined
   return (): Promise<boolean> => {
     if (last && now() - last.at < SPEAKS_FOR_MS) return last.speaks
-    const speaks = discovers(remote, logger).then((speaks) => {
+    const asked = discovers(remote, logger)
+    const speaks: Promise<boolean> = asked.then((said) => {
+      if (said === undefined) {
+        if (last?.speaks === speaks) last = undefined
+        return true
+      }
       logger.info(
-        `The remote server ${speaks ? 'speaks' : 'does not speak'} ${MODERN_VERSION}`,
+        `The remote server ${said ? 'speaks' : 'does not speak'} ${MODERN_VERSION}`,
       )
-      return speaks
+      return said
     })
     last = { at: now(), speaks }
     return speaks
@@ -37,38 +49,42 @@ export function remoteSpeaksModern(
 }
 
 // Whether `server/discover` is answered with the version among those the
-// server supports. Anything else, an error or silence included, is a no.
+// server supports; undefined if a login is needed first. Anything else, an
+// error or silence included, is a no.
 async function discovers(
   remote: RemoteServer,
   logger: Logger,
-): Promise<boolean> {
+): Promise<boolean | undefined> {
   try {
-    const response = await remoteFetch(remote, logger)(remote.url, {
-      method: 'POST',
-      signal: AbortSignal.timeout(DISCOVER_TIMEOUT_MS),
-      headers: {
-        ...remote.headers,
-        'content-type': 'application/json',
-        accept: 'application/json, text/event-stream',
-        'mcp-protocol-version': MODERN_VERSION,
-        'mcp-method': 'server/discover',
-      },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 'supergateway-discover',
-        method: 'server/discover',
-        params: {
-          _meta: {
-            'io.modelcontextprotocol/protocolVersion': MODERN_VERSION,
-            'io.modelcontextprotocol/clientInfo': {
-              name: 'supergateway',
-              version: getVersion(),
-            },
-            'io.modelcontextprotocol/clientCapabilities': {},
-          },
+    const send = remoteFetch(remote, logger)
+    const response = await probing.run(true, () =>
+      send(remote.url, {
+        method: 'POST',
+        signal: AbortSignal.timeout(DISCOVER_TIMEOUT_MS),
+        headers: {
+          ...remote.headers,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'mcp-protocol-version': MODERN_VERSION,
+          'mcp-method': 'server/discover',
         },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'supergateway-discover',
+          method: 'server/discover',
+          params: {
+            _meta: {
+              'io.modelcontextprotocol/protocolVersion': MODERN_VERSION,
+              'io.modelcontextprotocol/clientInfo': {
+                name: 'supergateway',
+                version: getVersion(),
+              },
+              'io.modelcontextprotocol/clientCapabilities': {},
+            },
+          },
+        }),
       }),
-    })
+    )
     const text = await response.text()
     // An event stream's first message, or the JSON body.
     const body = (response.headers.get('content-type') ?? '').includes(
@@ -81,7 +97,7 @@ async function discovers(
       : text
     const versions = JSON.parse(body).result.supportedVersions
     return response.ok && versions.includes(MODERN_VERSION)
-  } catch {
-    return false
+  } catch (error) {
+    return error instanceof LoginDenialError ? undefined : false
   }
 }

@@ -2124,11 +2124,13 @@ test('a sign-in left part way holds the user’s place only until it expires', a
   const setup = await setUp(t, { now: () => now, limits: { flowsPerUser: 1 } })
   // Pressed, then left at the issuer.
   await toIssuerAnswer(setup)
-  const again = await setup.connect.link(setup.login())
-  assert.equal((await press(setup, again.url)).status, 429)
-  // Once it has expired, the place is the user's again.
-  now += LIMITS.flowLife
+  // A link made later, which outlives it: still no place.
+  now += LIMITS.linkLife
   const next = await setup.connect.link(setup.login())
+  assert.equal(next.fresh, true)
+  assert.equal((await press(setup, next.url)).status, 429)
+  // Once the sign-in has expired, the place is the user's again.
+  now += LIMITS.flowLife - LIMITS.linkLife
   assert.equal((await press(setup, next.url)).status, 303)
 })
 

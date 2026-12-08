@@ -1,20 +1,27 @@
-name: Client metadata document
+name: Client metadata documents
 
-# Publishes supergateway's OAuth Client ID Metadata Document to GitHub Pages,
-# at https://supercorp-ai.github.io/supergateway/oauth/client.json: the
-# client id every gateway without one of its own signs in as, where the
-# authorization server takes a metadata document (src/lib/oauthClient.ts,
-# DEFAULT_CLIENT). The URL is permanent: authorization servers fetch it at
-# every sign-in, and grants are issued to it.
-#
-# The site holds that one file and nothing else. Pages serves .json as
+# Publishes supergateway's OAuth Client ID Metadata Documents to GitHub
+# Pages, every version at once (docs/oauth/README.md):
+# https://supercorp-ai.github.io/supergateway/oauth/v<n>/client.json is the
+# client id releases sign in as, where the authorization server takes a
+# metadata document (src/lib/oauthClient.ts, DEFAULT_CLIENT). Each URL is
+# permanent: servers fetch it at every sign-in, and grants are issued to it.
+# The site holds those files and nothing else
+# (scripts/client-metadata-site.mjs). Pages serves .json as
 # application/json, which is what servers ask for (CIMD -03 §6).
+#
+# Never set a custom domain on this repo's Pages, nor publish an org site
+# (supercorp-ai.github.io) with one: GitHub would then redirect these URLs,
+# and authorization servers don't follow redirects when they fetch a client
+# document, so every shipped release's sign-in would break. The last step
+# checks each URL answers 200 itself.
 
 on:
   push:
     branches: [main]
     paths:
-      - docs/oauth/client.json
+      - docs/oauth/v*/client.json
+      - scripts/client-metadata-site.mjs
   workflow_dispatch:
 
 permissions:
@@ -34,26 +41,36 @@ jobs:
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}oauth/client.json
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Check and stage the document
-        # A document whose client_id is not its URL is refused by every
-        # server: never published.
-        run: |
-          node -e '
-            const fs = require("node:fs")
-            const doc = JSON.parse(fs.readFileSync("docs/oauth/client.json", "utf8"))
-            const url = "https://supercorp-ai.github.io/supergateway/oauth/client.json"
-            if (doc.client_id !== url) throw new Error(`client_id is ${doc.client_id}, not ${url}`)
-            if (fs.statSync("docs/oauth/client.json").size > 5000) throw new Error("over 5 KB")
-          '
-          mkdir -p site/oauth
-          cp docs/oauth/client.json site/oauth/client.json
+      - name: Build the site, every version checked
+        run: node scripts/client-metadata-site.mjs docs/oauth site > urls.txt
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: Check each URL answers 200 itself, with its own document
+        # No -L: a redirect is a failure, as it is to the servers. Pages
+        # takes a while to serve a new deployment everywhere: up to ten
+        # minutes for each URL.
+        run: |
+          while read -r url; do
+            for attempt in $(seq 1 40); do
+              status=$(curl -sS -o body.json -w '%{http_code}' -H 'Accept: application/json' "$url" || echo 000)
+              if [ "$status" = 200 ] && URL="$url" node -e '
+                const doc = JSON.parse(require("node:fs").readFileSync("body.json", "utf8"))
+                if (doc.client_id !== process.env.URL) process.exit(1)
+              '; then
+                echo "$url: 200, client_id matches"
+                continue 2
+              fi
+              echo "$url: $status, attempt $attempt"
+              sleep 15
+            done
+            echo "::error::$url does not answer 200 with its document"
+            exit 1
+          done < urls.txt

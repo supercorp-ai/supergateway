@@ -63,9 +63,14 @@ export interface Registration {
 
 /**
  * The Client ID Metadata Document supergateway publishes, for every gateway
- * that has none of its own [L]: docs/oauth/client.json, deployed to GitHub
- * Pages by .github/workflows/client-metadata.yaml, whose URL is its client
- * id. A public native client that signs in in the browser and listens on
+ * that has none of its own [L]: docs/oauth/v1/client.json, deployed to
+ * GitHub Pages by .github/workflows/client-metadata.yaml, whose URL is its
+ * client id. Its versions are kept as docs/oauth/README.md says: a version
+ * only ever gains things (redirects, grants, display fields), never loses or
+ * changes what a release using it needs, and stays published forever; a
+ * change that would break one is a new version (`v2`), for new releases,
+ * while grants already issued keep refreshing as the client they were
+ * issued to. A public native client that signs in in the browser and listens on
  * this machine: every loopback host the callback may be at, path
  * `/callback`, with no port, since servers take any port for a loopback
  * redirect (CIMD -03 §4.2; RFC 8252 §7.3), and those that match a document
@@ -73,7 +78,7 @@ export interface Registration {
  * and this in step.
  */
 export const DEFAULT_CLIENT = {
-  clientId: 'https://supercorp-ai.github.io/supergateway/oauth/client.json',
+  clientId: 'https://supercorp-ai.github.io/supergateway/oauth/v1/client.json',
   redirectUris: [
     'http://localhost/callback',
     'http://127.0.0.1/callback',

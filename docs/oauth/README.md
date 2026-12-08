@@ -10,8 +10,8 @@ works:
 2. A client metadata document, where the server says it takes one
    (`client_id_metadata_document_supported`): the one at `clientMetadataUrl`,
    or else supergateway's own,
-   `https://supercorp-ai.github.io/supergateway/oauth/client.json`
-   ([client.json](client.json)). supergateway's own covers signing in in the
+   `https://supercorp-ai.github.io/supergateway/oauth/v1/client.json`
+   ([v1/client.json](v1/client.json)). supergateway's own covers signing in in the
    browser with the default callback, `http://localhost:<any port>/callback`,
    or `callbackHost` `127.0.0.1` or `::1`. A device login, or a `redirectUrl`
    elsewhere, skips it.
@@ -21,3 +21,24 @@ works:
 `"cimd"` uses only a document (`clientMetadataUrl`, or supergateway's own), and
 `"dcr"` only registration. A sign-in already made keeps refreshing as the client
 it was made with, whichever way that was.
+
+## supergateway's client metadata documents
+
+Each document's URL is a client id that authorization servers have issued
+grants to, so it is kept forever, under these rules:
+
+- A published version (`v1/client.json`) only ever gains things: new
+  redirects, grant types, or display fields. Nothing a release that uses it
+  needs is ever removed or changed.
+- Every version stays published. The workflow
+  (`.github/workflows/client-metadata.yaml`) deploys all of
+  `docs/oauth/v*/client.json` at once, never only the latest.
+- A change that would break a release using a version goes into a new one
+  (`v2/client.json`), used by new releases. A sign-in keeps refreshing as the
+  client it was issued to, so grants made with `v1` stay on `v1`.
+- No custom domain may ever be set on this repository's GitHub Pages, nor on
+  an organization site (`supercorp-ai.github.io`). GitHub would then redirect
+  the `github.io` URLs, and authorization servers don't follow redirects when
+  they fetch a client document: every shipped release's sign-in would break.
+  After each deployment the workflow checks that every URL answers 200 itself,
+  with its own document.

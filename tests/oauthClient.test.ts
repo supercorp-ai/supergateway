@@ -779,7 +779,7 @@ test('supergateway’s own document is the client where the server takes one and
 test('the published client metadata document is the client the code signs in as', () => {
   const document = JSON.parse(
     readFileSync(
-      join(import.meta.dirname, '..', 'docs', 'oauth', 'client.json'),
+      join(import.meta.dirname, '..', 'docs', 'oauth', 'v1', 'client.json'),
       'utf8',
     ),
   ) as Record<string, unknown>

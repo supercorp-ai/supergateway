@@ -1,5 +1,5 @@
 {
-  "client_id": "https://supercorp-ai.github.io/supergateway/oauth/client.json",
+  "client_id": "https://supercorp-ai.github.io/supergateway/oauth/v1/client.json",
   "client_name": "supergateway",
   "client_uri": "https://github.com/supercorp-ai/supergateway",
   "application_type": "native",

@@ -1811,7 +1811,7 @@ test('the redirect’s host can be an address, and the listener somewhere else',
 test('where the server takes a metadata document, a login signs in as supergateway’s own, at a redirect it lists', async (t) => {
   const published = JSON.parse(
     readFileSync(
-      join(import.meta.dirname, '..', 'docs', 'oauth', 'client.json'),
+      join(import.meta.dirname, '..', 'docs', 'oauth', 'v1', 'client.json'),
       'utf8',
     ),
   ) as { client_id: string; redirect_uris: string[] }

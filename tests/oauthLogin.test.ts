@@ -114,7 +114,9 @@ const browse = async (url: string, change?: (back: URL) => void) => {
 
 // The user signs in at whatever address they are shown.
 // A login left once its address was shown, its record kept for the next.
-const leftAtPrompt = async (setup: SetUp) => {
+// `run`: this login, or one loaded again with its waits shortened, whose
+// errors are of its own class.
+const leftAtPrompt = async (setup: SetUp, run = login) => {
   const controller = new AbortController()
   const shown = setup.context.onPrompt
   setup.context.signal = controller.signal
@@ -122,7 +124,12 @@ const leftAtPrompt = async (setup: SetUp) => {
     shown(prompt)
     controller.abort()
   }
-  await assert.rejects(login(setup.context), rejects('cancelled'))
+  await assert.rejects(
+    run(setup.context),
+    run === login
+      ? rejects('cancelled')
+      : { name: 'OAuthLoginError', failure: 'cancelled' },
+  )
   setup.context.signal = undefined
   setup.context.onPrompt = shown
 }
@@ -487,7 +494,9 @@ test('a login nobody completes in time is kept, and the next one resumes it at t
     t,
     {},
     {
-      timeout: 150,
+      // Long enough that the login is kept before it times out, on a slow
+      // Windows runner too.
+      timeout: 2000,
       openBrowser: async (url) => {
         setup.opened.push(url)
         return false
@@ -498,7 +507,7 @@ test('a login nobody completes in time is kept, and the next one resumes it at t
     login(setup.context),
     rejects(
       'timeout',
-      /^Nobody signed in within 1 s; signing in again resumes it for a while$/,
+      /^Nobody signed in within 2 s; signing in again resumes it for a while$/,
     ),
   )
   const kept = (await pendingOf(setup))!
@@ -1208,7 +1217,7 @@ test('a device login shows the code and page, polls until approved, and keeps th
 
 test('a device login cut short is resumed with the same code', async (t) => {
   const { login, OAuthLoginError } = await polling(t, 'device-resume')
-  const setup = await setUp(t, {}, { method: 'device', timeout: 100 })
+  const setup = await setUp(t, {}, { method: 'device', timeout: 2000 })
   await assert.rejects(login(setup.context), (error: unknown) => {
     assert.ok(error instanceof OAuthLoginError, String(error))
     assert.equal(error.failure, 'timeout')
@@ -1240,12 +1249,9 @@ test('a device login cut short is resumed with the same code', async (t) => {
       t,
       // Each device login's own code, as servers give.
       { clients: { gw: '', other: '' }, deviceUserCodes: 'each' },
-      {
-        method: 'device',
-        timeout: 100,
-      },
+      { method: 'device' },
     )
-    await assert.rejects(login(again.context))
+    await leftAtPrompt(again, login)
     assert.equal((await pendingOf(again))!.userCode, 'ABCD-EFGH')
     const before = again.prompts.length
     change(again)
@@ -1436,8 +1442,8 @@ test('a pending login that cannot be let go does not fail a login that succeeded
 
 test('a device code kept past its end is not resumed', async (t) => {
   const { login } = await polling(t, 'device-stale')
-  const setup = await setUp(t, {}, { method: 'device', timeout: 100 })
-  await assert.rejects(login(setup.context))
+  const setup = await setUp(t, {}, { method: 'device' })
+  await leftAtPrompt(setup, login)
   const kept = (await setup.storage.read(setup.pending))!
   await setup.storage.write(
     setup.pending,
@@ -1460,23 +1466,31 @@ test('a device code kept past its end is not resumed', async (t) => {
 test('a device login cancelled during a poll the server has not answered stops at once', async (t) => {
   const { login, OAuthLoginError } = await polling(t, 'device-hang')
   const controller = new AbortController()
-  const setup = await setUp(
+  let stopped = 0
+  const setup: SetUp = await setUp(
     t,
     { tokenFailures: [{ hang: true }] },
     {
       method: 'device',
       signal: controller.signal,
-      onPrompt: () => setTimeout(() => controller.abort(), 100),
+      // Once the poll is under way, unanswered. Not waited for: the
+      // login polls once the prompt is shown.
+      onPrompt: () =>
+        void (async () => {
+          for (let i = 0; i < 1000 && setup.as.grants.hung !== 1; i++)
+            await timers.setTimeout(10)
+          stopped = Date.now()
+          controller.abort()
+        })(),
     },
   )
-  const started = Date.now()
   await assert.rejects(login(setup.context), (error: unknown) => {
     assert.ok(error instanceof OAuthLoginError, String(error))
     assert.equal(error.failure, 'cancelled')
     return true
   })
   assert.equal(setup.as.grants.hung, 1)
-  assert.ok(Date.now() - started < 5000)
+  assert.ok(Date.now() - stopped < 5000)
 })
 
 test('a registration the server no longer knows, whose sign-in never comes back, is let go when the login times out', async (t) => {
@@ -1495,7 +1509,7 @@ test('a registration the server no longer knows, whose sign-in never comes back,
     0,
   )
   const statuses: number[] = []
-  setup.context.timeout = 300
+  setup.context.timeout = 2000
   setup.context.openBrowser = async (url) => {
     void browse(url).then(
       (status) => statuses.push(status),
@@ -1521,7 +1535,7 @@ test('a registration the server no longer knows, whose sign-in never comes back,
   const configured = await setUp(
     t,
     { clients: {} },
-    { clientSettings: { clientId: 'mine' }, timeout: 100 },
+    { clientSettings: { clientId: 'mine' }, timeout: 2000 },
   )
   // Even one kept as a registration, as when a user configures the id a
   // registration gave them.
@@ -1612,20 +1626,27 @@ test('a lock another holds past the store’s own wait is asked for again; one g
   let granted: () => void
   const lockFree = new Promise<void>((resolve) => (granted = resolve))
   let ran: unknown = 'not yet'
+  let held: () => void
+  const lockHeld = new Promise<void>((resolve) => (held = resolve))
   late.context.storage = {
     read: (r) => late.storage.read(r),
     write: (r, v, e) => late.storage.write(r, v, e),
     remove: (r, e) => late.storage.remove(r, e),
     list: (k, m) => late.storage.list(k, m),
     lock: async (r, fn) => {
+      // Given up on while it waits for the lock.
+      setTimeout(() => controller.abort(), 30)
       await lockFree
-      return late.storage.lock(r, async (held) => (ran = await fn(held)))
+      return late.storage.lock(r, async (lock) => {
+        ran = await fn(lock)
+        held!()
+        return ran
+      })
     },
   }
-  setTimeout(() => controller.abort(), 30)
   await assert.rejects(login(late.context), rejects('cancelled'))
   granted!()
-  await new Promise((resolve) => setTimeout(resolve, 50))
+  await Promise.race([lockHeld, timers.setTimeout(5000)])
   assert.equal(ran, undefined)
   assert.equal(late.prompts.length, 0)
   // Any other failure to lock is the login's.
@@ -1705,6 +1726,8 @@ test('while another holds the login, what it shows is looked at again, and a fai
   const lockFree = new Promise<void>((resolve) => (free = resolve))
   let lookDone: () => void
   const lastLook = new Promise<void>((resolve) => (lookDone = resolve))
+  let holding: () => void
+  const held = new Promise<void>((resolve) => (holding = resolve))
   setup.context.storage = {
     read: async (r) => {
       if (r.kind !== 'pending' || released) return storage.read(r)
@@ -1721,7 +1744,7 @@ test('while another holds the login, what it shows is looked at again, and a fai
       // own reads from here on are the store's.
       released = true
       free!()
-      await new Promise((resolve) => setTimeout(resolve, 50))
+      await held
       // Done once whatever it would show has been shown.
       setTimeout(() => lookDone!(), 20)
       return { value: pending('https://a.example/3'), generation: 3 }
@@ -1731,7 +1754,11 @@ test('while another holds the login, what it shows is looked at again, and a fai
     list: (k, m) => storage.list(k, m),
     lock: async (r, fn) => {
       await lockFree
-      return storage.lock(r, fn)
+      return storage.lock(r, (lock) => {
+        const running = fn(lock)
+        holding!()
+        return running
+      })
     },
   }
   const { login, waits } = await polling(t, 'watch')
@@ -1756,8 +1783,8 @@ test('a device login polls at least a second apart, never past its code’s end,
     [0.01, 1000],
     [3_000_000, undefined],
   ] as const) {
-    const setup = await setUp(t, {}, { method: 'device', timeout: 100 })
-    await assert.rejects(login(setup.context))
+    const setup = await setUp(t, {}, { method: 'device' })
+    await leftAtPrompt(setup, login)
     const kept = (await setup.storage.read(setup.pending))!
     const value = kept.value as PendingValue
     await setup.storage.write(
@@ -1812,12 +1839,12 @@ test('a login given up on while the lock is busy stops asking for it, and one ti
     remove: (r, e) => setup.storage.remove(r, e),
     list: (k, m) => setup.storage.list(k, m),
     lock: async () => {
-      asked++
+      // Given up on while the lock is busy.
+      if (++asked === 1) setTimeout(() => controller.abort(), 10)
       await new Promise((resolve) => setTimeout(resolve, 30))
       throw new LockBusyError('/x', 30)
     },
   }
-  setTimeout(() => controller.abort(), 10)
   await assert.rejects(login(setup.context), rejects('cancelled'))
   await new Promise((resolve) => setTimeout(resolve, 80))
   assert.equal(asked, 1)
@@ -1836,7 +1863,7 @@ test('a registration that cannot be let go after a timeout still reports the tim
     { clients: {} },
     {
       clientSettings: {},
-      timeout: 200,
+      timeout: 2000,
       openBrowser: async () => false,
     },
   )
@@ -1870,7 +1897,12 @@ test('a device login kept for another resource, or by a client no longer the one
       { clientId: 'registered-before' },
     ],
   ] as const) {
-    const setup = await setUp(t, options, { method: 'device', ...change })
+    const setup = await setUp(
+      t,
+      // Each device login's own code, as servers give.
+      { ...options, deviceUserCodes: 'each' },
+      { method: 'device', ...change },
+    )
     // Left once shown, its record kept.
     const shown = setup.context.onPrompt
     const controller = new AbortController()
@@ -1890,11 +1922,16 @@ test('a device login kept for another resource, or by a client no longer the one
     setup.prompts.length = 0
     setup.context.onPrompt = (prompt) => {
       setup.prompts.push(prompt)
-      setup.as.approveDevices()
+      if (!prompt.runByAnother) setup.as.approveDevices()
     }
     await login(setup.context)
-    assert.equal(setup.prompts.length, 1)
-    assert.equal(setup.prompts[0].resumed, false)
+    // Its own, with a new code. Before the lock, a client registered is not
+    // known yet: the one kept may be shown meanwhile as another's.
+    const own = setup.prompts.filter((prompt) => !prompt.runByAnother)
+    assert.deepEqual(
+      own.map(({ userCode, resumed }) => ({ userCode, resumed })),
+      [{ userCode: 'ABCD-EFG2', resumed: false }],
+    )
     assert.equal(
       setup.as.requests.filter((one) => one.path.endsWith('/device')).length,
       2,
@@ -1983,8 +2020,10 @@ test('an IPv6 host is written in brackets, and the listener listens where it is 
   const setup = await setUp(
     t,
     {},
-    { callbackHost: '::1', callbackListen: '127.0.0.1', timeout: 2000 },
+    { callbackHost: '::1', callbackListen: '127.0.0.1', timeout: 20_000 },
   )
+  const controller = new AbortController()
+  setup.context.signal = controller.signal
   let answered: number | undefined
   setup.context.openBrowser = async (url) => {
     const redirect = new URL(new URL(url).searchParams.get('redirect_uri')!)
@@ -1995,12 +2034,9 @@ test('an IPv6 host is written in brackets, and the listener listens where it is 
     )
     await res.text()
     answered = res.status
+    // Answered: nothing more to wait for.
+    controller.abort()
     return true
-  }
-  const controller = new AbortController()
-  setup.context.signal = controller.signal
-  setup.context.onPrompt = () => {
-    setTimeout(() => controller.abort(), 100)
   }
   await assert.rejects(login(setup.context), rejects('cancelled'))
   assert.equal(answered, 400)

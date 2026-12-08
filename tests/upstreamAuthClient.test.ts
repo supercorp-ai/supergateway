@@ -517,13 +517,32 @@ test('a login a running gateway cannot show is a lasting failure that says what 
     setup.fetch(setup.as.resource),
     denied(
       'loginFailed',
-      /"loginMethod": "paste" needs a terminal to paste into, which a running gateway does not read: use "browser" or "device", or sign in first with `supergateway login`$/,
+      /"loginMethod": "paste" needs a terminal to paste into, which a running gateway does not read: use "print", "browser" or "device", or sign in first with `supergateway login`$/,
     ),
   )
   assert.equal(setup.as.requests.length, 0)
   const status = setup.auth.status()
   assert.equal(status.state, 'loginRequired')
   assert.equal(status.code, 'loginFailed')
+})
+
+test('a login that opens nothing ("print") shows its address, and a user who opens it signs in', async (t) => {
+  const setup = await setUp(t, {
+    settings: {
+      grant: undefined,
+      clientSecret: undefined,
+      clientId: undefined,
+      loginMethod: 'print',
+    },
+    as: { registration: true },
+  })
+  const answered = setup.fetch(setup.as.resource)
+  const shown = () =>
+    setup.logs.find((line) => /^remote: sign in to \S+: open /.test(line))
+  for (let i = 0; i < 500 && !shown(); i++) await delay(10)
+  await browse(/: open (\S+)$/.exec(shown()!)![1])
+  assert.equal((await answered).status, 200)
+  assert.deepEqual(setup.opened, [])
 })
 
 test('status says why a login is needed, and where the user is to go', async (t) => {

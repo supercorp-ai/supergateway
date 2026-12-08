@@ -400,3 +400,54 @@ test(
     assert.equal(gateway.output(), '')
   },
 )
+
+test('a refused command line makes stderr blocking before it exits, so a pipe gets all of it', (t) => {
+  const stderr = process.stderr as { _handle?: unknown }
+  const saved = stderr._handle
+  t.after(() => {
+    stderr._handle = saved
+  })
+  const printed: unknown[][] = []
+  t.mock.method(console, 'error', (...line: unknown[]) => printed.push(line))
+  const exit = t.mock.method(process, 'exit', () => {
+    throw new Error('exited')
+  })
+  const refused = (handle: unknown) => {
+    stderr._handle = handle
+    assert.throws(
+      () => parseCli(['--stdio', 'x', '--healthCheck', 'deep']),
+      /exited/,
+    )
+  }
+
+  const blocking: boolean[] = []
+  refused({ setBlocking: (on: boolean) => blocking.push(on) })
+  assert.deepEqual(blocking, [true])
+  assert.deepEqual(exit.mock.calls.at(-1)!.arguments, [1])
+  // What yargs prints: the help, a blank line, and the reason.
+  assert.match(String(printed[0][0]), /^Options:/)
+  assert.deepEqual(printed[1], [])
+  assert.match(
+    String(printed[2][0]),
+    /Argument: healthCheck, Given: "deep", Choices: "gateway", "server"/,
+  )
+  assert.equal(printed.length, 3)
+
+  // A file or a handle that can't block: it exits all the same.
+  refused({})
+  refused(undefined)
+  assert.equal(exit.mock.callCount(), 3)
+})
+
+test('the library is never exited: a refused command line is its error', (t) => {
+  const exit = t.mock.method(process, 'exit', () => {
+    throw new Error('exited')
+  })
+  t.mock.method(console, 'error', () => {})
+  assert.throws(
+    () =>
+      parseCli(['--stdio', 'x', '--healthCheck', 'deep'], { library: true }),
+    /Invalid values/,
+  )
+  assert.equal(exit.mock.callCount(), 0)
+})

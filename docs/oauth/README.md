@@ -1,5 +1,11 @@
 # Signing in to remote servers
 
+How to turn signing in on, and every setting, is in the main
+[README](../../README.md#signing-in-to-remote-servers-oauth). Recipes for
+common providers, containers and proxies are in [providers.md](providers.md).
+This page covers which client supergateway signs in as, and the client
+metadata documents it publishes.
+
 ## Which client supergateway signs in as (`registration`)
 
 An authorization server only lets known clients sign users in. With

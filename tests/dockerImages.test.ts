@@ -255,6 +255,43 @@ for (const deno of ['deno', 'deno-debian'])
     },
   )
 
+// OAuth sign-ins: one directory in every image, which root and the `node`
+// user can both make the token directory in, so one volume mounted there
+// serves either.
+for (const variant of VARIANTS)
+  test(
+    `docker: ${variant} keeps OAuth sign-ins under /var/lib/supergateway`,
+    { skip: !ENABLED, timeout: 120000 },
+    () => {
+      const image = `${TAG}:${variant}`
+      assert.equal(
+        shell(
+          image,
+          'echo "$SUPERGATEWAY_TOKEN_DIR"; stat -c %U:%a /var/lib/supergateway',
+        ),
+        '/var/lib/supergateway/oauth\nnode:700\n',
+      )
+      assert.equal(
+        shell(image, 'mkdir "$SUPERGATEWAY_TOKEN_DIR" && echo ok'),
+        'ok\n',
+      )
+      assert.equal(
+        docker([
+          'run',
+          '--rm',
+          '--user',
+          'node',
+          '--entrypoint',
+          'sh',
+          image,
+          '-c',
+          'mkdir "$SUPERGATEWAY_TOKEN_DIR" && echo ok',
+        ]),
+        'ok\n',
+      )
+    },
+  )
+
 // What #413 asked for: Python in the Debian images runs on glibc, so uv and
 // pip pick manylinux wheels; the Alpine images stay on musl, as before.
 for (const [variant, glibc] of [

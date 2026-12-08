@@ -221,7 +221,7 @@ export class UpstreamAuth {
       )
     if (oauth.settings.loginMethod === 'paste')
       this.pasteProblem.push(
-        '"loginMethod": "paste" needs a terminal to paste into, which a running gateway does not read: use "browser" or "device", or sign in first with `supergateway login`',
+        '"loginMethod": "paste" needs a terminal to paste into, which a running gateway does not read: use "print", "browser" or "device", or sign in first with `supergateway login`',
       )
   }
 
@@ -646,8 +646,9 @@ export class UpstreamAuth {
         // A user's comes back to the connect page.
         method: user
           ? 'hosted'
-          : settings.loginMethod === 'device'
-            ? 'device'
+          : settings.loginMethod === 'device' ||
+              settings.loginMethod === 'print'
+            ? settings.loginMethod
             : 'browser',
         onPrompt: (prompt) => {
           running.prompt = prompt

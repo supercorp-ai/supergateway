@@ -71,6 +71,42 @@
         "properties": { "name": { "type": "string", "minLength": 1 } }
       }
     },
+    "tokenStorage": {
+      "description": "A volume for OAuth sign-ins. The gateway keeps them in its oauth directory, a directory it makes there.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "mountPath": {
+          "description": "An absolute path in the container.",
+          "type": "string",
+          "pattern": "^/."
+        },
+        "existingClaim": { "type": "string" },
+        "volume": {
+          "description": "A volume source, as in a pod's volumes without its name. A Secret, ConfigMap or read-only volume can't hold tokens.",
+          "type": "object",
+          "not": {
+            "anyOf": [
+              { "required": ["secret"] },
+              { "required": ["configMap"] },
+              { "required": ["projected"] },
+              { "required": ["downwardAPI"] }
+            ]
+          }
+        },
+        "storageClassName": { "type": "string" },
+        "accessModes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": ["ReadWriteOnce", "ReadWriteOncePod", "ReadWriteMany"]
+          }
+        },
+        "size": { "type": "string", "minLength": 1 }
+      }
+    },
+    "strategy": { "type": "object" },
     "service": {
       "type": "object",
       "additionalProperties": false,

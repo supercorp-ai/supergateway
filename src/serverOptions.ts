@@ -91,7 +91,7 @@ const sourceOf = (argv: Cli, logger: Logger): ServerSource => {
       url: parseUpstreamUrl(url),
       type: argv.sse ? 'sse' : 'streamableHttp',
       headers: headers({ argv, logger }),
-      ...(argv.oauth ? { oauth: argv.oauth as EntryOAuth } : {}),
+      ...(argv.signIn ? { oauth: argv.signIn as EntryOAuth } : {}),
     },
     toolNames,
   }

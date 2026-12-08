@@ -93,6 +93,25 @@ export interface SupergatewayFlags {
   config?: string | SupergatewayConfig
   /** `--exitWithProcess`: close the gateway when process <pid> exits. */
   exitWithProcess?: number
+  /**
+   * `--oauth`, and `--oauth<Field>` for some fields of `oauth` (see
+   * `SupergatewayOAuthConfig`; the others are config only): signs in to the
+   * remote server. Any of them turns it on. `oauthResource: "false"` names
+   * no resource.
+   */
+  oauth?: boolean
+  oauthClientId?: string
+  oauthClientSecret?: string
+  oauthClientSecretFile?: string
+  oauthLoginMethod?: string
+  oauthScopes?: string
+  oauthResource?: string
+  oauthCallbackPort?: number
+  /** `--tokenDir`: where OAuth logins are kept. */
+  tokenDir?: string
+  /** `--jwtIssuer` and `--jwtAudience` of `jwt` (see `SupergatewayJwtConfig`). */
+  jwtIssuer?: string
+  jwtAudience?: string
 }
 
 /** How a server's tools are served, and to whom. Any may be set at the top level. */

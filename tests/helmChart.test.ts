@@ -472,6 +472,148 @@ test('Kubernetes settings go where they belong', { skip: !ENABLED }, () => {
   })
 })
 
+test(
+  'OAuth sign-ins are kept on a volume only when asked, in a directory the gateway makes in it',
+  { skip: !ENABLED },
+  () => {
+    // Off: nothing of it.
+    const off = render(minimal())
+    assert.equal(
+      off.some((doc) => doc.kind === 'PersistentVolumeClaim'),
+      false,
+    )
+    assert.equal(container(off).env, undefined)
+    assert.equal(one(off, 'Deployment').spec.strategy, undefined)
+    // On: the chart's own claim, mounted, and the directory in it.
+    const made = render(
+      minimal(
+        {},
+        {
+          tokenStorage: { enabled: true, storageClassName: 'fast' },
+          strategy: { type: 'Recreate' },
+        },
+      ),
+    )
+    const claim = one(made, 'PersistentVolumeClaim')
+    assert.equal(claim.metadata.name, 'gw-supergateway-tokens')
+    assert.deepEqual(claim.spec.accessModes, ['ReadWriteOnce'])
+    assert.equal(claim.spec.storageClassName, 'fast')
+    assert.equal(claim.spec.resources.requests.storage, '100Mi')
+    const deployment = one(made, 'Deployment')
+    assert.deepEqual(deployment.spec.strategy, { type: 'Recreate' })
+    const pod = deployment.spec.template.spec
+    assert.deepEqual(
+      pod.volumes.find((volume: { name: string }) => volume.name === 'tokens'),
+      {
+        name: 'tokens',
+        persistentVolumeClaim: { claimName: 'gw-supergateway-tokens' },
+      },
+    )
+    assert.deepEqual(
+      pod.containers[0].volumeMounts.find(
+        (mount: { name: string }) => mount.name === 'tokens',
+      ),
+      { name: 'tokens', mountPath: '/var/lib/supergateway' },
+    )
+    assert.deepEqual(pod.containers[0].env, [
+      { name: 'SUPERGATEWAY_TOKEN_DIR', value: '/var/lib/supergateway/oauth' },
+    ])
+    // A claim of one's own, or another volume: no claim made.
+    const own = render(
+      minimal(
+        {},
+        {
+          tokenStorage: {
+            enabled: true,
+            existingClaim: 'kept',
+            mountPath: '/data/',
+          },
+        },
+      ),
+    )
+    assert.equal(
+      own.some((doc) => doc.kind === 'PersistentVolumeClaim'),
+      false,
+    )
+    const ownPod = one(own, 'Deployment').spec.template.spec
+    assert.deepEqual(
+      ownPod.volumes.find(
+        (volume: { name: string }) => volume.name === 'tokens',
+      ),
+      { name: 'tokens', persistentVolumeClaim: { claimName: 'kept' } },
+    )
+    assert.deepEqual(ownPod.containers[0].env, [
+      { name: 'SUPERGATEWAY_TOKEN_DIR', value: '/data/oauth' },
+    ])
+    const nfs = { server: 'nfs.example.com', path: '/exports/gw' }
+    const shared = render(
+      minimal({}, { tokenStorage: { enabled: true, volume: { nfs } } }),
+    )
+    assert.deepEqual(
+      one(shared, 'Deployment').spec.template.spec.volumes.find(
+        (volume: { name: string }) => volume.name === 'tokens',
+      ),
+      { name: 'tokens', nfs },
+    )
+    assert.equal(
+      shared.some((doc) => doc.kind === 'PersistentVolumeClaim'),
+      false,
+    )
+    // The claim as asked for: "-" is the cluster's no class at all.
+    const asked = one(
+      render(
+        minimal(
+          {},
+          {
+            tokenStorage: {
+              enabled: true,
+              storageClassName: '-',
+              accessModes: ['ReadWriteMany'],
+              size: '1Gi',
+            },
+          },
+        ),
+      ),
+      'PersistentVolumeClaim',
+    )
+    assert.deepEqual(asked.spec, {
+      accessModes: ['ReadWriteMany'],
+      storageClassName: '',
+      resources: { requests: { storage: '1Gi' } },
+    })
+    assert.match(
+      refused(
+        minimal(
+          {},
+          {
+            tokenStorage: {
+              enabled: true,
+              existingClaim: 'kept',
+              volume: { nfs },
+            },
+          },
+        ),
+      ),
+      /Set tokenStorage.existingClaim or tokenStorage.volume, not both/,
+    )
+    // Tokens are rewritten as they refresh: never a Secret.
+    assert.match(
+      refused(
+        minimal(
+          {},
+          {
+            tokenStorage: {
+              enabled: true,
+              volume: { secret: { secretName: 'tokens' } },
+            },
+          },
+        ),
+      ),
+      /tokenStorage/,
+    )
+  },
+)
+
 test('a misspelt value is refused', { skip: !ENABLED }, () => {
   assert.match(refused(minimal({}, { replicas: 2 })), /replicas/)
   assert.match(refused(minimal({}, { image: { varient: 'uvx' } })), /varient/)

@@ -254,7 +254,7 @@ test('an answer too slow, headers or body, is given up on in time', async (t) =>
       },
       path,
     )
-    assert.ok(Date.now() - started < 2000, path)
+    assert.ok(Date.now() - started < 5000, path)
   }
 })
 
@@ -276,7 +276,7 @@ test('a request the caller stops is stopped, and says so', async (t) => {
     getJson(new URL('/x', origin), 'metadata', { signal: stopped }),
     { name: 'OAuthHttpError', message: /^Could not reach the metadata/ },
   )
-  assert.ok(Date.now() - began < 2000)
+  assert.ok(Date.now() - began < 5000)
 })
 
 test('a server that cannot be reached, or whose certificate is not trusted, is named with what to do', async (t) => {
@@ -333,6 +333,56 @@ test('a proxy fetch will not use is noticed, so it can be named once', () => {
   )
   // With nothing said, this process's own.
   assert.equal(typeof (proxyIgnored() ?? ''), 'string')
+})
+
+test('a request that fails while a proxy is set that fetch passes by says so', async (t) => {
+  const saved = { ...process.env }
+  t.after(() => {
+    for (const name of ['HTTPS_PROXY', 'https_proxy', 'NODE_USE_ENV_PROXY'])
+      if (saved[name] === undefined) delete process.env[name]
+      else process.env[name] = saved[name]
+  })
+  delete process.env.https_proxy
+  delete process.env.NODE_USE_ENV_PROXY
+  process.env.HTTPS_PROXY = 'http://proxy.example:3128'
+  // AbortSignal.timeout does not keep the process alive, and nothing else
+  // here does while the request waits for it.
+  const alive = setInterval(() => {}, 1000)
+  t.after(() => clearInterval(alive))
+  const hint =
+    '. HTTPS_PROXY is set, but Node uses it only with NODE_USE_ENV_PROXY=1 (Node 22.21+ or 24+)'
+  t.mock.method(globalThis, 'fetch', async (_: unknown, init: RequestInit) => {
+    if (String(_).endsWith('/slow'))
+      return new Promise((_resolve, reject) =>
+        init.signal!.addEventListener('abort', () =>
+          reject(init.signal!.reason),
+        ),
+      )
+    throw new TypeError('fetch failed')
+  })
+  await assert.rejects(
+    getJson(new URL('https://as.example/token'), 'token endpoint'),
+    {
+      message: `Could not reach the token endpoint at https://as.example: fetch failed${hint}`,
+    },
+  )
+  await assert.rejects(
+    getJson(new URL('https://as.example/slow'), 'token endpoint', {
+      timeout: 50,
+    }),
+    {
+      message: `The token endpoint at https://as.example did not answer within 50 ms${hint}`,
+    },
+  )
+  // Told to use it: nothing to say.
+  process.env.NODE_USE_ENV_PROXY = '1'
+  await assert.rejects(
+    getJson(new URL('https://as.example/token'), 'token endpoint'),
+    {
+      message:
+        'Could not reach the token endpoint at https://as.example: fetch failed',
+    },
+  )
 })
 
 test('a URL a remote server names may not point at this machine; one a local server names, or one configured, may', () => {

@@ -71,6 +71,38 @@ apiKey:
 #         key: token
 extraEnv: []
 
+# A volume for OAuth sign-ins: the logins of servers whose entry in `config`
+# has "oauth", kept across restarts and upgrades. It is mounted at
+# `mountPath`, and the gateway keeps them in its `oauth` directory (given to
+# it as SUPERGATEWAY_TOKEN_DIR; leave `tokenDir` out of `config`). Off, they
+# live as long as the pod, and each new pod has to sign in again.
+#
+# The pod's user (1000, group 1000 with `fsGroup`) must be able to write to
+# the volume. A Secret, a ConfigMap or a read-only volume can't be used:
+# tokens are rewritten as they refresh. With more than one replica, the
+# volume must be ReadWriteMany, so every pod shares the same sign-ins.
+tokenStorage:
+  enabled: false
+  mountPath: /var/lib/supergateway
+  # A PersistentVolumeClaim of your own, used as it is.
+  existingClaim: ''
+  # Or any other volume, as in a pod's `volumes` without its name, e.g.
+  # `nfs: { server: nfs.example.com, path: /exports/supergateway }`.
+  volume: {}
+  # Otherwise the chart makes a claim, `<release>-supergateway-tokens`, with
+  # these. It is deleted with the release: for sign-ins that outlive it, use
+  # `existingClaim`. An empty `storageClassName` takes the cluster's default
+  # class; `-` asks for none.
+  storageClassName: ''
+  accessModes:
+    - ReadWriteOnce
+  size: 100Mi
+
+# The Deployment's `strategy`. With a ReadWriteOnce `tokenStorage` volume on
+# a cluster of several nodes, `type: Recreate` stops the old pod before the
+# new one needs the volume.
+strategy: {}
+
 service:
   type: ClusterIP
   port: 80

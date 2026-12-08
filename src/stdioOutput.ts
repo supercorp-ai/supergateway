@@ -18,7 +18,7 @@ const bridge = {
       logger,
       headers: headers({ argv, logger }),
       toolNames: toolNamesOf(argv, logger),
-      oauth: argv.oauth as EntryOAuth | undefined,
+      oauth: argv.signIn as EntryOAuth | undefined,
       lifecycle,
     }),
   streamableHttp: (argv: Cli, logger: Logger, lifecycle?: BridgeLifecycle) =>
@@ -27,7 +27,7 @@ const bridge = {
       logger,
       headers: headers({ argv, logger }),
       toolNames: toolNamesOf(argv, logger),
-      oauth: argv.oauth as EntryOAuth | undefined,
+      oauth: argv.signIn as EntryOAuth | undefined,
       lifecycle,
     }),
 }

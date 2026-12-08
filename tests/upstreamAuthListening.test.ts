@@ -126,6 +126,49 @@ const errorOf = (message: Record<string, unknown>) =>
     data: { supergateway: Record<string, string> }
   }
 
+test(
+  'the command line flags sign in as a file does: --oauth<Field> and --tokenDir, the server named by its URL',
+  options,
+  async (t) => {
+    const setup = await setUp(t)
+    const record = (...args: unknown[]) => setup.lines.push(args.join(' '))
+    const server = `${setup.mcp.origin}/mcp`
+    const gateway = await startSupergateway(
+      {
+        streamableHttp: server,
+        outputTransport: 'streamableHttp',
+        host: '127.0.0.1',
+        port: 0,
+        tokenDir: setup.tokens,
+        oauthClientId: 'gw',
+        oauthLoginMethod: 'device',
+      },
+      {
+        logger: { info: record, error: record },
+        onLogin: (login) => setup.logins.push(login),
+      },
+    )
+    t.after(() => gateway.close())
+    const url = gateway.servers[0].url!
+    assert.deepEqual(gateway.status().servers[0].logins, {
+      [server]: { state: 'none' },
+    })
+    // The request waits for the login (loginWait is a file's only), which
+    // is a device login named by the URL; signed in, it goes through.
+    const waiting = rpc(url, initialize())
+    // Kept where --tokenDir says.
+    await signIn(setup)
+    assert.equal(setup.logins[0].server, server)
+    assert.equal(setup.logins[0].userCode, 'ABCD-EFGH')
+    const ready = await waiting
+    assert.equal(
+      (ready.messages[0].result as { serverInfo: { name: string } }).serverInfo
+        .name,
+      'guarded',
+    )
+  },
+)
+
 for (const stateful of [false, true])
   test(
     `Streamable HTTP${stateful ? ' (stateful)' : ''}: a client is told where to sign in, and gets on once someone has`,
@@ -391,12 +434,12 @@ const onStdio = async (mcpServers: object, tokens: string) => {
       'tests/helpers/api-start.mjs',
       JSON.stringify({ config: { tokenDir: tokens, mcpServers } }),
     ],
-    { env: { ...process.env, LOGINS: '1', STATUS_AFTER_MS: '1500' } },
+    { env: { ...process.env, LOGINS: '1', STATUS_AFTER_MS: '4000' } },
   )
   let stderr = ''
   child.stderr.on('data', (chunk) => (stderr += chunk))
   child.stdin.write(`${JSON.stringify(initialize())}\n`)
-  for (let i = 0; i < 500 && !/status /.test(stderr); i++) await delay(10)
+  for (let i = 0; i < 1500 && !/status /.test(stderr); i++) await delay(10)
   child.kill()
   await new Promise((resolve) => child.once('exit', resolve))
   const line = (name: string) =>
@@ -413,7 +456,7 @@ test(
   async (t) => {
     const setup = await setUp(t)
     // Waited for past the status, so the login is under way then.
-    const oauth = { clientId: 'gw', loginMethod: 'device', loginWait: 5000 }
+    const oauth = { clientId: 'gw', loginMethod: 'device', loginWait: 10000 }
     const cases = {
       remote: { ...remote(setup), oauth },
       sse: { ...remote(setup, 'sse'), oauth },

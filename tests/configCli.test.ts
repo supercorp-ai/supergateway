@@ -1,6 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { givenOptions, parseCli, toolRenamesOf } from '../src/cli.js'
+import {
+  givenOptions,
+  parseCli,
+  toolRenamesOf,
+  unknownArguments,
+} from '../src/cli.js'
 import {
   GATEWAY_FLAGS,
   cliForEntry,
@@ -55,6 +60,18 @@ test('givenOptions: the declared options typed, by the name yargs files them', (
     new Set(['stdio', 'port', 'logLevel', 'stateful']),
   )
   assert.deepEqual(givenOptions([]), new Set())
+  // `--no-oauth` is `--oauth` negated; `--no-browser` is nothing the
+  // gateway declares, and warned about as on 4.4.0.
+  assert.deepEqual(givenOptions(['--no-oauth']), new Set(['oauth']))
+  assert.deepEqual(givenOptions(['--no-browser']), new Set())
+  for (const [args, warning] of [
+    [['--stdio', 'x', '--no-browser'], '--no-browser'],
+    [['--stdio', 'x', '--noBrowser'], '--noBrowser'],
+    [['--stdio', 'x', '--deviceCode'], '--deviceCode'],
+  ] as const)
+    assert.deepEqual(unknownArguments([...args], parseCli([...args])), [
+      `Ignored unknown option ${warning} (see --help)`,
+    ])
   assert.deepEqual(
     givenOptions(['--config', 'c.json', '--printConfig', '--check-config']),
     new Set(['config', 'printConfig', 'checkConfig']),
@@ -73,6 +90,7 @@ test('the gateway-wide flags are exactly the ones allowed beside --config', () =
       'healthEndpoint',
       'apiKey',
       'apiKeyFile',
+      'tokenDir',
     ],
   )
 })
@@ -102,6 +120,10 @@ test('entryFlagBesideConfig: a server or URL flag beside --config is named', () 
     'stateful',
     'sessionTimeout',
     'protocolVersion',
+    // One server's sign-in, and the tokens its clients present.
+    'oauth',
+    'oauthClientId',
+    'jwtIssuer',
   ])
     assert.equal(
       entryFlagBesideConfig(new Set(['config', 'port', flag])),
@@ -202,6 +224,8 @@ test('configFromCli: every flag given is carried, and only those', () => {
       'search=find',
       '--toolName',
       'a=b=c',
+      '--tokenDir',
+      '/srv/tokens',
     ]),
     {
       gateway: {
@@ -211,6 +235,7 @@ test('configFromCli: every flag given is carried, and only those', () => {
         logFormat: 'json',
         exitWithProcess: 4242,
         healthEndpoint: ['/healthz', '/ready'],
+        tokenDir: '/srv/tokens',
       },
       defaults: {},
       entries: [
@@ -305,6 +330,8 @@ test("overrideFromCli: each gateway flag replaces the file's, and says so", () =
     '/a',
     '--healthEndpoint',
     'b',
+    '--tokenDir',
+    '/srv/tokens',
   ])
   const result = overrideFromCli(config, argv, given)
   assert.deepEqual(result.config.gateway, {
@@ -314,6 +341,7 @@ test("overrideFromCli: each gateway flag replaces the file's, and says so", () =
     logFormat: 'json',
     exitWithProcess: 77,
     healthEndpoint: ['/a', '/b'],
+    tokenDir: '/srv/tokens',
   })
   assert.deepEqual(result.notes, [
     '--port 9 overrides "port": 8000 from the config file',
@@ -322,6 +350,7 @@ test("overrideFromCli: each gateway flag replaces the file's, and says so", () =
     '--logFormat "json" overrides the default from the config file',
     '--exitWithProcess 77 overrides the default from the config file',
     '--healthEndpoint ["/a","/b"] overrides "healthEndpoint": ["/x"] from the config file',
+    '--tokenDir "/srv/tokens" overrides the default from the config file',
   ])
   assert.deepEqual(result.config.entries, config.entries)
   assert.deepEqual(

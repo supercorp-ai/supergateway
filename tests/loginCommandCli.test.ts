@@ -101,16 +101,44 @@ const said = async (child: Child, text: RegExp) => {
 
 test('a login that needs a terminal exits 3 when there is none', async (t) => {
   const setup = await setUp(t)
+  for (const args of [
+    ['remote', '--config', setup.config, '--oauthLoginMethod', 'paste'],
+    [
+      `${setup.mcp.origin}/mcp`,
+      '--tokenDir',
+      setup.tokens,
+      '--oauthClientId',
+      'gw',
+      '--oauthLoginMethod',
+      'paste',
+    ],
+  ]) {
+    const login = cli(t, ['login', ...args])
+    assert.equal(await login.exited, 3)
+    assert.match(login.stderr(), /there is no terminal to paste into/)
+  }
+  assert.equal(setup.as.requests.length, 0)
+})
+
+test('a login that prints, with no terminal, prints the address and waits for the browser to come back', async (t) => {
+  const setup = await setUp(t)
   const login = cli(t, [
     'login',
-    'remote',
-    '--config',
-    setup.config,
-    '--noBrowser',
+    `${setup.mcp.origin}/mcp`,
+    '--tokenDir',
+    setup.tokens,
+    '--oauthClientId',
+    'gw',
+    '--oauthLoginMethod',
+    'print',
   ])
-  assert.equal(await login.exited, 3)
-  assert.match(login.stderr(), /there is no terminal to paste into/)
-  assert.equal(setup.as.requests.length, 0)
+  await said(login, /: open http\S+\n/)
+  const address = /: open (http\S+)/.exec(login.stderr())![1]
+  const res = await fetch(address, { redirect: 'manual' })
+  await res.text()
+  await (await fetch(res.headers.get('location')!)).text()
+  assert.equal(await login.exited, 0, login.stderr())
+  assert.ok(await new FileOAuthStorage(setup.tokens).read(setup.record))
 })
 
 test('a login made with the command is the one the gateway uses, without asking anyone', async (t) => {
@@ -120,7 +148,8 @@ test('a login made with the command is the one the gateway uses, without asking 
     'remote',
     '--config',
     setup.config,
-    '--deviceCode',
+    '--oauthLoginMethod',
+    'device',
   ])
   await said(login, /and check that it shows the code ABCD-EFGH/)
   setup.as.approveDevices()
@@ -187,7 +216,8 @@ test('logout removes what login kept, and is done again when there is nothing; a
     'remote',
     '--config',
     setup.config,
-    '--deviceCode',
+    '--oauthLoginMethod',
+    'device',
   ])
   await said(login, /ABCD-EFGH/)
   setup.as.approveDevices()
@@ -227,7 +257,8 @@ test(
       'remote',
       '--config',
       setup.config,
-      '--deviceCode',
+      '--oauthLoginMethod',
+      'device',
     ])
     await said(first, /ABCD-EFGH/)
     first.kill('SIGTERM')
@@ -240,7 +271,8 @@ test(
       'remote',
       '--config',
       setup.config,
-      '--deviceCode',
+      '--oauthLoginMethod',
+      'device',
     ])
     await said(second, /ABCD-EFGH/)
     assert.doesNotMatch(second.stderr(), /Another supergateway/)
@@ -259,7 +291,8 @@ test(
       'remote',
       '--config',
       setup.config,
-      '--deviceCode',
+      '--oauthLoginMethod',
+      'device',
     ])
     await said(first, /ABCD-EFGH/)
     // Both signals reach it together: held while it is stopped.
@@ -275,7 +308,8 @@ test(
       'remote',
       '--config',
       setup.config,
-      '--deviceCode',
+      '--oauthLoginMethod',
+      'device',
     ])
     await said(second, /ABCD-EFGH/)
     assert.doesNotMatch(second.stderr(), /Another supergateway/)

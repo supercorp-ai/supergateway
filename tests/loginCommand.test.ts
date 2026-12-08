@@ -218,7 +218,14 @@ test('login asks the server how it wants to be signed in to, then for the scopes
 
 test('login with a code needs no terminal, and shows the code to check', async (t) => {
   const setup = await setUp(t)
-  const one = run(['login', 'remote', '--config', setup.config, '--deviceCode'])
+  const one = run([
+    'login',
+    'remote',
+    '--config',
+    setup.config,
+    '--oauthLoginMethod',
+    'device',
+  ])
   await until(one, /and check that it shows the code ABCD-EFGH\n/)
   assert.match(
     one.said(),
@@ -233,7 +240,14 @@ test('login with a code needs no terminal, and shows the code to check', async (
 test('login without a browser reads back the address the browser ended at, from a terminal', async (t) => {
   const setup = await setUp(t)
   const one = run(
-    ['login', 'remote', '--config', setup.config, '--noBrowser'],
+    [
+      'login',
+      'remote',
+      '--config',
+      setup.config,
+      '--oauthLoginMethod',
+      'paste',
+    ],
     {
       terminal: true,
     },
@@ -249,21 +263,91 @@ test('login without a browser reads back the address the browser ended at, from 
   assert.ok(await grantOf(setup))
 })
 
-test('a login that needs an address pasted back, with no terminal, exits 3 having done nothing', async (t) => {
+test('--oauthLoginMethod paste reads the address back, so with no terminal it exits 3 at once; a login configured to print waits for the browser', async (t) => {
   const setup = await setUp(t)
-  const noBrowser = run([
+  for (const flag of [
+    ['--oauthLoginMethod', 'paste'],
+    ['--oauth-login-method=paste'],
+  ]) {
+    const one = run(['login', 'remote', '--config', setup.config, ...flag])
+    assert.equal(await one.code, EXIT.needsTerminal, one.said())
+    assert.match(one.said(), /there is no terminal to paste into/)
+    assert.equal(one.opened.length, 0)
+  }
+  assert.equal(await grantOf(setup), undefined)
+  // Configured to print: nothing opened, nothing read back, terminal or not.
+  writeFileSync(
+    setup.config,
+    JSON.stringify({
+      tokenDir: setup.tokens,
+      mcpServers: {
+        remote: {
+          url: `${setup.mcp.origin}/mcp`,
+          type: 'streamableHttp',
+          oauth: { clientId: 'gw', loginMethod: 'print' },
+        },
+      },
+    }),
+  )
+  const two = run(['login', 'remote', '--config', setup.config])
+  await until(two, /open http\S+\n/)
+  assert.doesNotMatch(two.said(), /paste/)
+  await browse(/open (http\S+)/.exec(two.said())![1])
+  assert.equal(await two.code, EXIT.done, two.said())
+  assert.equal(two.opened.length, 0)
+  assert.ok(await grantOf(setup))
+})
+
+test('--oauthLoginMethod browser or print is used over the method the file sets', async (t) => {
+  let setup = await setUp(t)
+  const configure = (loginMethod: string) =>
+    writeFileSync(
+      setup.config,
+      JSON.stringify({
+        tokenDir: setup.tokens,
+        mcpServers: {
+          remote: {
+            url: `${setup.mcp.origin}/mcp`,
+            type: 'streamableHttp',
+            oauth: { clientId: 'gw', loginMethod },
+          },
+        },
+      }),
+    )
+  // The file prints; the flag opens a browser.
+  configure('print')
+  const one = run([
     'login',
     'remote',
     '--config',
     setup.config,
-    '--no-browser',
+    '--oauthLoginMethod',
+    'browser',
   ])
-  assert.equal(await noBrowser.code, EXIT.needsTerminal)
-  assert.match(
-    noBrowser.said(),
-    /^Error: signing in to remote this way needs the address the browser ends at pasted back, and there is no terminal to paste into\. Run it in a terminal, or sign in with --deviceCode\n$/,
-  )
-  // The same for one configured to paste, or sent back to another machine.
+  assert.equal(await one.code, EXIT.done, one.said())
+  assert.equal(one.opened.length, 1)
+  setup = await setUp(t)
+  // The file signs in with a code; the flag prints and waits for the browser.
+  configure('device')
+  const two = run([
+    'login',
+    'remote',
+    '--config',
+    setup.config,
+    '--oauthLoginMethod',
+    'print',
+  ])
+  await until(two, /open http\S+\n/)
+  assert.doesNotMatch(two.said(), /ABCD-EFGH/)
+  await browse(/open (http\S+)/.exec(two.said())![1])
+  assert.equal(await two.code, EXIT.done, two.said())
+  assert.equal(two.opened.length, 0)
+  assert.ok(await grantOf(setup))
+})
+
+test('a login that needs an address pasted back, with no terminal, exits 3 having done nothing', async (t) => {
+  const setup = await setUp(t)
+  // Configured to paste, or sent back to another machine.
   for (const oauth of [
     { clientId: 'gw', loginMethod: 'paste' },
     { clientId: 'gw', redirectUrl: 'https://gw.example/callback' },
@@ -285,6 +369,10 @@ test('a login that needs an address pasted back, with no terminal, exits 3 havin
     )
     const one = run(['login', 'remote', '--config', setup.config])
     assert.equal(await one.code, EXIT.needsTerminal, JSON.stringify(oauth))
+    assert.match(
+      one.said(),
+      /^Error: signing in to remote this way needs the address the browser ends at pasted back, and there is no terminal to paste into\. Run it in a terminal, or sign in with --oauthLoginMethod device\n$/,
+    )
   }
   assert.equal(setup.as.requests.length, 0)
   assert.equal(setup.mcp.refused, 0)
@@ -306,6 +394,79 @@ test('a login that needs an address pasted back, with no terminal, exits 3 havin
   await until(device, /ABCD-EFGH/)
   setup.as.approveDevices()
   assert.equal(await device.code, EXIT.done, device.said())
+})
+
+test("a URL without a file is signed in to with the gateway's --oauth flags, so the grant is the one such a gateway uses", async (t) => {
+  const setup = await setUp(t)
+  const url = `${setup.mcp.origin}/mcp`
+  const one = run([
+    'login',
+    url,
+    '--tokenDir',
+    setup.tokens,
+    '--oauthClientId',
+    'gw',
+    '--oauthScopes',
+    'read',
+  ])
+  assert.equal(await one.code, EXIT.done, one.said())
+  const grant = (await grantOf(setup))!
+  assert.equal(grant.clientId, 'gw')
+  assert.equal(grant.scope, 'read')
+  assert.match(one.said(), new RegExp(`for ${url}: open `))
+  // A client with its secret from the environment, as the gateway takes it.
+  const svc = run(
+    ['login', url, '--tokenDir', setup.tokens, '--oauthClientId', 'svc'],
+    { env: { SUPERGATEWAY_OAUTH_CLIENT_SECRET: 's3cret' } },
+  )
+  assert.equal(await svc.code, EXIT.done, svc.said())
+  assert.equal((await grantOf(setup))!.clientId, 'svc')
+  // Turned off, the flags are said to be ignored: the login has the
+  // client registered, as none is configured.
+  const off = run([
+    'login',
+    url,
+    '--tokenDir',
+    setup.tokens,
+    '--oauth=false',
+    '--oauthClientId',
+    'gw',
+  ])
+  assert.equal(await off.code, EXIT.done, off.said())
+  assert.match(
+    off.said(),
+    /^Warning: Ignored --oauthClientId: --oauth is false\n/,
+  )
+  assert.match((await grantOf(setup))!.clientId, /^dyn-/)
+  // A secret on the command line is in the process list, and said to be.
+  const visible = run([
+    'login',
+    url,
+    '--tokenDir',
+    setup.tokens,
+    '--oauthClientId',
+    'svc',
+    '--oauthClientSecret',
+    's3cret',
+  ])
+  assert.equal(await visible.code, EXIT.done, visible.said())
+  assert.match(
+    visible.said(),
+    /^Warning: --oauthClientSecret is visible to everyone on this machine in the process list: set SUPERGATEWAY_OAUTH_CLIENT_SECRET or --oauthClientSecretFile instead\n/,
+  )
+  assert.ok(!visible.said().includes('s3cret'))
+  // What is wrong with a flag is said by its name.
+  const wrong = run([
+    'login',
+    url,
+    '--tokenDir',
+    setup.tokens,
+    '--oauthCallbackPort',
+    'x',
+  ])
+  assert.equal(await wrong.code, EXIT.failed, wrong.said())
+  assert.match(wrong.said(), /--oauthCallbackPort must be a port/)
+  assert.doesNotMatch(wrong.said(), /oauth\.callbackPort/)
 })
 
 test('a login the user turns down exits 4; one the server refuses, 4; one it cannot answer, 75', async (t) => {
@@ -524,9 +685,26 @@ test('what the command line gets wrong is said with how to use it', async (t) =>
     ],
     [['logout'], 'logout takes one server: its name in --config, or its URL'],
     [['login', 'a', '--nope'], 'Unknown option --nope'],
-    [['login', 'a', '--oauthClientId', 'x'], 'Unknown option --oauthClientId'],
-    [['logout', 'a', '--noBrowser'], '--noBrowser is for login'],
-    [['logout', 'a', '--device-code'], '--deviceCode is for login'],
+    [['login', 'a', '--oauthFoo', 'x'], 'Unknown option --oauthFoo'],
+    [['login', 'a', '--tokenDir='], '--tokenDir: Expected a non-empty string'],
+    [
+      ['login', 'a', '--config', 'f', '--oauthClientId', 'x'],
+      '--oauthClientId is for a URL signed in to without --config: set "oauth" in the file instead',
+    ],
+    [
+      ['logout', '--all', '--user', 'i', 's', '--oauth'],
+      "--oauth is for the gateway's own logins: not with --user or --principal",
+    ],
+    [
+      ['logout', 'a', '--oauthLoginMethod', 'paste'],
+      '--oauthLoginMethod is for login',
+    ],
+    [
+      ['login', 'a', '--oauthLoginMethod', 'hosted'],
+      '--oauthLoginMethod takes browser, paste, print or device',
+    ],
+    [['login', 'a', '--noBrowser'], 'Unknown option --noBrowser'],
+    [['login', 'a', '--deviceCode'], 'Unknown option --deviceCode'],
     [['login', 'a', '--prune'], '--prune is for logout'],
     [
       ['logout', 'a', '--prune', '--config', 'f'],
@@ -660,7 +838,14 @@ test('a client that is its own account logs in without anyone, and is refused wi
   const env = { SUPERGATEWAY_TOKEN_DIR: setup.tokens }
   // With no terminal: no one is asked anything.
   const one = run(
-    ['login', 'remote', '--config', setup.config, '--noBrowser'],
+    [
+      'login',
+      'remote',
+      '--config',
+      setup.config,
+      '--oauthLoginMethod',
+      'paste',
+    ],
     {
       env,
     },
@@ -1460,7 +1645,14 @@ test('a paste waited for ends when the command is stopped', async (t) => {
   const setup = await setUp(t)
   const stop = new AbortController()
   const one = run(
-    ['login', 'remote', '--config', setup.config, '--noBrowser'],
+    [
+      'login',
+      'remote',
+      '--config',
+      setup.config,
+      '--oauthLoginMethod',
+      'paste',
+    ],
     {
       terminal: true,
       signal: stop.signal,
@@ -1514,7 +1706,14 @@ test('logout removes a login under way too, and a revoke it cannot even try is a
 
 test('a code login whose server gives no address with the code in it shows where to enter the code', async (t) => {
   const setup = await setUp(t, { as: { deviceWithoutComplete: true } })
-  const one = run(['login', 'remote', '--config', setup.config, '--deviceCode'])
+  const one = run([
+    'login',
+    'remote',
+    '--config',
+    setup.config,
+    '--oauthLoginMethod',
+    'device',
+  ])
   await until(one, /and check that it shows the code ABCD-EFGH\n/)
   assert.match(
     one.said(),

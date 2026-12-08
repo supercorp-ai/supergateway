@@ -154,7 +154,7 @@ export const cli = (args: string[]) =>
     .option('config', {
       type: 'string',
       description:
-        'Read servers and settings from a JSON or JSONC file. It uses "mcpServers" like Claude Desktop, so one of those files works as-is. Gateway-wide flags (--port, --host, --logLevel, --logFormat, --exitWithProcess, --healthEndpoint, --apiKey, --apiKeyFile) override it.',
+        'Read servers and settings from a JSON or JSONC file. It uses "mcpServers" like Claude Desktop, so one of those files works as-is. Gateway-wide flags (--port, --host, --logLevel, --logFormat, --exitWithProcess, --healthEndpoint, --apiKey, --apiKeyFile, --tokenDir) override it.',
     })
     .option('printConfig', {
       type: 'boolean',
@@ -169,5 +169,63 @@ export const cli = (args: string[]) =>
       type: 'number',
       description:
         "Shut down, stopping the MCP server, when process <pid> exits. Pass the launcher's PID (e.g. $$); it need not be the direct parent, so it works through npx. Checked about once a second.",
+    })
+    // Signing in to a remote server (OAuth), and the access tokens clients
+    // may present (`jwt`): a config file's `oauth` and `jwt`, one field a
+    // flag. No `choices`: what is wrong with `oauth` fails its login, not
+    // the start, as in a file.
+    .option('oauth', {
+      type: 'boolean',
+      description:
+        '(SSE→stdio, Streamable HTTP→stdio) Sign in to the remote server with OAuth when it answers 401, and keep the login in --tokenDir. Any --oauth<Field> flag turns it on. Not --oauth2Bearer, which sends a fixed token',
+    })
+    .option('oauthClientId', {
+      type: 'string',
+      description:
+        'OAuth: the client you registered with the server; without it, one is had by a client metadata document or registered',
+    })
+    .option('oauthClientSecret', {
+      type: 'string',
+      description:
+        "OAuth: the client's secret. Visible in the process list: prefer SUPERGATEWAY_OAUTH_CLIENT_SECRET or --oauthClientSecretFile",
+    })
+    .option('oauthClientSecretFile', {
+      type: 'string',
+      description:
+        'OAuth: a file holding the client secret, read when used. Also SUPERGATEWAY_OAUTH_CLIENT_SECRET_FILE',
+    })
+    .option('oauthLoginMethod', {
+      type: 'string',
+      description:
+        'OAuth: how the user signs in: auto (default), browser, print (open nothing; print the address) or device. supergateway login also takes paste',
+    })
+    .option('oauthScopes', {
+      type: 'string',
+      description: 'OAuth: the scopes to ask for, separated by spaces',
+    })
+    .option('oauthResource', {
+      type: 'string',
+      description:
+        "OAuth: the resource to ask tokens for, if not the server's own; false to name none (Microsoft Entra)",
+    })
+    .option('oauthCallbackPort', {
+      type: 'number',
+      description:
+        'OAuth: the port of the default redirect URI; any free one unless set',
+    })
+    .option('tokenDir', {
+      type: 'string',
+      description:
+        'Where OAuth logins are kept: SUPERGATEWAY_TOKEN_DIR unless set, else a directory in your user config. Also beside --config',
+    })
+    .option('jwtIssuer', {
+      type: 'string',
+      description:
+        '(stdio→SSE, stdio→WS, stdio→Streamable HTTP) Let in clients with an access token (a JWT) from this issuer, beside or instead of --apiKey. Repeat for several',
+    })
+    .option('jwtAudience', {
+      type: 'string',
+      description:
+        "JWT: who tokens must be for (aud); the server's resource unless set. Repeat for several",
     })
     .help()

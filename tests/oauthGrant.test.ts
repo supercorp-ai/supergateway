@@ -313,7 +313,7 @@ test('a refresh lost on the way is sent again at once with the same token', asyn
   const { as, context } = await setUp(t, { reuseRevokes: false })
   const tokens = await login(as, context)
   as.options.tokenFailures = [{ hang: true }]
-  const quick = { ...context, timeout: 200 }
+  const quick = { ...context, timeout: 2000 }
   const next = await accessToken(quick, tokens.accessToken)
   assert.notEqual(next, tokens.accessToken)
   assert.equal(as.grants.hung, 1)
@@ -329,7 +329,7 @@ test('a refresh lost twice is left marked, and the next holder sends it again', 
   const { as, context } = await setUp(t)
   const tokens = await login(as, context)
   as.options.tokenFailures = [{ hang: true }, { hang: true }]
-  const quick = { ...context, timeout: 200 }
+  const quick = { ...context, timeout: 2000 }
   await assert.rejects(accessToken(quick, tokens.accessToken), {
     name: 'OAuthTokenError',
     failure: 'unknown',
@@ -1250,7 +1250,10 @@ test('a client token asked for while the lock was waited on is the one used', as
   const { as, context } = await clientSetUp(t)
   // Another process holds the lock, and gets a token while this one waits.
   let release!: () => void
+  let holding!: () => void
+  const taken = new Promise<void>((resolve) => (holding = resolve))
   const held = context.storage.lock(context.record, async () => {
+    holding()
     await new Promise<void>((resolve) => (release = resolve))
     const other = await requestTokens(context.server, context.client, {
       grant_type: 'client_credentials',
@@ -1258,7 +1261,7 @@ test('a client token asked for while the lock was waited on is the one used', as
     await saveLogin(context, other)
     return other.accessToken
   })
-  for (let i = 0; i < 100 && !release; i++) await delay(5)
+  await taken
   const waiting = clientToken(context)
   await delay(30)
   release()

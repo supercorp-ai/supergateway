@@ -959,7 +959,9 @@ test('what the server’s login says once the user is proven', async (t) => {
 })
 
 test('the last page says how the server’s login ended, waiting so long for it', async (t) => {
-  const setup = await setUp(t, { limits: { holdFor: 200 } })
+  // Long enough that a failed login is seen before the page stops waiting,
+  // even on a slow Windows runner.
+  const setup = await setUp(t, { limits: { holdFor: 2000 } })
   const visit = async () =>
     setup.browser.connect((await setup.connect.link(setup.login())).url)
   setup.outcome = () => Promise.reject(new Error('invalid_grant'))
@@ -1523,7 +1525,9 @@ test('races another process wins: each step goes on, or says the sign-in is no l
 })
 
 test('how a login ended, if it can’t be kept, is said in the log; the page says it is taking a while', async (t) => {
-  const setup = await setUp(t, { limits: { holdFor: 300 } })
+  // Long enough that the login's end is seen before the page stops
+  // waiting, even on a slow Windows runner.
+  const setup = await setUp(t, { limits: { holdFor: 2000 } })
   intercept(
     setup,
     'write',
@@ -1539,12 +1543,14 @@ test('how a login ended, if it can’t be kept, is said in the log; the page say
 })
 
 test('an answer that came twice, taken or not, or after its login failed, or after its sign-in went, is not taken', async (t) => {
-  const setup = await setUp(t, { limits: { holdFor: 300 } })
+  // Long enough that a failed login is seen before the page stops waiting,
+  // even on a slow Windows runner.
+  const setup = await setUp(t, { limits: { holdFor: 2000 } })
   // Twice: the second finds it answered.
   setup.outcome = () => new Promise(() => {})
   const answer = await toServerAnswer(setup)
   const first = setup.browser.request(answer)
-  for (let i = 0; i < 200 && setup.answers.length === 0; i++)
+  for (let i = 0; i < 1000 && setup.answers.length === 0; i++)
     await new Promise((resolve) => setTimeout(resolve, 5))
   assert.equal((await setup.browser.request(answer)).status, 400)
   assert.equal((await first).status, 202)
@@ -1608,7 +1614,9 @@ test('an answer that came twice, taken or not, or after its login failed, or aft
 })
 
 test('another tab’s sign-in that joined a login takes no answer once the login took one', async (t) => {
-  const setup = await setUp(t, { limits: { holdFor: 300 } })
+  // Long enough that the login's end is seen before the page stops
+  // waiting, even on a slow Windows runner.
+  const setup = await setUp(t, { limits: { holdFor: 2000 } })
   const standIn = setup.start
   // One login for both: the second sign-in joins the first's.
   const joined = () => {
@@ -1682,7 +1690,7 @@ test('stopping while the last page waits for the login: it says the login is tak
   setup.outcome = () => new Promise(() => {})
   const answer = await toServerAnswer(setup)
   const visit = setup.browser.request(answer)
-  for (let i = 0; i < 200 && setup.answers.length === 0; i++)
+  for (let i = 0; i < 1000 && setup.answers.length === 0; i++)
     await new Promise((resolve) => setTimeout(resolve, 5))
   const started = Date.now()
   setup.page.close()

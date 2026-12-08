@@ -23,6 +23,12 @@ import {
   loadConfig,
   effectiveTransport,
 } from './config/configFile.js'
+import {
+  authFromCli,
+  JWT_FLAGS,
+  OAUTH_FLAGS,
+  VISIBLE_SECRET,
+} from './config/cliAuth.js'
 import { readFileSync } from 'node:fs'
 import { CONNECT_PATH, routeConflict } from './lib/serve.js'
 import type { EntryOAuth } from './config/cliForEntry.js'
@@ -56,12 +62,24 @@ export const routesOf = (argv: Cli) =>
 const settingOf = (flag: string) =>
   flag === 'header' ? 'headers' : flag === 'toolName' ? 'toolNames' : flag
 
+// Where an `oauth` or `jwt` flag's setting is in a file, if it is one.
+function fieldOf(flag: string) {
+  if (flag === 'oauth') return '"oauth": {}'
+  if (flag in OAUTH_FLAGS)
+    return `"oauth": {"${OAUTH_FLAGS[flag as keyof typeof OAUTH_FLAGS]}": ...}`
+  if (flag in JWT_FLAGS)
+    return `"jwt": {"${JWT_FLAGS[flag as keyof typeof JWT_FLAGS]}": ...}`
+  return undefined
+}
+
 // Where a flag refused beside --config belongs in the file.
 function besideHint(flag: string, file: string) {
   if (flag === 'stdio')
     return `Put the server under "mcpServers" in ${file}, with "command" and "args", or "stdio"`
   if (flag === 'sse' || flag === 'streamableHttp')
     return `Put the server under "mcpServers" in ${file}, with "url" and "type": "${flag}"`
+  const field = fieldOf(flag)
+  if (field) return `Set ${field} in ${file}, on a server or at the top level`
   return `Set "${settingOf(flag)}" in ${file}, on a server or at the top level`
 }
 
@@ -111,23 +129,39 @@ export type Resolution = { warnings: string[] } & (
 
 // A command line without `--config` runs as given; `--printConfig` prints the
 // config it is equivalent to.
-function withoutConfig(cli: Cli, given: Set<string>): Resolution {
-  const warnings: string[] = []
+function withoutConfig(
+  cli: Cli,
+  given: Set<string>,
+  env: Sources['env'],
+): Resolution {
   if (cli.checkConfig)
     return {
-      warnings,
+      warnings: [],
       error: 'Error: --checkConfig checks the file given with --config',
     }
   // As a file gives them: argv.toolNames is what every server reads.
   const renames = toolRenamesOf(cli)
-  if ('error' in renames) return { warnings, error: renames.error }
+  if ('error' in renames) return { warnings: [], error: renames.error }
   if (renames.toolNames) cli.toolNames = renames.toolNames
+  // As a file's `oauth` and `jwt`, which is what every server reads.
+  const auth = authFromCli(cli, given, env)
+  const { warnings } = auth
+  if ('error' in auth) return { warnings, error: auth.error }
   if (cli.printConfig) {
     // As without it: a command line that names no server describes none.
     const input = inputTransportOf(cli)
     if ('error' in input) return { warnings, error: input.error }
-    return { warnings, print: configFromCli(cli, given) }
+    const { oauth, oauthAsWritten, jwt } = auth
+    return {
+      warnings,
+      print: configFromCli(cli, given, {
+        ...(oauth && { oauth, oauthAsWritten }),
+        ...(jwt && { jwt }),
+      }),
+    }
   }
+  if (auth.oauth) cli.signIn = auth.oauth
+  if (auth.jwt) cli.jwt = auth.jwt
   return { warnings, run: { argv: cli, notes: [] } }
 }
 
@@ -163,7 +197,7 @@ export function servedEntries(
     if (run.toolNames) argv.toolNames = run.toolNames
     if (run.processes) argv.processes = run.processes
     if (run.limits) argv.limits = run.limits
-    if (run.oauth) argv.oauth = run.oauth
+    if (run.oauth) argv.signIn = run.oauth
     if (run.jwt) argv.jwt = run.jwt
     return { name: entry.name, path: entry.path, argv }
   })
@@ -210,16 +244,33 @@ export function resolveInvocation(
   sources: Sources,
 ): Resolution {
   const given = givenOptions(args)
-  if (!cli.config) return withoutConfig(cli, given)
+  // As a file's "tokenDir": "" is refused, not the current directory.
+  if (cli.tokenDir === '')
+    return {
+      warnings: [],
+      error: 'Error: --tokenDir: Expected a non-empty string',
+    }
+  if (!cli.config) return withoutConfig(cli, given, sources.env)
   const file = cli.config
-  const beside = entryFlagBesideConfig(given)
+  // The `oauth` and `jwt` flags are new: beside --config they are ignored,
+  // as they were before there were any, and said where they go.
+  const auth = [...given].filter((flag) => fieldOf(flag) !== undefined)
+  const beside = entryFlagBesideConfig(
+    new Set([...given].filter((flag) => !auth.includes(flag))),
+  )
   if (beside !== undefined)
     return {
       warnings: [],
       error: `Error: --${beside} can't be combined with --config. ${besideHint(beside, file)}`,
     }
   const read = readConfigFile(file, sources)
-  const { warnings } = read
+  const warnings = [
+    ...auth.map(
+      (flag) =>
+        `Ignored --${flag}: it can't be combined with --config. ${besideHint(flag, file)}`,
+    ),
+    ...read.warnings,
+  ]
   if ('error' in read) return { warnings, error: read.error }
   const overridden = overrideFromCli(read.config, cli, given)
   const { config, notes } = overridden
@@ -254,6 +305,9 @@ export function invocation(
   logger: Logger,
 ): Invocation {
   const resolved = resolveInvocation(args, cli, fileSources)
+  // A library's flags are in no process list.
+  if (givenOptions(args).has('oauthClientSecret'))
+    resolved.warnings.unshift(VISIBLE_SECRET)
   for (const warning of resolved.warnings) logger.error(`Warning: ${warning}`)
   if ('error' in resolved) exitWithError(logger, resolved.error)
   if ('print' in resolved) printAndExit(printableConfig(resolved.print))
@@ -381,7 +435,7 @@ function metadataConflict(
 export const connectsUsers = ({ argv, jwt }: { argv: Cli; jwt?: InboundJwt }) =>
   jwt !== undefined &&
   [
-    argv.oauth as EntryOAuth | undefined,
+    argv.signIn as EntryOAuth | undefined,
     ...((argv.combined as MemberServer[] | undefined) ?? []).map(
       (member) => member.upstream?.oauth,
     ),

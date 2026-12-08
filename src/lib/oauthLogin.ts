@@ -40,6 +40,8 @@ import { openBrowser } from './openBrowser.js'
  * How the user signs in:
  * - `browser`: a browser is opened, and comes back to a listener on this
  *   machine;
+ * - `print`: as `browser`, but no browser is opened: the user opens the
+ *   address shown, and the browser comes back to the listener;
  * - `paste`: no browser is opened; the user opens the address anywhere and
  *   pastes back the one the browser ends at (the listener still takes it,
  *   if the browser is on this machine);
@@ -48,7 +50,7 @@ import { openBrowser } from './openBrowser.js'
  *   (`redirectUrl`), which hands the answer over (`readAnswer`): the
  *   per-user connect page. Nothing listens on this machine for it.
  */
-export type LoginMethod = 'browser' | 'paste' | 'device' | 'hosted'
+export type LoginMethod = 'browser' | 'print' | 'paste' | 'device' | 'hosted'
 
 /** Where the user is to sign in; it must be shown to them. */
 export interface LoginPrompt extends LoginFor {

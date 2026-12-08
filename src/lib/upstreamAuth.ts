@@ -156,6 +156,9 @@ export class UpstreamAuth {
   private failures = 0
   // How the server asked for a login, when `supergateway login` asked it.
   private asked?: Challenge
+  // The server has asked this gateway for a token: from then on, no token
+  // means someone has to sign in, not that none is needed.
+  private challenged = false
 
   constructor(private readonly options: UpstreamAuthOptions) {
     const { oauth, headers } = options
@@ -239,6 +242,7 @@ export class UpstreamAuth {
     const found = await this.discovered(challenge).catch((error: unknown) => {
       throw this.failure(error)
     })
+    this.challenged = true
     if (this.isClient) return this.clientNext(found, challenge, sent)
     if (challenge.status === 401) {
       const grant = await this.grant(found)
@@ -303,7 +307,6 @@ export class UpstreamAuth {
       if (error instanceof OAuthTokenError && forNow(error.failure)) {
         this.failures++
         this.retryAt = Date.now() + backoffAfter(this.failures)
-        this.reason = 'refreshFailed'
       } else if (error instanceof OAuthTokenError) {
         this.lasting = this.failure(error).denial
         this.reason = 'loginFailed'
@@ -335,10 +338,7 @@ export class UpstreamAuth {
   // said in status() until the pause ends.
   private failed(error: unknown) {
     const retryAt = error instanceof OAuthTokenError ? error.retryAt : undefined
-    if (retryAt !== undefined) {
-      this.retryAt = retryAt
-      this.reason = 'refreshFailed'
-    }
+    if (retryAt !== undefined) this.retryAt = retryAt
     return this.failure(error)
   }
 
@@ -374,9 +374,14 @@ export class UpstreamAuth {
       return {
         state: 'paused',
         ...known,
+        reason: 'refreshFailed',
         retryAt: new Date(this.retryAt!).toISOString(),
       }
-    if (this.current === undefined) return { state: 'none', ...known }
+    // Asked, with no token to give and no login under way (a health check
+    // starts none): someone has to sign in. Not asked: nothing is needed
+    // yet, and there is no why.
+    if (this.current === undefined)
+      return { state: this.challenged ? 'loginRequired' : 'none', ...known }
     return {
       state: 'authorized',
       ...known,

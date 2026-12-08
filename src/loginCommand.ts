@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { Parser } from 'yargs/helpers'
 import type { Readable } from 'node:stream'
@@ -137,13 +138,24 @@ export async function runLoginCommand(
     }
     config = loaded.config
   }
+  const shared = defaultOAuthDir(io.env)
   const tokenDir =
     (parsed.tokenDir as string | undefined) ??
     config?.gateway.tokenDir ??
     io.env.SUPERGATEWAY_TOKEN_DIR ??
-    defaultOAuthDir(io.env)
+    shared
   const storage = new FileOAuthStorage(tokenDir)
-  if (parsed.prune) return prune(config!, storage, say, logger)
+  if (parsed.prune) {
+    // Every gateway on this machine keeps its logins there: what this file
+    // does not name may be another file's.
+    if (resolve(tokenDir) === resolve(shared)) {
+      say(
+        `Error: --prune removes every login kept in its token directory that ${String(parsed.config)} does not name, and ${tokenDir} is the one every supergateway on this machine shares. Give this file its own: set "tokenDir" in it, or pass --tokenDir`,
+      )
+      return EXIT.failed
+    }
+    return prune(config!, storage, say, logger)
+  }
   const target = targetOf(targets[0], config, String(parsed.config), logger)
   if ('error' in target) {
     say(`Error: ${target.error}`)

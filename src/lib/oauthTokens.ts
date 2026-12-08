@@ -102,8 +102,12 @@ const ASSERTION_LIFETIME = 300
 /**
  * The client assertion (RFC 7523 §2.2) a `private_key_jwt` client proves
  * itself with: about itself, for this server alone, once. Its audience is
- * the server's issuer, the only value RFC 10070 allows (servers with no
- * metadata are known by their token endpoint, which is then the issuer).
+ * the server's issuer identifier, as its sole value: RFC 10070 (which
+ * updates RFC 7523) requires it, and servers must refuse the token endpoint
+ * URL. The looser audiences RFC 7523 allowed let an assertion made for one
+ * server be replayed at another (the audience-injection attack found in
+ * 2025). Servers with no metadata are known by their token endpoint, which
+ * is then the issuer.
  */
 export async function clientAssertion(
   client: OAuthClientInfo,

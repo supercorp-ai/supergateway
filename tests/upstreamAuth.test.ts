@@ -1260,13 +1260,16 @@ test('a health check uses a token kept, but never starts a login', async (t) => 
   // Long enough for the address to be known, on a slow machine too.
   const setup = await setUp(t, { signIn: false, settings: { loginWait: 2000 } })
   const probe = () => probing.run(true, () => setup.fetch(setup.as.resource))
+  // Not asked yet: nothing is needed, and there is no why.
+  assert.deepEqual(setup.auth.status(), { state: 'none' })
   await assert.rejects(
     probe(),
     denied('loginRequired', /: a client's request starts the login$/),
   )
   assert.equal(setup.opened.length, 0)
+  // Asked, with nothing to give and no login under way: no address yet.
   assert.deepEqual(setup.auth.status(), {
-    state: 'none',
+    state: 'loginRequired',
     reason: 'notLoggedIn',
     resource: setup.as.resource,
   })
@@ -1311,10 +1314,7 @@ test('a login that has not shown its address yet is said without one', async (t)
   let release!: () => void
   const held = new Promise<void>((resolve) => (release = resolve))
   // The login's first look at the store waits.
-  storage.before = (record) =>
-    record.kind === 'grant' && setup.auth.status().state === 'loginRequired'
-      ? held
-      : undefined
+  storage.before = (record) => (record.kind === 'pending' ? held : undefined)
   await assert.rejects(
     setup.fetch(setup.as.resource),
     denied('loginRequired', /: the address is in the gateway's log$/),

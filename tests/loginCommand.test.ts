@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { GrantValue } from '../src/lib/oauthGrant.js'
@@ -1152,4 +1152,80 @@ test('what the libraries log is said as a warning', async (t) => {
     ),
   )
   assert.ok(!one.said().includes('s3cret'))
+})
+
+test('logout --prune is refused in the token directory every gateway shares, removing nothing; given one, it prunes', async (t) => {
+  const setup = await setUp(t)
+  // The machine-wide directory, under a home of the test's own.
+  const home = join(setup.dir, 'home')
+  const base = { XDG_CONFIG_HOME: home, APPDATA: home }
+  const shared = join(home, 'supergateway', 'oauth')
+  // A file without tokenDir, naming nothing that signs in.
+  const file = join(setup.dir, 'bare.json')
+  writeFileSync(
+    file,
+    JSON.stringify({
+      mcpServers: { local: { command: 'node', args: ['server.js'] } },
+    }),
+  )
+  const gone: OAuthRecord = {
+    kind: 'grant',
+    key: {
+      principal: 'local',
+      issuer: 'https://login.example',
+      resource: 'https://gone.example/mcp',
+    },
+  }
+  const grant = {
+    accessToken: 'at-secret',
+    refreshToken: 'rt-secret',
+    tokenType: 'Bearer',
+    clientId: 'gw',
+    issuedAt: Date.now(),
+  }
+  await new FileOAuthStorage(shared).write(gone, grant, 0)
+  // Shared by default, and shared when named by another spelling of its path.
+  const spelled = [home, 'supergateway', '.', 'oauth', ''].join(sep)
+  for (const env of [base, { ...base, SUPERGATEWAY_TOKEN_DIR: spelled }]) {
+    const out = run(['logout', '--prune', '--config', file], { env })
+    assert.equal(await out.code, EXIT.failed, out.said())
+    assert.equal(
+      out.said(),
+      `Error: --prune removes every login kept in its token directory that ${file} does not name, and ${env.SUPERGATEWAY_TOKEN_DIR ?? shared} is the one every supergateway on this machine shares. Give this file its own: set "tokenDir" in it, or pass --tokenDir\n`,
+    )
+    assert.ok(await new FileOAuthStorage(shared).read(gone))
+  }
+  // A directory of its own, by --tokenDir, the file, or the environment.
+  const own = (name: string) => join(setup.dir, name)
+  const fileWithDir = join(setup.dir, 'own.json')
+  writeFileSync(
+    fileWithDir,
+    JSON.stringify({
+      tokenDir: own('by-file'),
+      mcpServers: { local: { command: 'node', args: ['server.js'] } },
+    }),
+  )
+  for (const [dir, args, env] of [
+    [own('by-flag'), ['--config', file, '--tokenDir', own('by-flag')], base],
+    [own('by-file'), ['--config', fileWithDir], base],
+    [
+      own('by-env'),
+      ['--config', file],
+      { ...base, SUPERGATEWAY_TOKEN_DIR: own('by-env') },
+    ],
+  ] as const) {
+    const storage = new FileOAuthStorage(dir)
+    await storage.write(gone, grant, 0)
+    const out = run(['logout', '--prune', ...args], { env })
+    assert.equal(await out.code, EXIT.done, out.said())
+    // Each one removed is named by its server and resource, never a token.
+    assert.match(
+      out.said(),
+      /Removed the login for https:\/\/gone\.example\/mcp at https:\/\/login\.example\nRemoved 1\n$/,
+    )
+    assert.ok(!out.said().includes('secret'))
+    assert.equal(await storage.read(gone), undefined)
+  }
+  // The shared one untouched throughout.
+  assert.ok(await new FileOAuthStorage(shared).read(gone))
 })

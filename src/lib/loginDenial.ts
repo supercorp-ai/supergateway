@@ -94,19 +94,20 @@ export const isLoginDenial = (error: unknown) =>
  */
 export interface LoginStatus {
   /**
-   * - `none`: the server has not asked for a token;
+   * - `none`: the server has not asked for a token (no `reason`);
    * - `authorized`: a token is in use;
    * - `refreshing`: the token is being refreshed;
    * - `paused`: getting a token failed for now (the server could not be
    *   reached, or could not answer), and is not tried again before
    *   `retryAt`;
-   * - `loginRequired`: someone has to sign in (at `url`, once known), or
-   *   signing in failed in a way another try would repeat (`error`).
+   * - `loginRequired`: the server asked and there is no token to give, so
+   *   someone has to sign in (at `url`, once a login is under way; a health
+   *   check starts none), or signing in failed in a way another try would
+   *   repeat (`error`).
    */
   state: 'none' | 'authorized' | 'refreshing' | 'paused' | 'loginRequired'
   /**
-   * Why, as a code: for `loginRequired` (and `none`, once a health check
-   * has found no login), one of the grant's
+   * Why, as a code: for `loginRequired`, one of the grant's
    * (`notLoggedIn`, `noRefreshToken`, `refreshTokenExpired`,
    * `refreshTokenRefused`, `clientUnknown`, `clientChanged`,
    * `refreshRefused`, `requestChanged`), or `scopeRequired` (the server asked

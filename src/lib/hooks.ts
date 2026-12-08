@@ -145,13 +145,11 @@ export const belongs = (session: object, request: object) =>
  */
 export function forClient<S extends ServerSource>(
   source: S,
-  request: object | undefined,
+  request: object,
 ): S {
-  const client = request && clients.get(request)
+  const client = clients.get(request)
   const chosen = client ? (sourceFor(source, client) as S) : source
-  return request
-    ? (userSource(chosen, authOf(request)?.principal) as S)
-    : chosen
+  return userSource(chosen, authOf(request)?.principal) as S
 }
 
 // Each user's view of a source with a server that signs in each user, the

@@ -118,6 +118,13 @@ export function defaultOAuthDir(
   return join(base, 'supergateway', 'oauth')
 }
 
+/**
+ * Where tokens are kept: `tokenDir` if the file says, else
+ * SUPERGATEWAY_TOKEN_DIR, else the default.
+ */
+export const tokenDirOf = (tokenDir: string | undefined) =>
+  tokenDir ?? process.env.SUPERGATEWAY_TOKEN_DIR ?? defaultOAuthDir()
+
 export interface FileOAuthStorageOptions {
   lock?: FileLockOptions
   /** How long to wait out a file held open on Windows, in ms. */

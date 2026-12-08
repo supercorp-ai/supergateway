@@ -24,7 +24,7 @@ import {
   type LoginPrompt,
 } from './oauthLogin.js'
 import {
-  defaultOAuthDir,
+  tokenDirOf,
   FileOAuthStorage,
   OAuthStorageError,
   type OAuthRecord,
@@ -117,12 +117,7 @@ export class UpstreamAuth {
   constructor(private readonly options: UpstreamAuthOptions) {
     const { oauth, headers } = options
     this.storage =
-      options.storage ??
-      new FileOAuthStorage(
-        oauth.tokenDir ??
-          process.env.SUPERGATEWAY_TOKEN_DIR ??
-          defaultOAuthDir(),
-      )
+      options.storage ?? new FileOAuthStorage(tokenDirOf(oauth.tokenDir))
     this.problems = [...oauth.problems]
     this.perUser = oauth.settings.tokenSharing === 'user'
     const major = Number((options.node ?? process.versions.node).split('.')[0])

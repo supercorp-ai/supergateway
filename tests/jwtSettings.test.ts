@@ -480,6 +480,7 @@ test('"tokenSharing": "user" without a usable "baseUrl" fails the load, said whe
     )
   for (const baseUrl of [
     'https://u:p@gw.example',
+    'https://:p@gw.example',
     'https://gw.example/?a=1',
     'https://gw.example/#top',
   ])
@@ -635,6 +636,7 @@ test('--printConfig redacts the gateway’s client secret and each sign-in’s',
           },
         },
       },
+      c: { ...remote, oauth: { tokenSharing: 'user', clientId: 'public' } },
     },
   })
   const printed = JSON.stringify(printableConfig(config))
@@ -659,6 +661,11 @@ test('--printConfig redacts the gateway’s client secret and each sign-in’s',
       .oauth,
     { tokenSharing: 'user', clientSecret: '<redacted>' },
   )
+  // Without a secret, as written.
+  assert.deepEqual(shown.mcpServers.c.oauth, {
+    tokenSharing: 'user',
+    clientId: 'public',
+  })
   // Given to the library's configOf, which gave them, they are shown.
   const unredacted = JSON.stringify(printableConfig(config, false))
   for (const secret of ['oidc-secret', 'up-secret', 'member-secret'])

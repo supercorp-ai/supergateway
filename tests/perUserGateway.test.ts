@@ -14,7 +14,11 @@ import {
   type Supergateway,
   type SupergatewayLogin,
 } from 'supergateway'
-import { startOAuthServer, type OAuthServer } from './helpers/oauth-server.js'
+import {
+  startOAuthServer,
+  type OAuthServer,
+  type OAuthServerOptions,
+} from './helpers/oauth-server.js'
 import {
   startGuardedMcp,
   type GuardedMcpServer,
@@ -60,12 +64,33 @@ interface Setup {
   browser(name: string): Browser
 }
 
+type Entry = (
+  mcp: GuardedMcpServer,
+  idp: OAuthServer,
+) => Record<string, unknown>
+
 const setUp = async (
   t: TestContext,
-  entry: (mcp: GuardedMcpServer) => Record<string, unknown>,
-  top: Record<string, unknown> = {},
+  entry: Entry,
+  {
+    top = {},
+    idp: idpOptions = {},
+    others,
+  }: {
+    /** The file's top-level settings; null leaves one out. */
+    top?:
+      Record<string, unknown> | ((idp: OAuthServer) => Record<string, unknown>)
+    idp?: OAuthServerOptions
+    /** More servers, beside `remote`. */
+    others?: Entry
+  } = {},
 ): Promise<Setup> => {
-  const idp = await startOAuthServer({ jwt: {}, metadata: 'oidc', iss: true })
+  const idp = await startOAuthServer({
+    jwt: {},
+    metadata: 'oidc',
+    iss: true,
+    ...idpOptions,
+  })
   t.after(() => idp.close())
   let mcp!: GuardedMcpServer
   const as = await startOAuthServer({
@@ -90,18 +115,19 @@ const setUp = async (
   const logins: SupergatewayLogin[] = []
   const lines: string[] = []
   const record = (...args: unknown[]) => lines.push(args.map(String).join(' '))
+  const config: Record<string, unknown> = {
+    host: '127.0.0.1',
+    port: 0,
+    baseUrl: BASE,
+    tokenDir: tokens,
+    jwt: { issuer: idp.issuer },
+    ...(typeof top === 'function' ? top(idp) : top),
+    mcpServers: { remote: entry(mcp, idp), ...others?.(mcp, idp) },
+  }
+  for (const [key, value] of Object.entries(config))
+    if (value === null) delete config[key]
   const gateway = await startSupergateway(
-    {
-      config: {
-        host: '127.0.0.1',
-        port: 0,
-        baseUrl: BASE,
-        tokenDir: tokens,
-        jwt: { issuer: idp.issuer },
-        ...top,
-        mcpServers: { remote: entry(mcp) },
-      },
-    },
+    { config },
     {
       logger: { info: record, error: record },
       onLogin: (login) => logins.push(login),
@@ -152,8 +178,9 @@ async function whoami(
   setup: Setup,
   output: Output,
   token: string,
+  path = '',
 ): Promise<Answer> {
-  const url = `${setup.local}${endpointOf[output]}`
+  const url = `${setup.local}${path}${endpointOf[output]}`
   if (output === 'ws') return overWebSocket(url, token)
   const headers = { authorization: `Bearer ${token}` }
   const transport =
@@ -311,7 +338,9 @@ for (const output of ['stateless', 'stateful', 'sse', 'ws'] as const)
   )
 
 test('a request with an API key reaches no one’s grant', options, async (t) => {
-  const setup = await setUp(t, perUser('stateless'), { apiKey: 'k-123' })
+  const setup = await setUp(t, perUser('stateless'), {
+    top: { apiKey: 'k-123' },
+  })
   const alice = await setup.tokenOf('alice')
   await setup
     .browser('alice')
@@ -391,16 +420,22 @@ test(
 )
 
 // A 2026-07-28 request, as a client of that version sends it.
-const modern = async (setup: Setup, token: string) => {
+const modern = async (
+  setup: Setup,
+  token: string | undefined,
+  tool = 'whoami',
+  more: Record<string, string> = {},
+) => {
   const res = await fetch(`${setup.local}/mcp`, {
     method: 'POST',
     headers: {
-      authorization: `Bearer ${token}`,
+      ...(token && { authorization: `Bearer ${token}` }),
       'content-type': 'application/json',
       accept: 'application/json, text/event-stream',
       'mcp-protocol-version': '2026-07-28',
       'mcp-method': 'tools/call',
-      'mcp-name': 'whoami',
+      'mcp-name': tool,
+      ...more,
     },
     body: JSON.stringify({
       jsonrpc: '2.0',
@@ -415,7 +450,7 @@ const modern = async (setup: Setup, token: string) => {
           },
           'io.modelcontextprotocol/clientCapabilities': {},
         },
-        name: 'whoami',
+        name: tool,
         arguments: {},
       },
     }),
@@ -466,8 +501,11 @@ test(
     // spoken for her, as a server that turns her away does not, her client
     // falls back, and is sent her link.
     const hersNot = await modern(setup, carol)
-    assert.equal(hersNot.message.result, undefined, JSON.stringify(hersNot))
-    assert.ok(hersNot.message.error, JSON.stringify(hersNot))
+    assert.equal(hersNot.status, 400, JSON.stringify(hersNot))
+    assert.match(
+      hersNot.message.error.message,
+      /Unsupported protocol version: 2026-07-28/,
+    )
     linkOf(await whoami(setup, 'stateless', carol))
     assert.deepEqual(
       setup.logins.map(({ principal }) => principal),
@@ -617,5 +655,203 @@ test(
       mcpServers: { a: remote, b: { ...local, path: '/.supergateway' } },
     })
     await without.close()
+  },
+)
+
+// An initialize to `url`, with `headers`: what it is answered.
+const initialize = async (url: string, headers: Record<string, string>) => {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      ...headers,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'e2e', version: '1.0.0' },
+      },
+    }),
+  })
+  const text = await res.text()
+  return JSON.parse(
+    text.startsWith('event:')
+      ? text
+          .split('\n')
+          .find((line) => line.startsWith('data:'))!
+          .slice(5)
+      : text,
+  ) as Record<string, any>
+}
+
+test(
+  'on a port with other servers, the connect page is the gateway’s, and each server keeps its own sign-in',
+  options,
+  async (t) => {
+    const local = {
+      command: process.execPath,
+      args: ['tests/helpers/mock-mcp-server.js', 'stdio'],
+    }
+    const setup = await setUp(
+      t,
+      (mcp, idp) => ({
+        ...perUser('stateless')(mcp),
+        path: '/a',
+        jwt: { issuer: idp.issuer },
+      }),
+      {
+        top: { jwt: null },
+        others: (mcp, idp) => ({
+          // One account for everyone who comes with a token.
+          shared: {
+            url: `${mcp.origin}/mcp`,
+            type: 'streamableHttp',
+            path: '/b',
+            outputTransport: 'streamableHttp',
+            jwt: { issuer: idp.issuer },
+            oauth: { tokenSharing: 'shared' },
+          },
+          // Each user's, with no users to tell apart.
+          nobody: {
+            url: `${mcp.origin}/mcp`,
+            type: 'streamableHttp',
+            path: '/c',
+            outputTransport: 'streamableHttp',
+            oauth: { tokenSharing: 'user' },
+          },
+          // Local servers combined, for users.
+          both: {
+            path: '/d',
+            outputTransport: 'streamableHttp',
+            jwt: { issuer: idp.issuer },
+            mcpServers: { one: local, two: local },
+          },
+        }),
+      },
+    )
+    const alice = await setup.tokenOf('alice', `${BASE}/a/mcp`)
+    const link = linkOf(await whoami(setup, 'stateless', alice, '/a'))
+    // Served by the port's listener, beside the servers.
+    const visit = await setup.browser('alice').connect(link)
+    assert.equal(visit.response.status, 200, visit.body)
+    assert.deepEqual(await whoami(setup, 'stateless', alice, '/a'), {
+      text: 'alice@up',
+    })
+    // A server that signs in each user, with no "jwt" to say who: its
+    // requests are told why, never sent a link.
+    const nobody = await initialize(`${setup.local}/c/mcp`, {})
+    assert.equal(nobody.error.data.supergateway.reason, 'loginFailed')
+    assert.match(
+      nobody.error.message,
+      /"tokenSharing": "user" reaches the server as each user "jwt" lets in, and this server has no "jwt"/,
+    )
+    // The combined local servers answer her as ever.
+    const both = await initialize(`${setup.local}/d/mcp`, {
+      authorization: `Bearer ${await setup.tokenOf('alice', `${BASE}/d/mcp`)}`,
+    })
+    assert.equal(
+      both.result.serverInfo.name,
+      'supergateway',
+      JSON.stringify(both),
+    )
+    assert.equal(setup.logins.length, 1)
+    const logged = setup.lines.join('\n')
+    assert.ok(!/user:[0-9a-f]{64}/.test(logged), logged)
+  },
+)
+
+test(
+  '2026-07-28, servers combined: whether they speak it is asked as each user, and each is relayed as themselves',
+  options,
+  async (t) => {
+    const setup = await setUp(
+      t,
+      (mcp) => ({
+        path: '/',
+        outputTransport: 'streamableHttp',
+        mcpServers: {
+          up: {
+            url: `${mcp.origin}/modern`,
+            type: 'streamableHttp',
+            oauth: { tokenSharing: 'user' },
+          },
+        },
+      }),
+      { top: { apiKey: 'k-123' } },
+    )
+    const alice = await setup.tokenOf('alice')
+    const bob = await setup.tokenOf('bob')
+    // Left out of her session of the version before: her link is told to
+    // the library's onLogin.
+    assert.ok((await whoami(setup, 'stateless', alice)).error)
+    assert.equal(
+      setup.logins[0].principal,
+      principalOf(setup.idp.issuer, 'alice'),
+    )
+    await setup.browser('alice').connect(setup.logins[0].url)
+    const hers = await modern(setup, alice, 'whoami')
+    assert.deepEqual(
+      hers.message.result,
+      { content: [{ type: 'text', text: 'alice@up' }] },
+      JSON.stringify(hers),
+    )
+    // Bob, with no grant, is told the version is not spoken for him.
+    const his = await modern(setup, bob, 'whoami')
+    assert.equal(his.status, 400, JSON.stringify(his))
+    assert.match(
+      his.message.error.message,
+      /Unsupported protocol version: 2026-07-28/,
+    )
+    // As is a request from no user.
+    const nobodys = await modern(setup, undefined, 'whoami', {
+      'x-api-key': 'k-123',
+    })
+    assert.equal(nobodys.status, 400, JSON.stringify(nobodys))
+    assert.match(
+      nobodys.message.error.message,
+      /Unsupported protocol version: 2026-07-28/,
+    )
+    // Only Alice signed in.
+    assert.equal(setup.as.grants.authorization_code, 1)
+  },
+)
+
+test(
+  'a client registered in advance at the users’ issuer is used, and its secret is never shown',
+  options,
+  async (t) => {
+    const setup = await setUp(t, perUser('stateless'), {
+      idp: { clients: { 'gw-oidc': 'oidc-secret' } },
+      top: (idp) => ({
+        jwt: {
+          issuer: idp.issuer,
+          oidc: { clientId: 'gw-oidc', clientSecret: 'oidc-secret' },
+        },
+      }),
+    })
+    const alice = await setup.tokenOf('alice')
+    const visit = await setup
+      .browser('alice')
+      .connect(linkOf(await whoami(setup, 'stateless', alice)))
+    assert.equal(visit.response.status, 200, visit.body)
+    assert.deepEqual(await whoami(setup, 'stateless', alice), {
+      text: 'alice@up',
+    })
+    // Not registered again: the code exchanged as that client.
+    assert.ok(!setup.idp.requests.some((r) => r.path === '/register'))
+    const exchanged = setup.idp.requests.find(
+      (r) => r.path === '/token' && r.body.includes('authorization_code'),
+    )!
+    assert.equal(
+      exchanged.headers.authorization,
+      `Basic ${Buffer.from('gw-oidc:oidc-secret').toString('base64')}`,
+    )
+    const said = JSON.stringify(setup.gateway.status()) + setup.lines.join('\n')
+    assert.ok(!said.includes('oidc-secret'), said)
   },
 )

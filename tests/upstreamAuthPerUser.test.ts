@@ -3,7 +3,13 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { mkdtempSync, rmSync } from 'node:fs'
+import {
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -20,6 +26,8 @@ import { FileOAuthStorage, type OAuthRecord } from '../src/lib/oauthStorage.js'
 import { UpstreamAuth } from '../src/lib/upstreamAuth.js'
 import type { Fetch } from '../src/lib/upstreamFetch.js'
 import { ConnectPage, type Connect } from '../src/lib/connectPage.js'
+import { remoteFor, remoteLogin } from '../src/lib/redirects.js'
+import type { RemoteServer } from '../src/lib/upstreamPeer.js'
 import { startOAuthServer, type OAuthServer } from './helpers/oauth-server.js'
 import { Browser } from './helpers/browser.js'
 
@@ -63,6 +71,8 @@ interface Setup {
     name: string | undefined,
     settings?: OAuthSettings,
     server?: string,
+    /** Whether the library listens for logins (onLogin). */
+    listened?: boolean,
   ): User
   /** Where the page listens. */
   local: string
@@ -103,7 +113,7 @@ const setUp = async (t: TestContext): Promise<Setup> => {
   })
   const connect = page.site({
     baseUrl: BASE,
-    jwt: { issuers: [idp.issuer], algorithms: ['ES256'], clockSkew: 60_000 },
+    jwt: { algorithms: ['ES256'], clockSkew: 60_000 },
     tokenDir: join(dir, 'oauth'),
   })
   const storage = new FileOAuthStorage(join(dir, 'oauth'), {
@@ -148,7 +158,7 @@ const setUp = async (t: TestContext): Promise<Setup> => {
       }
       return browser
     },
-    userOf: (name, settings = {}, server = 'remote') => {
+    userOf: (name, settings = {}, server = 'remote', listened = true) => {
       const user = name && {
         id: principalOf(idp.issuer, name),
         issuer: idp.issuer,
@@ -165,7 +175,7 @@ const setUp = async (t: TestContext): Promise<Setup> => {
         oauth,
         storage,
         openBrowser: async () => assert.fail('no browser is opened'),
-        onLogin: (event) => logins.push(event),
+        ...(listened && { onLogin: (event) => logins.push(event) }),
         ...(user && { user, connect }),
       })
       auths.push(auth)
@@ -484,4 +494,85 @@ test('a user’s problems with the settings are said before anything else', asyn
   const denial = await denialOf(alice.fetch(BASE))
   assert.equal(denial.reason, 'loginFailed')
   assert.match(denial.message, /a problem/)
+})
+
+test('with no one listening for logins, a user is still sent their link', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice', {}, 'remote', false)
+  const denial = await denialOf(alice.fetch(BASE))
+  assert.equal(denial.reason, 'loginRequired')
+  assert.match(denial.url!, /\/\.supergateway\/login\//)
+  assert.deepEqual(setup.logins, [])
+  await setup.browser('alice').connect(denial.url!)
+  assert.equal(await whoami(alice), 'alice@up')
+})
+
+test('a resource left out of requests is left out of the denial too', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice', { resource: false })
+  const denial = await denialOf(alice.fetch(BASE))
+  assert.equal(denial.reason, 'loginRequired', denial.message)
+  assert.equal(denial.issuer, setup.as.issuer)
+  assert.equal('resource' in denial, false)
+})
+
+test('a token store that fails as the page starts the login: the page says so, and the log why', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice')
+  const link = (await denialOf(alice.fetch(BASE))).url!
+  // Her grant can no longer be read.
+  await setup.storage.write(alice.record, {} as GrantValue, 0)
+  const store = join(setup.dir, 'oauth')
+  for (const name of readdirSync(store, { recursive: true }) as string[]) {
+    const path = join(store, name)
+    if (/grant-/.test(name) && statSync(path).isFile()) writeFileSync(path, '{')
+  }
+  const visit = await setup.browser('alice').connect(link)
+  assert.equal(visit.response.status, 502, visit.body)
+  assert.match(visit.body, /Could not start signing you in to remote/)
+  assert.ok(
+    setup.errors.some((line) =>
+      /^Connect page: remote: could not start signing a user in to .*: .*is not a record this can read/.test(
+        line,
+      ),
+    ),
+    setup.errors.join('\n'),
+  )
+  assert.equal(setup.as.grants.authorization_code ?? 0, 0)
+})
+
+test('each user’s view of a server is the same each time, and is no one else’s; status counts views, never names them', () => {
+  const remote: RemoteServer = {
+    url: new URL('https://r.example/mcp'),
+    type: 'streamableHttp',
+    headers: {},
+    oauth: { settings: { tokenSharing: 'user' }, problems: [], server: 'r' },
+  }
+  const principal = (subject: string) => ({
+    id: principalOf('https://idp.example', subject),
+    type: 'user',
+    issuer: 'https://idp.example',
+    subject,
+  })
+  const alice = principal('alice')
+  const view = remoteFor(remote, alice)
+  assert.notEqual(view, remote)
+  assert.deepEqual(view.user, { id: alice.id, issuer: alice.issuer })
+  assert.equal(remoteFor(remote, principal('alice')), view)
+  // A view is already one user's: never another's.
+  assert.equal(remoteFor(view, principal('bob')), view)
+  // No user: the server itself, which sends no one's grant.
+  assert.equal(remoteFor(remote, undefined), remote)
+  // One account for everyone: the server itself.
+  const shared: RemoteServer = {
+    ...remote,
+    oauth: { ...remote.oauth!, settings: { tokenSharing: 'shared' } },
+  }
+  assert.equal(remoteFor(shared, alice), shared)
+  // A user whose request has not reached the server yet is counted, in no
+  // state.
+  assert.deepEqual(remoteLogin(remote), {
+    state: 'perUser',
+    users: { total: 1, authorized: 0, refreshing: 0, loginRequired: 0 },
+  })
 })

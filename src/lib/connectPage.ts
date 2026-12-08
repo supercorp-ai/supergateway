@@ -5,14 +5,10 @@ import type { OidcSettings } from '../config/jwtSettings.js'
 import type { InboundJwt } from './inboundAuth.js'
 import type { Logger } from '../types.js'
 import { clientFor } from './oauthClient.js'
+import { authServerMetadata, type AuthServer } from './oauthDiscovery.js'
 import {
-  authServerMetadata,
-  sameIssuer,
-  type AuthServer,
-} from './oauthDiscovery.js'
-import {
-  defaultOAuthDir,
   FileOAuthStorage,
+  tokenDirOf,
   type OAuthStorage,
 } from './oauthStorage.js'
 import type { OAuthClientInfo } from './oauthTokens.js'
@@ -82,18 +78,15 @@ export class ConnectPage {
     tokenDir,
   }: {
     baseUrl: string
-    jwt: Pick<InboundJwt, 'issuers' | 'oidc' | 'algorithms' | 'clockSkew'>
+    jwt: Pick<InboundJwt, 'oidc' | 'algorithms' | 'clockSkew'>
     tokenDir?: string
   }): Connect {
     const site: ConnectSite = {
       baseUrl,
-      issuers: jwt.issuers,
       oidc: jwt.oidc,
       algorithms: jwt.algorithms,
       clockSkew: jwt.clockSkew,
-      storage: new FileOAuthStorage(
-        tokenDir ?? process.env.SUPERGATEWAY_TOKEN_DIR ?? defaultOAuthDir(),
-      ),
+      storage: new FileOAuthStorage(tokenDirOf(tokenDir)),
     }
     const base = baseUrl.replace(/\/+$/, '')
     return {
@@ -190,7 +183,8 @@ export class ConnectPage {
 
   private forget(link: Link) {
     this.links.delete(link.id)
-    if (this.live.get(link.key) === link) this.live.delete(link.key)
+    // A link is the live one for its user and server until it goes.
+    this.live.delete(link.key)
   }
 
   // Opening the link: what it is for, and a button. The link is used only
@@ -232,9 +226,8 @@ export class ConnectPage {
     if (this.flows.size >= this.limits.flows)
       return void page(res, 503, { lines: [BUSY] })
     this.forget(link)
-    const issuer =
-      site.issuers.find((one) => sameIssuer(one, login.principal.issuer)) ??
-      login.principal.issuer
+    // As the issuer names itself in the user's tokens: one "jwt" accepts.
+    const issuer = login.principal.issuer
     let request: IdentityRequest
     try {
       const server = await this.issuerOf(issuer)
@@ -285,8 +278,8 @@ export class ConnectPage {
     const flow = this.proving.get(state)
     // Each state is answered once.
     this.proving.delete(state)
-    if (!flow || !this.flows.has(flow.id))
-      return void page(res, 400, { lines: [NOT_THIS] })
+    // A flow that ends takes its state with it.
+    if (!flow) return void page(res, 400, { lines: [NOT_THIS] })
     if (!fromBrowser(req, flow)) {
       this.end(flow)
       return void page(res, 400, { lines: [OTHER_BROWSER] })
@@ -470,8 +463,6 @@ export class ConnectPage {
 interface ConnectSite {
   /** The URL people reach the gateway at (`baseUrl`). */
   baseUrl: string
-  /** The issuers the server's `jwt` accepts, as configured. */
-  issuers: string[]
   /** The gateway's own client at the issuer, if registered in advance. */
   oidc?: OidcSettings
   /** As the server's `jwt` checks access tokens: ID tokens are too. */
@@ -613,13 +604,13 @@ function fromPage(req: IncomingMessage, base: string) {
 
 // Whether the request carries the cookie of the browser that started `flow`.
 function fromBrowser(req: IncomingMessage, flow: Flow) {
-  for (const part of (req.headers.cookie ?? '').split(';')) {
+  return (req.headers.cookie ?? '').split(';').some((part) => {
     const at = part.indexOf('=')
-    if (part.slice(0, at).trim() !== flow.cookie.name) continue
-    const hash = digest(part.slice(at + 1).trim())
-    if (timingSafeEqual(hash, flow.cookie.hash)) return true
-  }
-  return false
+    return (
+      part.slice(0, at).trim() === flow.cookie.name &&
+      timingSafeEqual(digest(part.slice(at + 1).trim()), flow.cookie.hash)
+    )
+  })
 }
 
 function cookie(flow: Flow, value: string, limits: ConnectLimits) {

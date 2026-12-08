@@ -210,12 +210,14 @@ test('the issuer’s keys that can’t be had fail it, said why', async (t) => {
     'failed',
     /jwks answered 500 without a key set/,
   )
-  const empty = await setUp(t, { jwksFailures: [{ status: 200, body: {} }] })
-  await refused(
-    identityOf(empty.request, await empty.answer(), CHECK),
-    'failed',
-    /jwks answered 200 without a key set/,
-  )
+  for (const body of [{}, null]) {
+    const empty = await setUp(t, { jwksFailures: [{ status: 200, body }] })
+    await refused(
+      identityOf(empty.request, await empty.answer(), CHECK),
+      'failed',
+      /jwks answered 200 without a key set/,
+    )
+  }
   // A remote issuer can't point the gateway at this machine.
   const elsewhere = await setUp(t)
   const steered = {

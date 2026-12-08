@@ -190,6 +190,10 @@ test('the tokens are taken as granted, however a server spells them', async (t) 
       { access_token: 'a', refresh_token: 'r', refresh_token_expires_in: 900 },
       { refreshLifetime: 900 },
     ],
+    // OpenID Connect: an ID token, if one is sent.
+    [{ access_token: 'a', id_token: 'h.p.s' }, { idToken: 'h.p.s' }],
+    [{ access_token: 'a', id_token: '' }, { idToken: undefined }],
+    [{ access_token: 'a', id_token: 7 }, { idToken: undefined }],
   ]
   const { as } = await endpoint(
     t,
@@ -203,6 +207,8 @@ test('the tokens are taken as granted, however a server spells them', async (t) 
     if ('refreshToken' in expected)
       assert.equal(tokens.refreshToken, expected.refreshToken, what)
     if ('scope' in expected) assert.equal(tokens.scope, expected.scope, what)
+    assert.equal(tokens.idToken, expected.idToken, what)
+    assert.equal('idToken' in tokens, expected.idToken !== undefined, what)
     if (expected.refreshLifetime === undefined)
       assert.equal(tokens.refreshTokenExpiresAt, undefined, what)
     else

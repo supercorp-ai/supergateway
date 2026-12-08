@@ -138,6 +138,26 @@ test('a server that refuses initialize is unhealthy, with its error', async () =
   })
   assert.equal(peer.stops(), 1)
   assert.equal(peer.written.length, 1, 'no ping after a refusal')
+  // Whatever else its error carries, unless it asks for a user's token.
+  for (const data of [
+    { detail: 'no' },
+    { supergateway: { reason: 'loginRequired' } },
+  ]) {
+    const other = fakePeer()
+    const refused = probeServer(other.start)
+    other.owner().message(
+      {
+        jsonrpc: '2.0',
+        id: 'supergateway-health-initialize',
+        error: { code: -31401, message: 'no', data },
+      },
+      '',
+    )
+    assert.deepEqual(await refused, {
+      ok: false,
+      reason: 'the server refused: no',
+    })
+  }
 })
 
 test('a server that exits is unhealthy, and only the first reason counts', async () => {

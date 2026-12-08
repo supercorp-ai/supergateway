@@ -1,6 +1,6 @@
 // An MCP server that wants a token, for the tests of signing in to one:
 // Streamable HTTP at /mcp (stateless), SSE at /sse, and a 2026-07-28 server
-// at /modern (discovery and the `echo` tool only), in this process. Every
+// at /modern (discovery and the tools only), in this process. Every
 // request without a token `valid` takes is answered 401, with the challenge
 // `challenge` gives. One tool, `echo`; and `whoami`, which says who the
 // request's token is for, as `whoami` says (for tests of each user's own).
@@ -92,6 +92,7 @@ export async function startGuardedMcp(
                           properties: { text: { type: 'string' } },
                         },
                       },
+                      { name: 'whoami', inputSchema: { type: 'object' } },
                     ],
                   },
                 }

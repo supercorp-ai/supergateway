@@ -136,7 +136,6 @@ const setUp = async (
   const connect = page.site({
     baseUrl: BASE,
     jwt: {
-      issuers: [idp.issuer],
       ...(oidc && { oidc }),
       algorithms: ['ES256'],
       clockSkew: 60_000,
@@ -315,7 +314,7 @@ test('under a base path, on loopback http: the cookie is scoped there, and not S
   const base = `${setup.local}/gw`
   const connect = setup.page.site({
     baseUrl: `${base}/`,
-    jwt: { issuers: [setup.idp.issuer], algorithms: ['ES256'], clockSkew: 0 },
+    jwt: { algorithms: ['ES256'], clockSkew: 0 },
     tokenDir: setup.dir,
   })
   assert.equal(connect.redirectUri, `${base}/.supergateway/oauth/callback`)
@@ -333,6 +332,14 @@ test('under a base path, on loopback http: the cookie is scoped there, and not S
   assert.match(
     browser.setCookies[0],
     /; Path=\/gw\/\.supergateway; Max-Age=900; HttpOnly; SameSite=Lax$/,
+  )
+  // Ended (someone else signed in), its cookie goes the same way.
+  setup.idp.signedIn = 'bob'
+  const ended = await browser.follow(posted.headers.get('location')!)
+  assert.equal(ended.response.status, 403, ended.body)
+  assert.match(
+    browser.setCookies.at(-1)!,
+    /^sg-connect-[0-9a-f]{16}=; Path=\/gw\/\.supergateway; Max-Age=0; HttpOnly; SameSite=Lax$/,
   )
 })
 
@@ -629,7 +636,6 @@ test('a client registered in advance is used, its secret read from a file', asyn
   const site = file.page.site({
     baseUrl: BASE,
     jwt: {
-      issuers: [file.idp.issuer],
       oidc: { clientId: 'gw-oidc', clientSecretFile: join(file.dir, 'secret') },
       algorithms: ['ES256'],
       clockSkew: 0,
@@ -784,6 +790,69 @@ test('only its own paths are answered; others are passed on', async (t) => {
     await status('/.supergateway/oauth/callback', { method: 'DELETE' }),
     405,
   )
+  // Callbacks with no state are no sign-in's.
+  assert.equal(await status('/.supergateway/oidc/callback'), 400)
+  assert.equal(await status('/.supergateway/oauth/callback'), 400)
+  // The button of a link that is gone.
+  const gone = await setup.browser.request(
+    `${BASE}/.supergateway/login/${'x'.repeat(43)}`,
+    { method: 'POST', headers: { origin: BASE } },
+  )
+  assert.equal(gone.status, 404)
+  assert.match(await gone.text(), /This link has expired, or was used already/)
   // None of that used the link.
   assert.equal(await status(path), 200)
+})
+
+test('an issuer that does not say which PKCE methods it takes is sent S256', async (t) => {
+  const setup = await setUp(t, {
+    idp: {
+      metadataChange: (metadata) => {
+        delete metadata.code_challenge_methods_supported
+        return metadata
+      },
+    },
+  })
+  const posted = await setup.browser.request(
+    setup.connect.link(setup.login()).url,
+    { method: 'POST', headers: { origin: BASE } },
+  )
+  const toIssuer = posted.headers.get('location')!
+  assert.equal(
+    new URL(toIssuer).searchParams.get('code_challenge_method'),
+    'S256',
+  )
+  const visit = await setup.browser.follow(toIssuer)
+  assert.equal(visit.response.status, 200, visit.body)
+})
+
+test('a step that fails once its page has begun is not answered twice', async (t) => {
+  const setup = await setUp(t)
+  let written = 0
+  const res = {
+    headersSent: false,
+    writeHead() {
+      written++
+      this.headersSent = true
+      throw new Error('the connection broke')
+    },
+    end() {},
+  }
+  setup.page.handle(
+    {
+      url: '/.supergateway/oidc/callback',
+      method: 'GET',
+      headers: {},
+    } as never,
+    res as never,
+    () => assert.fail('passed on'),
+  )
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(written, 1)
+  assert.ok(
+    setup.lines.some((line) =>
+      /^Connect page: Error: the connection broke/.test(line),
+    ),
+    setup.lines.join('\n'),
+  )
 })

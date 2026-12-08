@@ -16,6 +16,7 @@ import {
   ConnectPage,
   LIMITS,
   claimFor,
+  forgetUser,
   hostedClientUrl,
   type Connect,
   type ConnectLimits,
@@ -25,6 +26,7 @@ import {
   type UserLogin,
 } from '../src/lib/connectPage.js'
 import {
+  FileOAuthStorage,
   OAuthConflictError,
   type OAuthRecord,
   type OAuthStorage,
@@ -2128,4 +2130,73 @@ test('a sign-in left part way holds the user’s place only until it expires', a
   now += LIMITS.flowLife
   const next = await setup.connect.link(setup.login())
   assert.equal((await press(setup, next.url)).status, 303)
+})
+
+test('a user forgotten for one server: their record changed as it is now, however often another process changes it; one that cannot be read is left', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'connect-page-forget-'))
+  t.after(() => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+    } catch {}
+  })
+  const store = new FileOAuthStorage(dir)
+  const record: OAuthRecord = { kind: 'user', key: { user: 'user:a' } }
+  const later = Date.now() + 60_000
+  await store.write(
+    record,
+    {
+      links: { remote: { id: 'l1', expiresAt: later } },
+      signins: [{ id: 's1', server: 'other', expiresAt: later }],
+    },
+    0,
+  )
+  // Another process adds a link each time, before this one writes.
+  let races = 0
+  const racing = (most: number): OAuthStorage =>
+    Object.assign(Object.create(store), {
+      write: async (one: OAuthRecord, value: unknown, generation: number) => {
+        if (one.kind === 'user' && races < most) {
+          races++
+          const now = (await store.read(record))!
+          const theirs = now.value as { links: object }
+          await store.write(
+            record,
+            {
+              ...theirs,
+              links: {
+                ...theirs.links,
+                [`third${races}`]: { id: `l${races}`, expiresAt: later },
+              },
+            },
+            now.generation,
+          )
+        }
+        return store.write(one, value, generation)
+      },
+    })
+  await forgetUser(racing(2), 'user:a', 'remote')
+  assert.equal(races, 2)
+  assert.deepEqual((await store.read(record))!.value, {
+    links: {
+      third1: { id: 'l1', expiresAt: later },
+      third2: { id: 'l2', expiresAt: later },
+    },
+    signins: [{ id: 's1', server: 'other', expiresAt: later }],
+  })
+  // Changed every time: given up on, said.
+  races = 0
+  await assert.rejects(
+    forgetUser(racing(Infinity), 'user:a', 'third1'),
+    OAuthConflictError,
+  )
+  assert.equal(races, 5)
+  // A record that cannot be read: left for a logout of one server, gone
+  // with one of every server.
+  const [file] = readdirSync(dir).filter((one) => one.endsWith('.json'))
+  writeFileSync(join(dir, file), '{')
+  assert.equal(await forgetUser(store, 'user:a', 'other'), 0)
+  assert.ok(readdirSync(dir).includes(file))
+  assert.equal(await forgetUser(store, 'user:a'), 0)
+  assert.ok(!readdirSync(dir).includes(file))
+  assert.equal(await store.read(record), undefined)
 })

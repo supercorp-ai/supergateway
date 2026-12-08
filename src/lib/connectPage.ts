@@ -212,7 +212,8 @@ export class ConnectPage {
       'content-type': 'application/json',
       'cache-control': 'public, max-age=3600',
     })
-    res.end(req.method === 'HEAD' ? undefined : body)
+    // Node sends no body for HEAD.
+    res.end(body)
   }
 
   // Refused by the server's request hook, as a request to its routes would

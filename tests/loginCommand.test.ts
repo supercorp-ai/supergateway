@@ -1030,6 +1030,7 @@ const users = async (setup: SetUp) => {
     },
     signins: [
       { id: 's-alice', server: 'remote', expiresAt: Date.now() + 60_000 },
+      { id: 's-alice-2', server: 'other', expiresAt: Date.now() + 60_000 },
     ],
   })
   return { records, alice }
@@ -1162,15 +1163,17 @@ test('logout of one server --principal removes that user’s logins and links fo
   assert.equal(await setup.storage.read(records.alice), undefined)
   assert.equal(await setup.storage.read(records.link), undefined)
   assert.equal(await setup.storage.read(records.signin), undefined)
-  // Another server's stays, and their record keeps its link.
+  // Another server's stays, and their record keeps its link and sign-in.
   assert.ok(await setup.storage.read(records.alicesOther))
   assert.ok(await setup.storage.read(records.alicesUnderWay))
   assert.ok(await setup.storage.read(records.otherLink))
+  const kept = (await setup.storage.read(records.user))!.value as {
+    links: object
+    signins: Array<{ server: string }>
+  }
+  assert.deepEqual(Object.keys(kept.links), ['other'])
   assert.deepEqual(
-    Object.keys(
-      ((await setup.storage.read(records.user))!.value as { links: object })
-        .links,
-    ),
+    kept.signins.map((one) => one.server),
     ['other'],
   )
   assert.ok(await setup.storage.read(records.bob))

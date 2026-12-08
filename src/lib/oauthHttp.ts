@@ -21,6 +21,12 @@ export interface OAuthRequestOptions {
   /** Most bytes of body read. */
   maxBytes?: number
   signal?: AbortSignal
+  /**
+   * Headers for one origin only: the MCP server's own, which some put
+   * behind an access gateway (Cloudflare Access) that its metadata is
+   * behind too. Never `Authorization`.
+   */
+  originHeaders?: { origin: string; headers: Record<string, string> }
 }
 
 export interface OAuthResponse {
@@ -156,7 +162,12 @@ async function request(
 ): Promise<OAuthResponse> {
   const timeout = options.timeout ?? TIMEOUT
   const deadline = AbortSignal.timeout(timeout)
-  const limits = { timeout, deadline, maxBytes: options.maxBytes ?? MAX_BYTES }
+  const limits = {
+    timeout,
+    deadline,
+    maxBytes: options.maxBytes ?? MAX_BYTES,
+    originHeaders: options.originHeaders,
+  }
   if (!options.signal) return send(start, what, init, deadline, limits)
   const { signal, done } = either(options.signal, deadline)
   try {
@@ -170,14 +181,22 @@ interface Limits {
   timeout: number
   deadline: AbortSignal
   maxBytes: number
+  originHeaders?: OAuthRequestOptions['originHeaders']
 }
+
+const withoutAuthorization = (headers: Record<string, string>) =>
+  Object.fromEntries(
+    Object.entries(headers).filter(
+      ([name]) => name.toLowerCase() !== 'authorization',
+    ),
+  )
 
 async function send(
   start: URL,
   what: string,
   init: { method: string; headers?: Record<string, string>; body?: string },
   signal: AbortSignal,
-  { timeout, deadline, maxBytes }: Limits,
+  { timeout, deadline, maxBytes, originHeaders }: Limits,
 ): Promise<OAuthResponse> {
   const follows = init.method === 'GET' ? REDIRECTS : POST_REDIRECTS
   let url = start
@@ -189,6 +208,8 @@ async function send(
         headers: {
           accept: 'application/json',
           'user-agent': userAgent(),
+          ...(originHeaders?.origin === url.origin &&
+            withoutAuthorization(originHeaders.headers)),
           ...init.headers,
         },
         redirect: 'manual',

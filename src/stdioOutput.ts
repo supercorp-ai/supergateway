@@ -6,6 +6,7 @@ import { sseToStdio } from './gateways/sseToStdio.js'
 import { headers } from './lib/headers.js'
 import { streamableHttpToStdio } from './gateways/streamableHttpToStdio.js'
 import { combinedToStdio } from './gateways/combinedToStdio.js'
+import type { EntryOAuth } from './config/cliForEntry.js'
 
 // A remote server bridged to stdio output.
 const bridge = {
@@ -15,6 +16,7 @@ const bridge = {
       logger,
       headers: headers({ argv, logger }),
       toolNames: toolNamesOf(argv, logger),
+      oauth: argv.oauth as EntryOAuth | undefined,
       lifecycle,
     }),
   streamableHttp: (argv: Cli, logger: Logger, lifecycle?: BridgeLifecycle) =>
@@ -23,6 +25,7 @@ const bridge = {
       logger,
       headers: headers({ argv, logger }),
       toolNames: toolNamesOf(argv, logger),
+      oauth: argv.oauth as EntryOAuth | undefined,
       lifecycle,
     }),
 }

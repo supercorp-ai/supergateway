@@ -9,6 +9,7 @@ import { LockLostError, type HeldLock } from '../src/lib/fileLock.js'
 import { discover } from '../src/lib/oauthDiscovery.js'
 import {
   accessToken,
+  type GrantRequest,
   BACKOFF,
   EARLY,
   LoginRequiredError,
@@ -958,6 +959,92 @@ test('a pause another process set while this one waited for the lock is kept to'
   await assert.rejects(
     accessToken({ ...context, storage: paused }, tokens.accessToken),
     { failure: 'transient', message: /after it failed: theirs$/ },
+  )
+  assert.equal(as.grants.refresh_token, undefined)
+})
+
+test('a grant given less, or something else, than is configured now needs a login, which is never kept', async (t) => {
+  const { as, context } = await setUp(t)
+  const asked = {
+    scope: 'read',
+    authorizationParams: { prompt: 'consent', audience: 'api' },
+    clientMetadataUrl: 'https://c.example/id',
+  }
+  const tokens = await login(as, { ...context, requested: asked })
+  const kept = (await grantOf(context)).value as GrantValue
+  assert.deepEqual(kept.requested, asked)
+  await change(context, { scope: 'read write' })
+  // As asked, in any order, or asking for less: the token is used.
+  const same = {
+    ...asked,
+    authorizationParams: { audience: 'api', prompt: 'consent' },
+  }
+  assert.equal(
+    await accessToken({ ...context, requested: same }),
+    tokens.accessToken,
+  )
+  assert.equal(
+    await accessToken({ ...context, requested: { ...same, scope: ' write' } }),
+    tokens.accessToken,
+  )
+  const changed = async (requested: GrantRequest, reason: RegExp) => {
+    await assert.rejects(
+      accessToken({ ...context, requested }),
+      (error: unknown) => {
+        assert.ok(error instanceof LoginRequiredError)
+        assert.equal(error.code, 'requestChanged')
+        assert.match(error.reason, reason)
+        return true
+      },
+    )
+  }
+  await changed(
+    { ...same, scope: 'read  admin' },
+    /lacks the scopes admin, which are configured now/,
+  )
+  await changed(
+    { ...same, authorizationParams: { audience: 'other', prompt: 'consent' } },
+    /authorizationParams changed/,
+  )
+  await changed(
+    { ...same, authorizationParams: undefined },
+    /authorizationParams changed/,
+  )
+  await changed(
+    { ...same, clientMetadataUrl: undefined },
+    /clientMetadataUrl changed/,
+  )
+  // Never kept: the grant still serves a gateway configured as before.
+  assert.equal(
+    ((await grantOf(context)).value as GrantValue).loginRequired,
+    undefined,
+  )
+  assert.equal(
+    await accessToken({ ...context, requested: same }),
+    tokens.accessToken,
+  )
+  // Only what is known on both sides counts: scopes the server did not
+  // say are not missing, and a grant whose login did not say what it asked
+  // for is compared by scope only.
+  await change(context, { scope: undefined, requested: undefined })
+  assert.equal(
+    await accessToken({
+      ...context,
+      requested: { scope: 'admin', authorizationParams: { x: 'y' } },
+    }),
+    tokens.accessToken,
+  )
+  assert.equal(await accessToken(context), tokens.accessToken)
+})
+
+test('a refresh that finds the request changed meanwhile says so, by the same check', async (t) => {
+  const { as, context } = await setUp(t)
+  await login(as, { ...context, requested: { scope: 'read' } })
+  await change(context, { ...ending(0), scope: 'read' })
+  await assert.rejects(
+    accessToken({ ...context, requested: { scope: 'read write' } }),
+    (error: unknown) =>
+      error instanceof LoginRequiredError && error.code === 'requestChanged',
   )
   assert.equal(as.grants.refresh_token, undefined)
 })

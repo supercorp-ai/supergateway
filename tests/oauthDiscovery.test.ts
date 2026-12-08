@@ -543,3 +543,44 @@ test('a remote server cannot steer discovery at this machine', async (t) => {
     },
   )
 })
+
+test('issuers may be pinned as a list, any of which the resource names; what it names is said', async (t) => {
+  const as = await server(t)
+  const found = await discover(new URL(as.resource), {
+    issuer: ['https://other.example', `${as.issuer}/`],
+  })
+  assert.equal(found.authServer.issuer, as.issuer)
+  assert.deepEqual(found.listed, [as.issuer])
+  await assert.rejects(
+    discover(new URL(as.resource), {
+      issuer: ['https://a.example', 'https://b.example'],
+    }),
+    {
+      message: `The resource ${as.resource} does not name the issuer https://a.example or https://b.example that is configured; it names ${as.issuer}`,
+    },
+  )
+  const url = `${as.origin}/.well-known/oauth-authorization-server`
+  const named = await discover(new URL(as.resource), {
+    authServerMetadataUrl: url,
+    issuer: ['https://a.example', as.issuer],
+  })
+  assert.deepEqual(named.listed, [as.issuer])
+  await assert.rejects(
+    discover(new URL(as.resource), {
+      authServerMetadataUrl: url,
+      issuer: ['https://a.example', 'https://b.example'],
+    }),
+    { message: /not https:\/\/a\.example or https:\/\/b\.example;/ },
+  )
+  // A server without resource metadata lists none.
+  const old = await server(t, { prm: 'none' })
+  assert.equal((await discover(new URL(old.resource))).listed, undefined)
+  assert.equal(
+    (
+      await discover(new URL(old.resource), {
+        authServerMetadataUrl: `${old.origin}/.well-known/oauth-authorization-server`,
+      })
+    ).listed,
+    undefined,
+  )
+})

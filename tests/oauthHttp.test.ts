@@ -402,3 +402,46 @@ test('a caller’s signal is let go once a request is done', async (t) => {
     })
   assert.equal(getEventListeners(controller.signal, 'abort').length, 0)
 })
+
+test('headers for the MCP server’s own origin go there only, and never as Authorization', async (t) => {
+  const seen: IncomingMessage['headers'][] = []
+  const origin = await serve(t, (req, res) => {
+    seen.push(req.headers)
+    if (req.url === '/hop') {
+      res.writeHead(302, { location: '/end' })
+      return res.end()
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end('{}')
+  })
+  const other = await serve(t, (req, res) => {
+    seen.push(req.headers)
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end('{}')
+  })
+  const originHeaders = {
+    origin,
+    headers: { 'CF-Access-Client-Id': 'id', Authorization: 'Bearer no' },
+  }
+  await getJson(new URL(`${origin}/hop`), 'resource metadata', {
+    originHeaders,
+  })
+  await getJson(new URL(`${other}/meta`), 'authorization server metadata', {
+    originHeaders,
+  })
+  assert.equal(seen.length, 3)
+  for (const headers of seen.slice(0, 2)) {
+    assert.equal(headers['cf-access-client-id'], 'id')
+    assert.equal(headers.authorization, undefined)
+  }
+  assert.equal(seen[2]['cf-access-client-id'], undefined)
+  // The request's own headers win: they are OAuth's.
+  await postForm(
+    new URL(`${origin}/token`),
+    'token endpoint',
+    new URLSearchParams(),
+    { 'CF-Access-Client-Id': 'mine' },
+    { originHeaders },
+  )
+  assert.equal(seen[3]['cf-access-client-id'], 'mine')
+})

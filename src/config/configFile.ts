@@ -35,6 +35,7 @@ import {
 import { checkPaths, routePath, defaultPath } from './configPaths.js'
 import { isEnabled, readServer } from './configServers.js'
 import { checkProcesses } from './configProcesses.js'
+import { mergeOAuth, readOAuth, type OAuthBlock } from './oauthSettings.js'
 
 export {
   type Transport,
@@ -124,6 +125,11 @@ function readConfig(
   warnings: string[],
 ): Config {
   const raw = expand(getNodeValue(root), [], env, fail)
+  // Defaults for every remote server's sign-in; read before the keys are
+  // checked, which would set it aside as a client app's.
+  const topOAuth =
+    'oauth' in raw ? readOAuth(raw.oauth, ['oauth'], warnings) : undefined
+  delete raw.oauth
   checkKeys(raw, [], TOP_KEYS, fail, warnings)
   const gateway = readSettings(raw, [], GATEWAY_READERS, fail)
   // At the top level, `healthEndpoint` is the gateway's own, read above.
@@ -133,7 +139,9 @@ function readConfig(
   if (!('mcpServers' in raw))
     fail([], 'Add "mcpServers" with at least one server')
   const entries = Object.entries(object(raw.mcpServers, ['mcpServers'], fail))
-    .map(([name, value]) => readEntry(name, value, fail, warnings))
+    .map(([name, value]) =>
+      readEntry(name, value, fail, warnings, topOAuth, defaults),
+    )
     .filter((entry): entry is Entry => entry !== undefined)
   if (entries.length === 0)
     fail(['mcpServers'], 'There is no enabled server to serve')
@@ -184,9 +192,19 @@ function readEntry(
   value: unknown,
   fail: Fail,
   warnings: string[],
+  topOAuth: OAuthBlock | false | undefined,
+  defaults: EndpointOptions,
 ): Entry | undefined {
   const path = ['mcpServers', name]
   const raw = object(value, path, fail)
+  // A remote server's sign-in; on any other entry it stays a client app's
+  // setting, set aside with a warning.
+  const remote = 'url' in raw && !('mcpServers' in raw)
+  let own: OAuthBlock | false | undefined
+  if (remote && 'oauth' in raw) {
+    own = readOAuth(raw.oauth, [...path, 'oauth'], warnings)
+    delete raw.oauth
+  }
   checkKeys(raw, path, ENTRY_KEYS, fail, warnings)
   if (!isEnabled(raw, path, fail)) return undefined
   const options = readSettings(raw, path, ENDPOINT_READERS, fail)
@@ -198,7 +216,18 @@ function readEntry(
     'mcpServers' in raw
       ? readCombined(raw, path, fail, warnings)
       : readServer(raw, path, fail, false)
-  return { name, path: urlPath, ...options, server }
+  const entry: Entry = { name, path: urlPath, ...options, server }
+  if (!remote) return entry
+  // Signing in applies to a remote server bridged to stdio, for now.
+  if (effectiveTransport(entry, defaults) !== 'stdio') {
+    if (own)
+      warnings.push(
+        `Ignored ${pathText([...path, 'oauth'])}: signing in to a remote server applies only when it is bridged to stdio in this version`,
+      )
+    return entry
+  }
+  const oauth = mergeOAuth(topOAuth, own, ['oauth'])
+  return oauth ? { ...entry, oauth } : entry
 }
 
 // An entry's own "mcpServers", combined on its URL.

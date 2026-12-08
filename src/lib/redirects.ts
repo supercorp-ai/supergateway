@@ -1,5 +1,6 @@
 import type { Logger } from '../types.js'
 import type { RemoteServer } from './upstreamPeer.js'
+import { type Fetch, upstreamFetch } from './upstreamFetch.js'
 
 /**
  * `fetch` for a remote server, following its redirects without handing its
@@ -102,10 +103,7 @@ const redirected = (response: Response, url: URL) =>
     redirected: { value: true },
   })
 
-const byRemote = new WeakMap<
-  RemoteServer,
-  ReturnType<typeof redirectSafeFetch>
->()
+const byRemote = new WeakMap<RemoteServer, Fetch>()
 
 /**
  * The one `redirectSafeFetch` of a remote server, shared by its sessions and
@@ -114,6 +112,13 @@ const byRemote = new WeakMap<
 export const remoteFetch = (remote: RemoteServer, logger: Logger) => {
   let send = byRemote.get(remote)
   if (!send)
-    byRemote.set(remote, (send = redirectSafeFetch(remote.headers, logger)))
+    byRemote.set(
+      remote,
+      (send = upstreamFetch(redirectSafeFetch(remote.headers, logger), {
+        url: remote.url,
+        headers: remote.headers,
+        logger,
+      })),
+    )
   return send
 }

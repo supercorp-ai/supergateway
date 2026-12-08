@@ -45,7 +45,8 @@ export function entryFlagBesideConfig(given: Set<string>) {
 // Settings are read, and so printed, in the order listed here.
 type FromCli<T> = { [K in keyof T]-?: (argv: Cli) => T[K] }
 
-const GATEWAY_FROM_CLI: FromCli<GatewaySettings> = {
+// `tokenDir` is only a file's, for now.
+const GATEWAY_FROM_CLI: FromCli<Omit<GatewaySettings, 'tokenDir'>> = {
   port: (argv) => argv.port,
   host: (argv) => argv.host,
   logLevel: (argv) => argv.logLevel as GatewaySettings['logLevel'],

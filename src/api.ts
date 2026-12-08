@@ -35,6 +35,7 @@ import type {
   Refusal,
   ServerHooks,
 } from './lib/hooks.js'
+import type { OAuthSettings } from './config/oauthSettings.js'
 import { streamableHttpToStdio as streamableHttpBridge } from './gateways/streamableHttpToStdio.js'
 import { sseToStdio as sseBridge } from './gateways/sseToStdio.js'
 import type { Logger } from './types.js'
@@ -148,10 +149,18 @@ export interface SupergatewayServerSource extends SupergatewayProcessConfig {
   enabled?: boolean
 }
 
+/**
+ * How the gateway signs in to a remote server (`oauth` on a `url` entry, or
+ * at the top level for every one): see the README's "Signing in".
+ */
+export type SupergatewayOAuthConfig = OAuthSettings
+
 /** One entry of `mcpServers`: a server, or several combined on one URL. */
 export interface SupergatewayServerConfig
   extends SupergatewayServerSource, SupergatewayEndpointConfig {
   path?: string
+  /** A remote server's sign-in; `false` opts out of the top level's. */
+  oauth?: boolean | SupergatewayOAuthConfig
   mcpServers?: Record<
     string,
     SupergatewayServerSource &
@@ -170,6 +179,10 @@ export interface SupergatewayConfig extends SupergatewayEndpointConfig {
   $schema?: string
   port?: number
   host?: string
+  /** Defaults for every remote server's sign-in, and turns it on for them. */
+  oauth?: boolean | SupergatewayOAuthConfig
+  /** Where sign-ins are kept, if not the user's own config directory. */
+  tokenDir?: string
   mcpServers: Record<string, SupergatewayServerConfig>
   [clientOnlyKey: string]: unknown
 }

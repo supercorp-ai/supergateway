@@ -12,6 +12,13 @@ import {
 } from '../lib/stdioBridge.js'
 import { readAsDrained } from '../lib/outputBackpressure.js'
 import { redirectSafeFetch } from '../lib/redirects.js'
+import { upstreamFetch } from '../lib/upstreamFetch.js'
+import {
+  deliveredTo,
+  LOGIN_WAIT,
+  LoginDenialError,
+} from '../lib/loginDenial.js'
+import type { EntryOAuth } from '../config/cliForEntry.js'
 import { relayServerMessages } from '../lib/relayServerMessages.js'
 import { redactUrl } from '../lib/urlCredentials.js'
 
@@ -29,6 +36,13 @@ export class SseHandshakeTimeout extends Error {}
 /** Whether the upstream's event stream ever opened. */
 interface EventStream {
   opened: boolean
+  /**
+   * Why it could not open without a login: kept as it is, since the SDK
+   * reports the stream's failures in words only.
+   */
+  denial?: LoginDenialError
+  /** How long the handshake may take, in ms. */
+  within: number
 }
 
 /**
@@ -43,11 +57,23 @@ export const openSseTransport = (
   exit: BridgeLifecycle['exit'],
   /** Shown each message the server sends: the library's hook. */
   seen: (message: JSONRPCMessage) => void,
+  oauth?: EntryOAuth,
 ) => {
-  const stream: EventStream = { opened: false }
+  const stream: EventStream = {
+    opened: false,
+    // A handshake that needs a login waits for it, too.
+    within:
+      SSE_HANDSHAKE_TIMEOUT_MS +
+      (oauth ? (oauth.settings.loginWait ?? LOGIN_WAIT) : 0),
+  }
   // Redirects followed by the rule in redirects.ts, on the event stream and
-  // the POSTs alike.
-  const send = redirectSafeFetch(headers, logger)
+  // the POSTs alike, with a token where signing in is configured.
+  const send = upstreamFetch(redirectSafeFetch(headers, logger), {
+    url: upstreamUrl,
+    headers,
+    logger,
+    oauth,
+  })
   const transport = new SSEClientTransport(upstreamUrl, {
     // The POSTs, which used the global fetch.
     fetch: send,
@@ -59,7 +85,12 @@ export const openSseTransport = (
         const merged = new Headers(init.headers)
         for (const [name, value] of Object.entries(headers))
           merged.set(name, value)
-        const response = await send(url, { ...init, headers: merged })
+        const response = await send(url, { ...init, headers: merged }).catch(
+          (error: unknown) => {
+            if (error instanceof LoginDenialError) stream.denial = error
+            throw error
+          },
+        )
         if (response.ok) stream.opened = true
         // Read the event stream only as fast as the stdio client reads.
         return readAsDrained(response, process.stdout)
@@ -108,7 +139,7 @@ const connectWithin = async (
   let timer: NodeJS.Timeout | undefined
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      const seconds = SSE_HANDSHAKE_TIMEOUT_MS / 1000
+      const seconds = stream.within / 1000
       reject(
         new SseHandshakeTimeout(
           stream.opened
@@ -116,7 +147,7 @@ const connectWithin = async (
             : `SSE server at ${redactUrl(upstreamUrl)} did not open an event stream within ${seconds}s.`,
         ),
       )
-    }, SSE_HANDSHAKE_TIMEOUT_MS)
+    }, stream.within)
   })
   try {
     // A late settlement of the losing `connect` is absorbed by `race`.
@@ -144,13 +175,29 @@ export class Upstream {
     return connectWithin(client, this.transport, this.stream, this.url)
   }
 
+  // The stdio client's initialize: its capabilities say how it is told.
+  private initialize: JSONRPCRequest | undefined
+  /** Whether a handshake ever completed. */
+  connected = false
+
   /** A stdio request, answered by the upstream server. */
-  request(req: JSONRPCRequest, signal: AbortSignal) {
-    if (!this.client) return this.connectFor(req, signal)
-    return this.client.request(req, anyResult, {
-      signal,
-      timeout: MAX_TIMEOUT_MS,
-    })
+  async request(req: JSONRPCRequest, signal: AbortSignal) {
+    const connecting = !this.client
+    if (connecting && req.method === 'initialize') this.initialize = req
+    try {
+      if (connecting) return await this.connectFor(req, signal)
+      return await this.client!.request(req, anyResult, {
+        signal,
+        timeout: MAX_TIMEOUT_MS,
+      })
+    } catch (error) {
+      // At the handshake, the event stream's own failure rather than the
+      // SDK's words for it.
+      throw deliveredTo(
+        (connecting && this.stream.denial) || error,
+        this.initialize,
+      )
+    }
   }
 
   /**
@@ -188,6 +235,7 @@ export class Upstream {
       })
     }
 
+    this.connected = true
     this.logger.info('SSE connected')
     return result
   }

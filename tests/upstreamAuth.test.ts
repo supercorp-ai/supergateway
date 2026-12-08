@@ -1557,5 +1557,16 @@ test('signing out reads and removes a grant under its lock, and revokes what it 
     OAuthConflictError,
   )
   assert.equal(removes, 5)
+  // Anything else at once.
+  removes = 0
+  storage.remove = async () => {
+    removes++
+    throw new Error('disk full')
+  }
+  await assert.rejects(
+    signOut(storage, busy, async () => []),
+    /disk full/,
+  )
+  assert.equal(removes, 1)
   storage.remove = remove
 })

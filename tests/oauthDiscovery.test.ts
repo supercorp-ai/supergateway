@@ -734,6 +734,19 @@ test('an address guessed at that cannot answer now is passed over; if none has i
     (error: Error) =>
       error instanceof OAuthBusyError && / answered 503: /.test(error.message),
   )
+  // Several could not: the first is said.
+  const both = await server(t, {
+    metadata: 'oidc',
+    failing: {
+      '/.well-known/oauth-authorization-server': 503,
+      '/.well-known/openid-configuration': 429,
+    },
+  })
+  await assert.rejects(
+    discover(new URL(both.resource)),
+    (error: Error) =>
+      error instanceof OAuthBusyError && / answered 503: /.test(error.message),
+  )
   const prmNone = await server(t, {
     prm: 'root',
     failing: {

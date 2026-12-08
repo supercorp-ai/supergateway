@@ -442,9 +442,12 @@ function either(one: AbortSignal, other: AbortSignal | null | undefined) {
 // it) is the same; else by their resolved paths.
 function sameDirectory(one: string, other: string) {
   try {
-    const a = statSync(one, { bigint: true })
-    const b = statSync(other, { bigint: true })
-    return a.dev === b.dev && a.ino === b.ino
+    // Its device and file number, together: what names it on this machine.
+    const identity = (path: string) => {
+      const { dev, ino } = statSync(path, { bigint: true })
+      return `${dev}:${ino}`
+    }
+    return identity(one) === identity(other)
   } catch {
     return resolve(one) === resolve(other)
   }

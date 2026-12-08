@@ -103,7 +103,9 @@ export interface LoginStatus {
    * - `loginRequired`: the server asked and there is no token to give, so
    *   someone has to sign in (at `url`, once a login is under way; a health
    *   check starts none), or signing in failed in a way another try would
-   *   repeat (`error`).
+   *   repeat (`error`). A failure that may pass (a server down or busy, the
+   *   token store held up by another) never makes it so: the state stays
+   *   what it was, or `paused` while asking again waits.
    */
   state: 'none' | 'authorized' | 'refreshing' | 'paused' | 'loginRequired'
   /**

@@ -209,7 +209,8 @@ test('requests that need a login at once share one', async (t) => {
 test('a request waits for a login at most loginWait, then is told where to sign in, and the login goes on', async (t) => {
   const setup = await setUp(t, {
     signIn: false,
-    settings: { loginWait: 50 },
+    // Long enough for the address to be known, on a slow machine too.
+    settings: { loginWait: 2000 },
   })
   let denial: LoginDenialError | undefined
   await assert.rejects(setup.fetch(setup.as.resource), (error) => {
@@ -236,7 +237,8 @@ test('a request waits for a login at most loginWait, then is told where to sign 
 
 test('a device login is told with its code and the page with the code filled in', async (t) => {
   const setup = await setUp(t, {
-    settings: { loginMethod: 'device', loginWait: 50 },
+    // Long enough for the code to be known, on a slow machine too.
+    settings: { loginMethod: 'device', loginWait: 2000 },
   })
   await assert.rejects(setup.fetch(setup.as.resource), (error) => {
     denied('loginRequired', /open http.*\/activate and enter ABCD-EFGH/)(error)

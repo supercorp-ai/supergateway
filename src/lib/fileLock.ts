@@ -117,6 +117,7 @@ interface Owner {
   id: unknown
   count: number
   lease: unknown
+  beat: unknown
 }
 
 /**
@@ -253,6 +254,8 @@ class Watch {
   observed: Partial<Owner> | undefined
   /** The lease given the holder last seen. */
   lease: number
+  /** How often the holder last seen beats, as far as is believed. */
+  private beat: number
   private seen: string | undefined
   private since = 0
   private last = 0
@@ -261,6 +264,7 @@ class Watch {
 
   constructor(private readonly settings: Settings) {
     this.lease = settings.lease
+    this.beat = settings.lease / 3
   }
 
   // Whether the same owner, at the same count, has been seen for a lease.
@@ -276,6 +280,7 @@ class Watch {
       this.since = now
       this.states++
       this.lease = honoured(owner?.lease, this.settings.lease)
+      this.beat = beating(owner?.beat, this.lease)
       return false
     }
     return now - this.since >= this.lease
@@ -283,11 +288,11 @@ class Watch {
 
   // Whether a holder given a longer lease than the waiter's own had stopped
   // beating by `deadline`: not seen to beat since the first look, or not
-  // for longer than it beats (three times a lease).
+  // for longer than it beats.
   stopped(deadline: number) {
     return (
       this.lease > this.settings.lease &&
-      (this.states === 1 || this.since <= deadline - this.lease / 3)
+      (this.states === 1 || this.since <= deadline - this.beat)
     )
   }
 }
@@ -297,6 +302,13 @@ class Watch {
 // an owner file that names none.
 const honoured = (theirs: unknown, own: number) =>
   typeof theirs === 'number' && theirs > own ? Math.min(theirs, MAX_LEASE) : own
+
+// How often a holder beats: as its owner file says, up to three times its
+// lease, which every holder beats at least; else (none said, as by 4.5.0's
+// pre-releases, or one that is no length) three times its lease. Only how
+// long a waiter goes on past its wait hangs on it, never a takeover.
+const beating = (said: unknown, lease: number) =>
+  typeof said === 'number' && said > 0 ? Math.min(said, lease / 3) : lease / 3
 
 // Makes the lock whole, owner file and all, aside, then renames it into
 // place: renaming a directory onto one that exists, and is not empty, fails
@@ -441,6 +453,7 @@ async function ownerOf(
     id: owner.id,
     count: beat === '' ? undefined : Number(beat),
     lease: owner.lease,
+    beat: owner.beat,
   }
 }
 

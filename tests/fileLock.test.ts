@@ -307,6 +307,53 @@ test('past its wait, a waiter takes over a holder with a longer lease that stopp
   assert.equal(ownerOf(late).id, 'later')
 })
 
+test('past its wait, a waiter believes how often a holder says it beats, up to three times its lease', async (t) => {
+  const dir = directory(t)
+  // Beat once, at 50 ms, then never again.
+  const once = (lock: string) => {
+    const timer = setTimeout(() => {
+      try {
+        writeFileSync(join(lock, 'beat.later.1'), '1')
+        renameSync(join(lock, 'beat.later.1'), join(lock, 'beat.later'))
+      } catch {
+        // Then it is never seen to beat: taken over all the same.
+      }
+    }, 50)
+    t.after(() => clearTimeout(timer))
+  }
+  const taken = async (
+    index: number,
+    owner: Record<string, unknown>,
+    wait = 400,
+  ) => {
+    const lock = join(dir, `grant-${index}.lock`)
+    foreign(lock, { id: 'later', ...owner })
+    once(lock)
+    const started = Date.now()
+    const outcome = await withFileLock(lock, async () => 'taken', {
+      lease: 100,
+      wait,
+      poll: 10,
+    }).catch((error: Error) => error.name)
+    return { outcome, after: Date.now() - started }
+  }
+  // Said to beat every 100 ms, not 400: silent for longer than that by the
+  // end of a wait of 400, so taken over at its lease, past the wait.
+  const said = await taken(0, { lease: 1200, beat: 100 })
+  assert.equal(said.outcome, 'taken')
+  assert.ok(said.after >= 1200, `taken after only ${said.after} ms`)
+  // Said too long: three times its lease, 300 ms, so the same at the end
+  // of a wait of 800.
+  const long = await taken(1, { lease: 900, beat: 1e9 }, 800)
+  assert.equal(long.outcome, 'taken')
+  // Nothing it could be: three times its lease, 400 ms, the wait's whole
+  // length, so a holder seen beating within it is refused.
+  for (const [index, beat] of [0, -1, '150'].entries()) {
+    const one = await taken(index + 2, { lease: 1200, beat })
+    assert.equal(one.outcome, 'LockBusyError', String(beat))
+  }
+})
+
 test('an owner file without a lease longer than the waiter’s own (as 4.5.0’s pre-releases write it) is given the waiter’s own', async (t) => {
   const dir = directory(t)
   // None; shorter; not a number, though it reads as a longer one.

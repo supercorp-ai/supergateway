@@ -1288,7 +1288,12 @@ class Watched extends FileOAuthStorage {
 
 const watched = (t: TestContext) => {
   const dir = mkdtempSync(join(tmpdir(), 'upstream-auth-watched-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  // What Windows still holds of a temporary folder is left to the system.
+  t.after(() => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+    } catch {}
+  })
   return new Watched(dir, { lock: { poll: 5 } })
 }
 

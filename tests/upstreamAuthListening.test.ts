@@ -48,7 +48,12 @@ const setUp = async (t: TestContext): Promise<Setup> => {
   )
   t.after(() => mcp.close())
   const dir = mkdtempSync(join(tmpdir(), 'upstream-auth-listening-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  // What Windows still holds of a temporary folder is left to the system.
+  t.after(() => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+    } catch {}
+  })
   return { as, mcp, tokens: join(dir, 'tokens'), logins: [], lines: [] }
 }
 

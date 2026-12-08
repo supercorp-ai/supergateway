@@ -867,6 +867,8 @@ test(
     const server = `Put the server under "mcpServers" in ${file}`
     const setting = (key: string) =>
       `Set "${key}" in ${file}, on a server or at the top level`
+    const field = (setting: string) =>
+      `Set ${setting} in ${file}, on a server or at the top level`
     for (const [flags, hint] of [
       [
         ['--stdio', peerCommand],
@@ -884,6 +886,11 @@ test(
       [['--toolName', 'add=sum'], setting('toolNames')],
       [['--outputTransport', 'ws'], setting('outputTransport')],
       [['--stateful'], setting('stateful')],
+      [['--oauth'], field('"oauth": {}')],
+      [['--noBrowser'], field('"oauth": {"loginMethod": "print"}')],
+      [['--deviceCode'], field('"oauth": {"loginMethod": "device"}')],
+      [['--oauthClientId', 'gw'], field('"oauth": {"clientId": ...}')],
+      [['--jwtIssuer', 'https://id.test'], field('"jwt": {"issuer": ...}')],
     ] as const) {
       const result = await outcome(
         launchGateway(t, ['--config', file, ...flags]),

@@ -4,7 +4,12 @@ import { createInterface } from 'node:readline'
 import type { Readable } from 'node:stream'
 import { cliForEntry, type EntryOAuth } from './config/cliForEntry.js'
 import { loadConfig, type Config } from './config/configFile.js'
-import { mergeOAuth } from './config/oauthSettings.js'
+import {
+  mergeOAuth,
+  readOAuth,
+  type OAuthBlock,
+} from './config/oauthSettings.js'
+import { OAUTH_FLAGS, oauthWritten } from './config/cliAuth.js'
 import { parseCli } from './cli.js'
 import { parseLoginArguments, unknownLoginOptions } from './loginArguments.js'
 import { headers as headersOf } from './lib/headers.js'
@@ -71,18 +76,19 @@ export interface CommandIo {
 }
 
 export const USAGE = `Usage:
-  supergateway login <name|url> [--config file] [--noBrowser] [--deviceCode] [--tokenDir dir]
-  supergateway logout <name|url> [--config file] [--tokenDir dir]
+  supergateway login <name|url> [--config file] [--noBrowser] [--deviceCode] [--tokenDir dir] [--oauth...]
+  supergateway logout <name|url> [--config file] [--tokenDir dir] [--oauth...]
   supergateway logout --prune --config file [--tokenDir dir]
   supergateway logout <name|url|--all> --user <issuer> <subject> [--config file] [--tokenDir dir]
   supergateway logout <name|url|--all> --principal <id> [--config file] [--tokenDir dir]
 
 <name> is a server in the --config file ("entry/server" for one combined
 under an entry); <url> is a remote server's URL, signed in to with the file's
-top-level "oauth" settings, if a file is given.
+top-level "oauth" settings, if a file is given, else with the gateway's
+--oauth<Field> flags (see supergateway --help), given as the gateway is.
 
   --noBrowser   open nothing: print the address, and read back the one the
-                browser ends at (needs a terminal)
+                browser ends at from a terminal, if there is one
   --deviceCode  sign in with a code entered on the server's own page
   --tokenDir    where logins are kept (default: as the gateway's)
   --prune       logout: remove the logins of every server not in the file
@@ -105,6 +111,9 @@ export async function runLoginCommand(
   // Only when called directly: from the CLI, another option makes it the
   // gateway's command line (isLoginCommand).
   const unknown = unknownLoginOptions(parsed)
+  const oauthFlags = ['oauth', ...Object.keys(OAUTH_FLAGS)].filter(
+    (key) => parsed[key] !== undefined,
+  )
   const loginOnly = ['noBrowser', 'deviceCode'].filter(
     (key) => command === 'logout' && parsed[key] !== undefined,
   )
@@ -124,29 +133,33 @@ export async function runLoginCommand(
       ? `--${loginOnly[0]} is for login`
       : logoutOnly.length
         ? `--${logoutOnly[0]} is for logout`
-        : user !== undefined && parsed.principal !== undefined
-          ? '--user and --principal name one user: give one'
-          : user !== undefined &&
-              (user.length !== 2 || user.some((one) => one === ''))
-            ? "--user takes the issuer of the user's access tokens, then their subject"
-            : parsed.principal !== undefined &&
-                !USER_ID.test(parsed.principal as string)
-              ? '--principal takes a user\'s id, as hooks are given it ("user:" and 64 hex digits); without --user or --principal, logout removes the gateway\'s own logins'
-              : someone && parsed.prune
-                ? "--prune is for the gateway's own logins: not with --user or --principal"
-                : parsed.all && !someone
-                  ? "--all is for one user's logins: with --user or --principal"
-                  : parsed.all && targets.length
-                    ? "--all removes the user's logins of every server: name none"
-                    : parsed.prune
-                      ? targets.length
-                        ? '--prune removes the logins of every server not in the file: name none'
-                        : parsed.config === undefined
-                          ? '--prune needs --config'
-                          : undefined
-                      : targets.length !== 1 && !parsed.all
-                        ? `${command} takes one server: its name in --config, or its URL`
-                        : undefined
+        : oauthFlags.length && parsed.config !== undefined
+          ? `--${oauthFlags[0]} is for a URL signed in to without --config: set "oauth" in the file instead`
+          : oauthFlags.length && someone
+            ? `--${oauthFlags[0]} is for the gateway's own logins: not with --user or --principal`
+            : user !== undefined && parsed.principal !== undefined
+              ? '--user and --principal name one user: give one'
+              : user !== undefined &&
+                  (user.length !== 2 || user.some((one) => one === ''))
+                ? "--user takes the issuer of the user's access tokens, then their subject"
+                : parsed.principal !== undefined &&
+                    !USER_ID.test(parsed.principal as string)
+                  ? '--principal takes a user\'s id, as hooks are given it ("user:" and 64 hex digits); without --user or --principal, logout removes the gateway\'s own logins'
+                  : someone && parsed.prune
+                    ? "--prune is for the gateway's own logins: not with --user or --principal"
+                    : parsed.all && !someone
+                      ? "--all is for one user's logins: with --user or --principal"
+                      : parsed.all && targets.length
+                        ? "--all removes the user's logins of every server: name none"
+                        : parsed.prune
+                          ? targets.length
+                            ? '--prune removes the logins of every server not in the file: name none'
+                            : parsed.config === undefined
+                              ? '--prune needs --config'
+                              : undefined
+                          : targets.length !== 1 && !parsed.all
+                            ? `${command} takes one server: its name in --config, or its URL`
+                            : undefined
   if (problem) {
     say(`Error: ${problem}\n\n${USAGE}`)
     return EXIT.failed
@@ -193,7 +206,19 @@ export async function runLoginCommand(
     : (parsed.principal as string | undefined)
   if (principal !== undefined && parsed.all)
     return logoutUser(storage, principal, undefined, say, io.signal)
-  const target = targetOf(targets[0], config, String(parsed.config), logger)
+  // A URL's sign-in, as a gateway run with these flags has it.
+  const flags = oauthWritten(parsed, new Set(oauthFlags), io.env)
+  for (const warning of flags.warnings) say(`Warning: ${warning}`)
+  const flagged =
+    flags.written &&
+    mergeOAuth(undefined, readOAuth(flags.written, ['oauth'], []), ['oauth'])
+  const target = targetOf(
+    targets[0],
+    config,
+    String(parsed.config),
+    logger,
+    flagged,
+  )
   if ('error' in target) {
     say(`Error: ${target.error}`)
     return EXIT.failed
@@ -234,8 +259,8 @@ export async function runLoginCommand(
       )
       return EXIT.done
     }
-    const method = methodOf(parsed, oauth)
     const terminal = io.stdin.isTTY === true
+    const method = methodOf(parsed, oauth, terminal)
     if (!terminal && needsTerminal(method, oauth)) {
       say(
         `Error: signing in to ${oauth.server} this way needs the address the browser ends at pasted back, and there is no terminal to paste into. Run it in a terminal, or sign in with --deviceCode`,
@@ -291,6 +316,7 @@ export function targetOf(
   config: Config | undefined,
   file: string,
   logger: Logger,
+  flagged?: OAuthBlock,
 ): Target | { error: string } {
   const servers = config ? remotesOf(config, logger) : []
   if (/^https?:\/\//i.test(given)) {
@@ -302,11 +328,13 @@ export function targetOf(
     }
     const named = servers.find((one) => one.url.href === url.href)
     if (named) return signsIn(named, file)
-    // A server no entry names: the top level's defaults, or none.
-    const block = mergeOAuth(config?.oauth, undefined, ['oauth']) ?? {
-      settings: {},
-      problems: [],
-    }
+    // A server no entry names: the top level's defaults, the command
+    // line's (never both), or none.
+    const block = flagged ??
+      mergeOAuth(config?.oauth, undefined, ['oauth']) ?? {
+        settings: {},
+        problems: [],
+      }
     return {
       url,
       sse: false,
@@ -390,14 +418,19 @@ const signsIn = (remote: Remote, file: string): Target | { error: string } =>
       }
 
 // How the user signs in: as the command line says, else as configured.
+// `--noBrowser` opens nothing, as it does for the gateway (`print`), and
+// reads the address back too where there is a terminal to paste into.
 function methodOf(
   parsed: Record<string, unknown>,
   oauth: EntryOAuth,
+  terminal: boolean,
 ): LoginMethod {
   if (parsed.deviceCode) return 'device'
-  if (parsed.noBrowser) return 'paste'
+  if (parsed.noBrowser) return terminal ? 'paste' : 'print'
   const configured = oauth.settings.loginMethod
-  return configured === 'device' || configured === 'paste'
+  return configured === 'device' ||
+    configured === 'paste' ||
+    configured === 'print'
     ? configured
     : 'browser'
 }

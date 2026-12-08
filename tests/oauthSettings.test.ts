@@ -70,6 +70,18 @@ test('every field is read as written, and true is all defaults', () => {
       settings: { grant },
       problems: [],
     })
+  for (const loginMethod of [
+    'auto',
+    'browser',
+    'print',
+    'paste',
+    'device',
+    'hosted',
+  ])
+    assert.deepEqual(read({ loginMethod }).block, {
+      settings: { loginMethod },
+      problems: [],
+    })
   for (const method of [
     'none',
     'client_secret_basic',
@@ -140,7 +152,7 @@ test('values that cannot be used are problems for the login, never for the load'
     'oauth.clientMetadataUrl must be an https URL with a path',
     'oauth.registration must be one of "auto", "cimd", "dcr"',
     'oauth.grant must be one of "authorization_code", "client_credentials" (for a device login, set "loginMethod": "device")',
-    'oauth.loginMethod must be one of "auto", "browser", "paste", "device", "hosted"',
+    'oauth.loginMethod must be one of "auto", "browser", "print", "paste", "device", "hosted"',
     'oauth.scopes must be a string or a list of strings',
     'oauth.authServerMetadataUrl must be an http(s) URL',
     'oauth.tokenUrl must be an http(s) URL',
@@ -203,7 +215,7 @@ test('values that cannot be used are problems for the login, never for the load'
       }).block as { problems: string[] }
     ).problems,
     [
-      'oauth.loginMethod must be one of "auto", "browser", "paste", "device", "hosted"',
+      'oauth.loginMethod must be one of "auto", "browser", "print", "paste", "device", "hosted"',
       'oauth.authServerMetadataUrl must be an http(s) URL',
       'oauth.scopes must be a string or a list of strings',
       'oauth.authorizationParams must be an object of strings',
@@ -291,7 +303,7 @@ test('a remote server bridged to stdio takes its oauth, and the top level’s', 
     { config, extraKeys: [], extraKeyFiles: [] } as never,
     false,
   )
-  assert.deepEqual(served.argv.oauth, run.oauth)
+  assert.deepEqual(served.argv.signIn, run.oauth)
   // The top level alone turns it on; an entry's false turns it off.
   const top = loaded({ oauth: true, mcpServers: { a: remote } }).config
   assert.deepEqual(top.entries[0].oauth, { settings: {}, problems: [] })
@@ -317,7 +329,7 @@ test('a setting that cannot work never fails the load', () => {
   assert.deepEqual(config.entries[0].oauth!.problems, [
     'oauth.xaa (enterprise-managed authorization) is not supported in this version',
     "oauth.clientId is one server's: set it on the entry",
-    'mcpServers.a.oauth.loginMethod must be one of "auto", "browser", "paste", "device", "hosted"',
+    'mcpServers.a.oauth.loginMethod must be one of "auto", "browser", "print", "paste", "device", "hosted"',
   ])
 })
 

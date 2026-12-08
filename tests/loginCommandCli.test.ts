@@ -103,14 +103,37 @@ test('a login that needs a terminal exits 3 when there is none', async (t) => {
   const setup = await setUp(t)
   const login = cli(t, [
     'login',
-    'remote',
-    '--config',
-    setup.config,
-    '--noBrowser',
+    `${setup.mcp.origin}/mcp`,
+    '--tokenDir',
+    setup.tokens,
+    '--oauthClientId',
+    'gw',
+    '--oauthLoginMethod',
+    'paste',
   ])
   assert.equal(await login.exited, 3)
   assert.match(login.stderr(), /there is no terminal to paste into/)
   assert.equal(setup.as.requests.length, 0)
+})
+
+test('without a browser or a terminal, a login prints the address and waits for the browser to come back', async (t) => {
+  const setup = await setUp(t)
+  const login = cli(t, [
+    'login',
+    `${setup.mcp.origin}/mcp`,
+    '--tokenDir',
+    setup.tokens,
+    '--oauthClientId',
+    'gw',
+    '--noBrowser',
+  ])
+  await said(login, /: open http\S+\n/)
+  const address = /: open (http\S+)/.exec(login.stderr())![1]
+  const res = await fetch(address, { redirect: 'manual' })
+  await res.text()
+  await (await fetch(res.headers.get('location')!)).text()
+  assert.equal(await login.exited, 0, login.stderr())
+  assert.ok(await new FileOAuthStorage(setup.tokens).read(setup.record))
 })
 
 test('a login made with the command is the one the gateway uses, without asking anyone', async (t) => {

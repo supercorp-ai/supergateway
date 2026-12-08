@@ -26,8 +26,10 @@ const declaredOptions = () => {
 const typedOptions = (args: string[]) =>
   args.flatMap((arg) => {
     const long = /^--([^=]+)/.exec(arg)
+    // yargs reads `--no-x` as `x` negated, never as an option `noX`, so
+    // `--no-browser` is not `--noBrowser`.
     if (long)
-      return [long[1], long[1].replace(/^no-/, '')].map((name) => ({
+      return [long[1].replace(/^no-/, '')].map((name) => ({
         name: canonical(name),
         spelling: `--${long[1]}`,
       }))

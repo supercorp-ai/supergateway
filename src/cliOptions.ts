@@ -170,4 +170,189 @@ export const cli = (args: string[]) =>
       description:
         "Shut down, stopping the MCP server, when process <pid> exits. Pass the launcher's PID (e.g. $$); it need not be the direct parent, so it works through npx. Checked about once a second.",
     })
+    // Signing in to a remote server (OAuth), and the access tokens clients
+    // may present (`jwt`): a config file's `oauth` and `jwt`, one field a
+    // flag. No `choices`: what is wrong with `oauth` fails its login, not
+    // the start, as in a file.
+    .option('oauth', {
+      type: 'boolean',
+      description:
+        '(SSE→stdio, Streamable HTTP→stdio) Sign in to the remote server with OAuth when it answers 401, and keep the login in --tokenDir. Any --oauth<Field> flag turns it on. Not --oauth2Bearer, which sends a fixed token',
+    })
+    .option('oauthClientId', {
+      type: 'string',
+      description:
+        'OAuth: the client you registered with the server; without it, one is had by a client metadata document or registered',
+    })
+    .option('oauthClientSecret', {
+      type: 'string',
+      description:
+        "OAuth: the client's secret. Visible in the process list: prefer SUPERGATEWAY_OAUTH_CLIENT_SECRET or --oauthClientSecretFile",
+    })
+    .option('oauthClientSecretFile', {
+      type: 'string',
+      description:
+        'OAuth: a file holding the client secret, read when used. Also SUPERGATEWAY_OAUTH_CLIENT_SECRET_FILE',
+    })
+    .option('oauthClientPrivateKeyFile', {
+      type: 'string',
+      description:
+        "OAuth: a file holding the client's private key (PEM or JWK), for private_key_jwt",
+    })
+    .option('oauthTokenEndpointAuthMethod', {
+      type: 'string',
+      description:
+        'OAuth: none, client_secret_basic, client_secret_post or private_key_jwt',
+    })
+    .option('oauthClientMetadataUrl', {
+      type: 'string',
+      description:
+        "OAuth: your client metadata document's https URL, used as the client id",
+    })
+    .option('oauthRegistration', {
+      type: 'string',
+      description:
+        'OAuth: how a client is had without --oauthClientId: auto (default), cimd or dcr',
+    })
+    .option('oauthGrant', {
+      type: 'string',
+      description:
+        'OAuth: authorization_code (default: a user signs in) or client_credentials (the client is its own account)',
+    })
+    .option('oauthLoginMethod', {
+      type: 'string',
+      description:
+        'OAuth: how the user signs in: auto (default), browser, print (open nothing; print the address) or device',
+    })
+    .option('oauthScopes', {
+      type: 'string',
+      description: 'OAuth: the scopes to ask for, separated by spaces',
+    })
+    .option('oauthAuthServerMetadataUrl', {
+      type: 'string',
+      description:
+        "OAuth: the authorization server's metadata URL, if the server doesn't say",
+    })
+    .option('oauthTokenUrl', {
+      type: 'string',
+      description:
+        'OAuth: the token endpoint, for an authorization server without metadata',
+    })
+    .option('oauthAuthorizationUrl', {
+      type: 'string',
+      description:
+        'OAuth: the authorization endpoint, with --oauthTokenUrl, for a user to sign in at',
+    })
+    .option('oauthIssuer', {
+      type: 'string',
+      description:
+        'OAuth: the authorization server to sign in at, of those the server lists',
+    })
+    .option('oauthResource', {
+      type: 'string',
+      description:
+        "OAuth: the resource to ask tokens for, if not the server's own; false to name none (Microsoft Entra)",
+    })
+    .option('oauthRedirectUrl', {
+      type: 'string',
+      description:
+        'OAuth: the redirect URI, instead of http://localhost:<port>/callback',
+    })
+    .option('oauthCallbackPort', {
+      type: 'number',
+      description:
+        'OAuth: the port of the default redirect URI; any free one unless set',
+    })
+    .option('oauthCallbackHost', {
+      type: 'string',
+      description:
+        'OAuth: the host in the default redirect URI: localhost unless set (127.0.0.1 for servers that want an address)',
+    })
+    .option('oauthCallbackListen', {
+      type: 'string',
+      description:
+        "OAuth: the address the callback listens on, if not the redirect's host (0.0.0.0 in a container)",
+    })
+    .option('oauthLoginTimeout', {
+      type: 'number',
+      description:
+        'OAuth: ms a login waits for the user before it gives up (default 300000)',
+    })
+    .option('oauthLoginWait', {
+      type: 'number',
+      description:
+        "OAuth: ms a client's request waits for a login before it is answered without one (default 45000)",
+    })
+    .option('oauthTokenSharing', {
+      type: 'string',
+      description:
+        'OAuth, with --jwtIssuer: shared (one account for every user) or user (each their own, through the connect page)',
+    })
+    .option('tokenDir', {
+      type: 'string',
+      description:
+        'Where OAuth logins are kept: SUPERGATEWAY_TOKEN_DIR unless set, else a directory in your user config. Also beside --config',
+    })
+    .option('noBrowser', {
+      type: 'boolean',
+      description:
+        'OAuth: open no browser to sign in; print the address. As --oauthLoginMethod print',
+    })
+    .option('deviceCode', {
+      type: 'boolean',
+      description:
+        "OAuth: sign in with a code entered on the server's own page. As --oauthLoginMethod device",
+    })
+    .option('jwtIssuer', {
+      type: 'string',
+      description:
+        '(stdio→SSE, stdio→WS, stdio→Streamable HTTP) Let in clients with an access token (a JWT) from this issuer, beside or instead of --apiKey. Repeat for several',
+    })
+    .option('jwtAudience', {
+      type: 'string',
+      description:
+        "JWT: who tokens must be for (aud); the server's resource unless set. Repeat for several",
+    })
+    .option('jwtJwksUrl', {
+      type: 'string',
+      description:
+        "JWT: the issuer's keys, if not where its metadata says (one issuer only)",
+    })
+    .option('jwtRequiredScopes', {
+      type: 'string',
+      description: 'JWT: scopes every token must carry, separated by spaces',
+    })
+    .option('jwtResource', {
+      type: 'string',
+      description:
+        'JWT: the URL clients reach the server at, if not --baseUrl and its path (behind a proxy that changes the path)',
+    })
+    .option('jwtAuthorizationServers', {
+      type: 'string',
+      description:
+        'JWT: where clients are sent to sign in, if not the issuers. Repeat for several',
+    })
+    .option('jwtResourceName', {
+      type: 'string',
+      description: 'JWT: a name for the server, for people',
+    })
+    .option('jwtResourceDocumentation', {
+      type: 'string',
+      description: 'JWT: where people can read about using the server',
+    })
+    .option('jwtAlgorithms', {
+      type: 'array',
+      string: true,
+      description:
+        'JWT: the signing algorithms accepted, e.g. --jwtAlgorithms RS256 ES256; every asymmetric one unless set',
+    })
+    .option('jwtClockSkew', {
+      type: 'number',
+      description: "JWT: ms a token's times may be off by (default 60000)",
+    })
+    .option('jwtPrincipalClaim', {
+      type: 'string',
+      description:
+        'JWT: the claim that names a user, instead of sub (oid for Microsoft Entra)',
+    })
     .help()

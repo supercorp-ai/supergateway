@@ -55,6 +55,12 @@ test('givenOptions: the declared options typed, by the name yargs files them', (
     new Set(['stdio', 'port', 'logLevel', 'stateful']),
   )
   assert.deepEqual(givenOptions([]), new Set())
+  // `--no-x` is `x` negated, as yargs reads it, never an option `noX`.
+  assert.deepEqual(givenOptions(['--no-browser']), new Set())
+  assert.deepEqual(
+    givenOptions(['--noBrowser', '--no-oauth']),
+    new Set(['noBrowser', 'oauth']),
+  )
   assert.deepEqual(
     givenOptions(['--config', 'c.json', '--printConfig', '--check-config']),
     new Set(['config', 'printConfig', 'checkConfig']),
@@ -73,6 +79,7 @@ test('the gateway-wide flags are exactly the ones allowed beside --config', () =
       'healthEndpoint',
       'apiKey',
       'apiKeyFile',
+      'tokenDir',
     ],
   )
 })
@@ -102,6 +109,12 @@ test('entryFlagBesideConfig: a server or URL flag beside --config is named', () 
     'stateful',
     'sessionTimeout',
     'protocolVersion',
+    // One server's sign-in, and the tokens its clients present.
+    'oauth',
+    'oauthClientId',
+    'noBrowser',
+    'deviceCode',
+    'jwtIssuer',
   ])
     assert.equal(
       entryFlagBesideConfig(new Set(['config', 'port', flag])),
@@ -202,6 +215,8 @@ test('configFromCli: every flag given is carried, and only those', () => {
       'search=find',
       '--toolName',
       'a=b=c',
+      '--tokenDir',
+      '/srv/tokens',
     ]),
     {
       gateway: {
@@ -211,6 +226,7 @@ test('configFromCli: every flag given is carried, and only those', () => {
         logFormat: 'json',
         exitWithProcess: 4242,
         healthEndpoint: ['/healthz', '/ready'],
+        tokenDir: '/srv/tokens',
       },
       defaults: {},
       entries: [
@@ -305,6 +321,8 @@ test("overrideFromCli: each gateway flag replaces the file's, and says so", () =
     '/a',
     '--healthEndpoint',
     'b',
+    '--tokenDir',
+    '/srv/tokens',
   ])
   const result = overrideFromCli(config, argv, given)
   assert.deepEqual(result.config.gateway, {
@@ -314,6 +332,7 @@ test("overrideFromCli: each gateway flag replaces the file's, and says so", () =
     logFormat: 'json',
     exitWithProcess: 77,
     healthEndpoint: ['/a', '/b'],
+    tokenDir: '/srv/tokens',
   })
   assert.deepEqual(result.notes, [
     '--port 9 overrides "port": 8000 from the config file',
@@ -322,6 +341,7 @@ test("overrideFromCli: each gateway flag replaces the file's, and says so", () =
     '--logFormat "json" overrides the default from the config file',
     '--exitWithProcess 77 overrides the default from the config file',
     '--healthEndpoint ["/a","/b"] overrides "healthEndpoint": ["/x"] from the config file',
+    '--tokenDir "/srv/tokens" overrides the default from the config file',
   ])
   assert.deepEqual(result.config.entries, config.entries)
   assert.deepEqual(

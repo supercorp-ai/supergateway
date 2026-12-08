@@ -480,6 +480,15 @@ test('refuses what is not a flag, or not a value the flag takes', async () => {
     /^--header must be a string or a non-empty array of strings$/,
   )
   await refused({ config: null }, /^--config must be a string, received: null$/)
+  // A secret is never repeated, even when it is the wrong type.
+  await refused(
+    { streamableHttp: 'https://r.example/mcp', oauthClientSecret: 12345 },
+    /^--oauthClientSecret must be a string$/,
+  )
+  await refused(
+    { streamableHttp: 'https://r.example/mcp', oauthCallbackPort: 'x' },
+    /^--oauthCallbackPort must be a number, received: "x"$/,
+  )
   await refused(
     { stdio: 'x', cors: false },
     /^--cors must be true, a string or a non-empty array of strings$/,

@@ -1,9 +1,24 @@
 import { Parser } from 'yargs/helpers'
+import { OAUTH_FLAGS } from './config/cliAuth.js'
 
-/** What `supergateway login` and `logout` take, besides one name or URL. */
+// The `--oauth<Field>` flags whose values are numbers; the rest are strings.
+const NUMBERS = ['oauthCallbackPort', 'oauthLoginTimeout', 'oauthLoginWait']
+
+/**
+ * What `supergateway login` and `logout` take, besides one name or URL. A
+ * URL signed in to without `--config` takes the gateway's `--oauth` flags,
+ * so the login is the one a gateway run with them uses.
+ */
 export const LOGIN_OPTIONS = {
-  string: ['config', 'tokenDir', 'user', 'principal'],
-  boolean: ['noBrowser', 'deviceCode', 'prune', 'all', 'help'],
+  string: [
+    'config',
+    'tokenDir',
+    'user',
+    'principal',
+    ...Object.keys(OAUTH_FLAGS).filter((flag) => !NUMBERS.includes(flag)),
+  ],
+  number: NUMBERS,
+  boolean: ['noBrowser', 'deviceCode', 'prune', 'all', 'help', 'oauth'],
 }
 
 /** The arguments after `login` or `logout`, read as those commands do. */
@@ -29,6 +44,7 @@ export function unknownLoginOptions(
   const known = new Set([
     '_',
     ...LOGIN_OPTIONS.string,
+    ...LOGIN_OPTIONS.number,
     ...LOGIN_OPTIONS.boolean,
   ])
   return Object.keys(parsed).filter((key) => !known.has(key))

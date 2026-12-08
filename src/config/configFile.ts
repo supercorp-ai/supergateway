@@ -271,9 +271,9 @@ const LOOPBACK_SETTINGS = [
  * can't work there fails the load. Anywhere else, as for every `oauth`
  * problem, the entry's login fails with it, when one starts.
  */
-function checkSharing(
+export function checkSharing(
   oauth: OAuthBlock | undefined,
-  { jwt, baseUrl }: Inherited,
+  { jwt, baseUrl }: Pick<Inherited, 'jwt' | 'baseUrl'>,
   where: (string | number)[],
   fail: Fail,
 ) {
@@ -287,7 +287,7 @@ function checkSharing(
   if (settings.tokenSharing !== 'user') {
     if (settings.loginMethod === 'hosted')
       oauth.problems.push(
-        `${pathText(where)}: "loginMethod": "hosted" (the connect page) signs in each user, with "tokenSharing": "user"; for one account, use "browser" or "device"`,
+        `${pathText(where)}: "loginMethod": "hosted" (the connect page) signs in each user, with "tokenSharing": "user"; for one account, use "browser", "print" or "device"`,
       )
     return
   }

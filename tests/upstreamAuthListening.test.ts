@@ -126,6 +126,51 @@ const errorOf = (message: Record<string, unknown>) =>
     data: { supergateway: Record<string, string> }
   }
 
+test(
+  'the command line flags sign in as a file does: --oauth<Field>, --deviceCode and --tokenDir, the server named by its URL',
+  options,
+  async (t) => {
+    const setup = await setUp(t)
+    const record = (...args: unknown[]) => setup.lines.push(args.join(' '))
+    const server = `${setup.mcp.origin}/mcp`
+    const gateway = await startSupergateway(
+      {
+        streamableHttp: server,
+        outputTransport: 'streamableHttp',
+        host: '127.0.0.1',
+        port: 0,
+        tokenDir: setup.tokens,
+        oauthClientId: 'gw',
+        oauthLoginWait: 2000,
+        deviceCode: true,
+      },
+      {
+        logger: { info: record, error: record },
+        onLogin: (login) => setup.logins.push(login),
+      },
+    )
+    t.after(() => gateway.close())
+    const url = gateway.servers[0].url!
+    assert.deepEqual(gateway.status().servers[0].logins, {
+      [server]: { state: 'none' },
+    })
+    const denied = await rpc(url, initialize())
+    const error = errorOf(denied.messages[0])
+    assert.equal(error.code, -31401)
+    assert.equal(error.data.supergateway.server, server)
+    assert.equal(error.data.supergateway.userCode, 'ABCD-EFGH')
+    // Kept where --tokenDir says.
+    await signIn(setup)
+    assert.equal(setup.logins[0].server, server)
+    const ready = await rpc(url, initialize(2))
+    assert.equal(
+      (ready.messages[0].result as { serverInfo: { name: string } }).serverInfo
+        .name,
+      'guarded',
+    )
+  },
+)
+
 for (const stateful of [false, true])
   test(
     `Streamable HTTP${stateful ? ' (stateful)' : ''}: a client is told where to sign in, and gets on once someone has`,

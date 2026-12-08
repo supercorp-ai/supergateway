@@ -249,21 +249,43 @@ test('login without a browser reads back the address the browser ended at, from 
   assert.ok(await grantOf(setup))
 })
 
+test('without a browser and with no terminal, login opens nothing and waits for the browser to come back', async (t) => {
+  const setup = await setUp(t)
+  const one = run(['login', 'remote', '--config', setup.config, '--no-browser'])
+  await until(one, /open http\S+\n/)
+  // Nothing to paste into: only the address is said.
+  assert.doesNotMatch(one.said(), /paste/)
+  await browse(/open (http\S+)/.exec(one.said())![1])
+  assert.equal(await one.code, EXIT.done, one.said())
+  assert.equal(one.opened.length, 0)
+  assert.ok(await grantOf(setup))
+  // As configured, the same.
+  writeFileSync(
+    setup.config,
+    JSON.stringify({
+      tokenDir: setup.tokens,
+      mcpServers: {
+        remote: {
+          url: `${setup.mcp.origin}/mcp`,
+          type: 'streamableHttp',
+          oauth: { clientId: 'gw', loginMethod: 'print' },
+        },
+      },
+    }),
+  )
+  const two = run(['login', 'remote', '--config', setup.config], {
+    terminal: true,
+  })
+  await until(two, /open http\S+\n/)
+  assert.doesNotMatch(two.said(), /paste/)
+  await browse(/open (http\S+)/.exec(two.said())![1])
+  assert.equal(await two.code, EXIT.done, two.said())
+  assert.equal(two.opened.length, 0)
+})
+
 test('a login that needs an address pasted back, with no terminal, exits 3 having done nothing', async (t) => {
   const setup = await setUp(t)
-  const noBrowser = run([
-    'login',
-    'remote',
-    '--config',
-    setup.config,
-    '--no-browser',
-  ])
-  assert.equal(await noBrowser.code, EXIT.needsTerminal)
-  assert.match(
-    noBrowser.said(),
-    /^Error: signing in to remote this way needs the address the browser ends at pasted back, and there is no terminal to paste into\. Run it in a terminal, or sign in with --deviceCode\n$/,
-  )
-  // The same for one configured to paste, or sent back to another machine.
+  // Configured to paste, or sent back to another machine.
   for (const oauth of [
     { clientId: 'gw', loginMethod: 'paste' },
     { clientId: 'gw', redirectUrl: 'https://gw.example/callback' },
@@ -285,6 +307,10 @@ test('a login that needs an address pasted back, with no terminal, exits 3 havin
     )
     const one = run(['login', 'remote', '--config', setup.config])
     assert.equal(await one.code, EXIT.needsTerminal, JSON.stringify(oauth))
+    assert.match(
+      one.said(),
+      /^Error: signing in to remote this way needs the address the browser ends at pasted back, and there is no terminal to paste into\. Run it in a terminal, or sign in with --deviceCode\n$/,
+    )
   }
   assert.equal(setup.as.requests.length, 0)
   assert.equal(setup.mcp.refused, 0)
@@ -306,6 +332,66 @@ test('a login that needs an address pasted back, with no terminal, exits 3 havin
   await until(device, /ABCD-EFGH/)
   setup.as.approveDevices()
   assert.equal(await device.code, EXIT.done, device.said())
+})
+
+test("a URL without a file is signed in to with the gateway's --oauth flags, so the grant is the one such a gateway uses", async (t) => {
+  const setup = await setUp(t)
+  const url = `${setup.mcp.origin}/mcp`
+  const one = run([
+    'login',
+    url,
+    '--tokenDir',
+    setup.tokens,
+    '--oauthClientId',
+    'gw',
+    '--oauthScopes',
+    'read',
+  ])
+  assert.equal(await one.code, EXIT.done, one.said())
+  const grant = (await grantOf(setup))!
+  assert.equal(grant.clientId, 'gw')
+  assert.equal(grant.scope, 'read')
+  assert.match(one.said(), new RegExp(`for ${url}: open `))
+  // A client that is its own account, with its secret from the
+  // environment, as the gateway takes it.
+  const record = {
+    ...setup.record,
+    key: { ...setup.record.key, clientId: 'svc' },
+  }
+  const svc = run(
+    [
+      'login',
+      url,
+      '--tokenDir',
+      setup.tokens,
+      '--oauthClientId',
+      'svc',
+      '--oauthGrant',
+      'client_credentials',
+      '--oauthIssuer',
+      setup.as.issuer,
+    ],
+    { env: { SUPERGATEWAY_OAUTH_CLIENT_SECRET: 's3cret' } },
+  )
+  assert.equal(await svc.code, EXIT.done, svc.said())
+  assert.ok(await grantOf(setup, record))
+  // Turned off, the flags are said to be ignored: the login has the
+  // client registered, as none is configured.
+  const off = run([
+    'login',
+    url,
+    '--tokenDir',
+    setup.tokens,
+    '--oauth=false',
+    '--oauthClientId',
+    'gw',
+  ])
+  assert.equal(await off.code, EXIT.done, off.said())
+  assert.match(
+    off.said(),
+    /^Warning: Ignored --oauthClientId: --oauth is false\n/,
+  )
+  assert.match((await grantOf(setup))!.clientId, /^dyn-/)
 })
 
 test('a login the user turns down exits 4; one the server refuses, 4; one it cannot answer, 75', async (t) => {
@@ -524,7 +610,15 @@ test('what the command line gets wrong is said with how to use it', async (t) =>
     ],
     [['logout'], 'logout takes one server: its name in --config, or its URL'],
     [['login', 'a', '--nope'], 'Unknown option --nope'],
-    [['login', 'a', '--oauthClientId', 'x'], 'Unknown option --oauthClientId'],
+    [['login', 'a', '--oauthFoo', 'x'], 'Unknown option --oauthFoo'],
+    [
+      ['login', 'a', '--config', 'f', '--oauthClientId', 'x'],
+      '--oauthClientId is for a URL signed in to without --config: set "oauth" in the file instead',
+    ],
+    [
+      ['logout', '--all', '--user', 'i', 's', '--oauth'],
+      "--oauth is for the gateway's own logins: not with --user or --principal",
+    ],
     [['logout', 'a', '--noBrowser'], '--noBrowser is for login'],
     [['logout', 'a', '--device-code'], '--deviceCode is for login'],
     [['login', 'a', '--prune'], '--prune is for logout'],

@@ -93,6 +93,51 @@ export interface SupergatewayFlags {
   config?: string | SupergatewayConfig
   /** `--exitWithProcess`: close the gateway when process <pid> exits. */
   exitWithProcess?: number
+  /**
+   * `--oauth`, and `--oauth<Field>` for a field of `oauth` (see
+   * `SupergatewayOAuthConfig`): signs in to the remote server. Any of them
+   * turns it on. `oauthResource: "false"` names no resource.
+   */
+  oauth?: boolean
+  oauthClientId?: string
+  oauthClientSecret?: string
+  oauthClientSecretFile?: string
+  oauthClientPrivateKeyFile?: string
+  oauthTokenEndpointAuthMethod?: string
+  oauthClientMetadataUrl?: string
+  oauthRegistration?: string
+  oauthGrant?: string
+  oauthLoginMethod?: string
+  oauthScopes?: string
+  oauthAuthServerMetadataUrl?: string
+  oauthTokenUrl?: string
+  oauthAuthorizationUrl?: string
+  oauthIssuer?: string
+  oauthResource?: string
+  oauthRedirectUrl?: string
+  oauthCallbackPort?: number
+  oauthCallbackHost?: string
+  oauthCallbackListen?: string
+  oauthLoginTimeout?: number
+  oauthLoginWait?: number
+  oauthTokenSharing?: string
+  /** `--tokenDir`: where OAuth logins are kept. */
+  tokenDir?: string
+  /** Shorthands for `oauthLoginMethod`: "print" and "device". */
+  noBrowser?: boolean
+  deviceCode?: boolean
+  /** `--jwt<Field>` for a field of `jwt` (see `SupergatewayJwtConfig`). */
+  jwtIssuer?: string
+  jwtAudience?: string
+  jwtJwksUrl?: string
+  jwtRequiredScopes?: string
+  jwtResource?: string
+  jwtAuthorizationServers?: string
+  jwtResourceName?: string
+  jwtResourceDocumentation?: string
+  jwtAlgorithms?: string | string[]
+  jwtClockSkew?: number
+  jwtPrincipalClaim?: string
 }
 
 /** How a server's tools are served, and to whom. Any may be set at the top level. */

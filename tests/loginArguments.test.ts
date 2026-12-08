@@ -21,6 +21,9 @@ test('login or logout is the command only first, and with nothing after it the c
     ['logout', '--all', '--principal', 'user:00', '--tokenDir', 'd'],
     ['logout', 'x', '--principal=user:00', '--config', 'f'],
     ['logout', '--all'],
+    // A URL's login takes the gateway's --oauth flags, numbers too.
+    ['login', 'https://r.example/mcp', '--oauthCallbackPort', '8765'],
+    ['login', 'https://r.example/mcp', '--oauthClientId', 'gw', '--oauth'],
     // Taken by the command, which says what is wrong with it.
     ['logout', 'x', '--noBrowser'],
     ['login', 'x', '--prune'],

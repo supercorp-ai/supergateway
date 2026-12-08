@@ -40,11 +40,14 @@ export interface OAuthSettings {
   grant?: 'authorization_code' | 'client_credentials'
   /**
    * How the user signs in: `auto` (a browser where one opens, the address
-   * printed either way), `browser`, `paste` or `device`; or `hosted`, the
+   * printed either way), `browser`, `print` (open nothing: the address is
+   * printed, and the callback listens), `paste` (as `print`, and the
+   * address the browser ends at is read from the terminal: `supergateway
+   * login` only) or `device`; or `hosted`, the
    * gateway's connect page, which a server that signs in each user
    * (`tokenSharing: "user"`) always uses.
    */
-  loginMethod?: 'auto' | 'browser' | 'paste' | 'device' | 'hosted'
+  loginMethod?: 'auto' | 'browser' | 'print' | 'paste' | 'device' | 'hosted'
   scopes?: string | string[]
   authServerMetadataUrl?: string
   /**
@@ -346,7 +349,7 @@ const READERS: Record<string, Read> = {
   },
   registration: oneOf('auto', 'cimd', 'dcr'),
   grant: oneOf('authorization_code', 'client_credentials'),
-  loginMethod: oneOf('auto', 'browser', 'paste', 'device', 'hosted'),
+  loginMethod: oneOf('auto', 'browser', 'print', 'paste', 'device', 'hosted'),
   scopes: (value) => (value === '' ? value : textOrList(value)),
   authServerMetadataUrl: url(false),
   tokenUrl: url(false),
@@ -398,7 +401,7 @@ const WANTED: Record<string, string> = {
   registration: 'one of "auto", "cimd", "dcr"',
   grant:
     'one of "authorization_code", "client_credentials" (for a device login, set "loginMethod": "device")',
-  loginMethod: 'one of "auto", "browser", "paste", "device", "hosted"',
+  loginMethod: 'one of "auto", "browser", "print", "paste", "device", "hosted"',
   scopes: 'a string or a list of strings',
   authServerMetadataUrl: 'an http(s) URL',
   tokenUrl: 'an http(s) URL',

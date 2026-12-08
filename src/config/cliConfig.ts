@@ -24,6 +24,7 @@ export const GATEWAY_FLAGS = [
   'healthEndpoint',
   'apiKey',
   'apiKeyFile',
+  'tokenDir',
 ] as const
 
 const CONFIG_FLAGS = ['config', 'printConfig', 'checkConfig']
@@ -45,14 +46,14 @@ export function entryFlagBesideConfig(given: Set<string>) {
 // Settings are read, and so printed, in the order listed here.
 type FromCli<T> = { [K in keyof T]-?: (argv: Cli) => T[K] }
 
-// `tokenDir` is only a file's, for now.
-const GATEWAY_FROM_CLI: FromCli<Omit<GatewaySettings, 'tokenDir'>> = {
+const GATEWAY_FROM_CLI: FromCli<GatewaySettings> = {
   port: (argv) => argv.port,
   host: (argv) => argv.host,
   logLevel: (argv) => argv.logLevel as GatewaySettings['logLevel'],
   logFormat: (argv) => argv.logFormat as GatewaySettings['logFormat'],
   exitWithProcess: (argv) => argv.exitWithProcess,
   healthEndpoint: (argv) => (argv.healthEndpoint as unknown[]).map(String),
+  tokenDir: (argv) => argv.tokenDir,
 }
 
 // `--healthEndpoint` is the gateway's own, so it is read above.
@@ -109,15 +110,24 @@ function settingsFromCli<T>(
   return settings as T
 }
 
-/** The config a command line without `--config` is equivalent to. */
-export function configFromCli(argv: Cli, given: Set<string>): Config {
+/**
+ * The config a command line without `--config` is equivalent to, with its
+ * `oauth` and `jwt` as `authFromCli` read them.
+ */
+export function configFromCli(
+  argv: Cli,
+  given: Set<string>,
+  auth: Pick<Entry, 'oauth' | 'oauthAsWritten' | 'jwt'> = {},
+): Config {
   const gateway = settingsFromCli(argv, given, GATEWAY_FROM_CLI)
   const options = settingsFromCli(argv, given, ENDPOINT_FROM_CLI)
   const source = sourceFromCli(argv)
   return {
     gateway,
     defaults: {},
-    entries: [{ name: 'default', path: '/', ...options, server: { source } }],
+    entries: [
+      { name: 'default', path: '/', ...options, ...auth, server: { source } },
+    ],
   }
 }
 

@@ -584,7 +584,7 @@ test('without "jwt", "tokenSharing": "user" is a problem for the login, and the 
     },
   ])
     assert.deepEqual(loaded(value).entries[0].oauth!.problems, [
-      'mcpServers.a.oauth: "loginMethod": "hosted" (the connect page) signs in each user, with "tokenSharing": "user"; for one account, use "browser" or "device"',
+      'mcpServers.a.oauth: "loginMethod": "hosted" (the connect page) signs in each user, with "tokenSharing": "user"; for one account, use "browser", "print" or "device"',
     ])
 })
 

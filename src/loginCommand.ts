@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Readable } from 'node:stream'
@@ -137,19 +138,22 @@ export async function runLoginCommand(
     }
     config = loaded.config
   }
-  const shared = defaultOAuthDir(io.env)
+  const given =
+    (parsed.tokenDir as string | undefined) ?? config?.gateway.tokenDir
   const tokenDir =
-    (parsed.tokenDir as string | undefined) ??
-    config?.gateway.tokenDir ??
-    io.env.SUPERGATEWAY_TOKEN_DIR ??
-    shared
+    given ?? io.env.SUPERGATEWAY_TOKEN_DIR ?? defaultOAuthDir(io.env)
   const storage = new FileOAuthStorage(tokenDir)
   if (parsed.prune) {
-    // Every gateway on this machine keeps its logins there: what this file
-    // does not name may be another file's.
-    if (resolve(tokenDir) === resolve(shared)) {
+    // What this file does not name may be another file's: only in a
+    // directory given for it (the environment's is often every gateway's
+    // on the host), and not one of the shared ones by another name.
+    const shared = [io.env.SUPERGATEWAY_TOKEN_DIR, defaultOAuthDir(io.env)]
+    if (
+      given === undefined ||
+      shared.some((one) => one !== undefined && sameDirectory(given, one))
+    ) {
       say(
-        `Error: --prune removes every login kept in its token directory that ${String(parsed.config)} does not name, and ${tokenDir} is the one every supergateway on this machine shares. Give this file its own: set "tokenDir" in it, or pass --tokenDir`,
+        `Error: --prune removes every login kept in its token directory that ${String(parsed.config)} does not name, and ${tokenDir} may be shared by every supergateway on this machine. Give this file its own: set "tokenDir" in it, or pass --tokenDir`,
       )
       return EXIT.failed
     }
@@ -435,6 +439,19 @@ function either(one: AbortSignal, other: AbortSignal | null | undefined) {
     once: true,
   })
   return both.signal
+}
+
+// Whether two paths are one directory: by identity where both exist, so a
+// symbolic link or another spelling (case, on a file system that ignores
+// it) is the same; else by their resolved paths.
+function sameDirectory(one: string, other: string) {
+  try {
+    const a = statSync(one, { bigint: true })
+    const b = statSync(other, { bigint: true })
+    return a.dev === b.dev && a.ino === b.ino
+  } catch {
+    return resolve(one) === resolve(other)
+  }
 }
 
 /** The exit code a failed login ends with. */

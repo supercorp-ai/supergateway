@@ -1,6 +1,13 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer as createHttpServer } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -1160,7 +1167,7 @@ test('what the libraries log is said as a warning', async (t) => {
   assert.ok(!one.said().includes('s3cret'))
 })
 
-test('logout --prune is refused in the token directory every gateway shares, removing nothing; given one, it prunes', async (t) => {
+test('logout --prune is refused but in a token directory given for the file, removing nothing; given one, it prunes', async (t) => {
   const setup = await setUp(t)
   // The machine-wide directory, under a home of the test's own.
   const home = join(setup.dir, 'home')
@@ -1190,18 +1197,53 @@ test('logout --prune is refused in the token directory every gateway shares, rem
     issuedAt: Date.now(),
   }
   await new FileOAuthStorage(shared).write(gone, grant, 0)
-  // Shared by default, and shared when named by another spelling of its path.
-  const spelled = [home, 'supergateway', '.', 'oauth', ''].join(sep)
-  for (const env of [base, { ...base, SUPERGATEWAY_TOKEN_DIR: spelled }]) {
-    const out = run(['logout', '--prune', '--config', file], { env })
+  // The environment's directory: often every gateway's on the host.
+  const hosts = join(setup.dir, 'host-wide')
+  await new FileOAuthStorage(hosts).write(gone, grant, 0)
+  const withEnv = { ...base, SUPERGATEWAY_TOKEN_DIR: hosts }
+  // The shared directory by a link to it, and, where the file system
+  // ignores case, by another case.
+  const linked = join(setup.dir, 'linked')
+  symlinkSync(shared, linked, 'junction')
+  const cased = shared.replace(/supergateway/, 'SuperGateway')
+  const refused: Array<[string[], NodeJS.ProcessEnv, string]> = [
+    // Nothing given for this file: the default, or the environment's.
+    [[], base, shared],
+    [[], withEnv, hosts],
+    // Given, but one of those by another name.
+    [
+      ['--tokenDir', [home, 'supergateway', '.', 'oauth', ''].join(sep)],
+      base,
+      [home, 'supergateway', '.', 'oauth', ''].join(sep),
+    ],
+    [['--tokenDir', linked], base, linked],
+    [
+      ['--tokenDir', join(hosts, '..', 'host-wide')],
+      withEnv,
+      join(hosts, '..', 'host-wide'),
+    ],
+    ...(existsSync(cased)
+      ? [
+          [['--tokenDir', cased], base, cased] as [
+            string[],
+            NodeJS.ProcessEnv,
+            string,
+          ],
+        ]
+      : []),
+  ]
+  for (const [args, env, dir] of refused) {
+    const out = run(['logout', '--prune', '--config', file, ...args], { env })
     assert.equal(await out.code, EXIT.failed, out.said())
     assert.equal(
       out.said(),
-      `Error: --prune removes every login kept in its token directory that ${file} does not name, and ${env.SUPERGATEWAY_TOKEN_DIR ?? shared} is the one every supergateway on this machine shares. Give this file its own: set "tokenDir" in it, or pass --tokenDir\n`,
+      `Error: --prune removes every login kept in its token directory that ${file} does not name, and ${dir} may be shared by every supergateway on this machine. Give this file its own: set "tokenDir" in it, or pass --tokenDir\n`,
     )
     assert.ok(await new FileOAuthStorage(shared).read(gone))
+    assert.ok(await new FileOAuthStorage(hosts).read(gone))
   }
-  // A directory of its own, by --tokenDir, the file, or the environment.
+  // A directory of its own, by --tokenDir or the file, the environment's
+  // set or not.
   const own = (name: string) => join(setup.dir, name)
   const fileWithDir = join(setup.dir, 'own.json')
   writeFileSync(
@@ -1215,9 +1257,9 @@ test('logout --prune is refused in the token directory every gateway shares, rem
     [own('by-flag'), ['--config', file, '--tokenDir', own('by-flag')], base],
     [own('by-file'), ['--config', fileWithDir], base],
     [
-      own('by-env'),
-      ['--config', file],
-      { ...base, SUPERGATEWAY_TOKEN_DIR: own('by-env') },
+      own('by-flag-env'),
+      ['--config', file, '--tokenDir', own('by-flag-env')],
+      withEnv,
     ],
   ] as const) {
     const storage = new FileOAuthStorage(dir)
@@ -1232,8 +1274,9 @@ test('logout --prune is refused in the token directory every gateway shares, rem
     assert.ok(!out.said().includes('secret'))
     assert.equal(await storage.read(gone), undefined)
   }
-  // The shared one untouched throughout.
+  // The shared ones untouched throughout.
   assert.ok(await new FileOAuthStorage(shared).read(gone))
+  assert.ok(await new FileOAuthStorage(hosts).read(gone))
 })
 
 // An MCP server that answers every request with `status`, or never answers.

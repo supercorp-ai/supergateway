@@ -51,6 +51,8 @@ npx -y supergateway --stdio "uvx mcp-server-git"
 - **`--apiKey "some-key"`**: Require clients to present this key, as `Authorization: Bearer <key>` or `X-API-Key: <key>` (stdio→SSE, stdio→WS or stdio→Streamable HTTP mode; can be used multiple times). Also `SUPERGATEWAY_API_KEY=some-key`. See [Requiring an API key](#requiring-an-api-key)
 - **`--apiKeyFile /run/secrets/keys`**: Accept the keys in this file, one per line (blank lines are skipped). Also `SUPERGATEWAY_API_KEY_FILE=/run/secrets/keys`
 - **`--exitWithProcess <pid>`**: Shut down, stopping the MCP server, when process `<pid>` exits (all modes). Pass the launcher's PID (e.g. `$$`); it need not be the direct parent, so it works through `npx`. Checked about once a second. A launcher that spawns Supergateway with a stdin pipe doesn't need this: since 4.0 Supergateway exits when its stdin closes.
+- **`--oauth`**, **`--oauth<Setting>`**, **`--noBrowser`**, **`--deviceCode`**, **`--tokenDir`**: Sign in to the remote server with OAuth (SSE→stdio or Streamable HTTP→stdio mode). See [Signing in to remote servers](#signing-in-to-remote-servers-oauth) (4.5.0)
+- **`--jwtIssuer https://id.example.com`**, **`--jwt<Setting>`**: Let in clients with access tokens from your identity provider (stdio→SSE, stdio→WS or stdio→Streamable HTTP mode). See [Requiring a sign-in from clients](#requiring-a-sign-in-from-clients-jwt) (4.5.0)
 - **`--config servers.json`**: Read servers and settings from a config file instead of the server flags. See [Several servers from a config file](#several-servers-from-a-config-file)
 - **`--checkConfig`**: With `--config`, check the file, list each server's path and output, and exit
 - **`--printConfig`**: Print the resolved config and exit. Keys, bearer tokens, every `env` value, the query of every URL and headers with sensitive names are replaced; so are client secrets, and in an `oauth` object every field supergateway doesn't know to be plain, so a misspelled secret's name still hides its value; command lines (`args`, `stdio`) are printed as written, so read it over before sharing it. Without `--config` it prints the file equivalent to the command line given
@@ -377,6 +379,186 @@ With `"healthCheck": "server"`, a server whose processes are pooled is checked t
 
 `"sequential"` shares less than `"all"`: one client at a time, never two at once. It still carries state from one client to the next, so the same table applies.
 
+## Signing in to remote servers (OAuth)
+
+A remote server that asks for a login can be signed in to by the gateway, which then keeps the tokens fresh. Turn it on with `oauth` on a `url` entry of a [config file](#several-servers-from-a-config-file):
+
+```jsonc
+{
+  "mcpServers": {
+    "notes": {
+      "url": "https://mcp.example.com/mcp",
+      "type": "http",
+      "oauth": {},
+    },
+  },
+}
+```
+
+Without a config file, the flags say the same for the one remote server (4.5.0):
+
+```bash
+npx -y supergateway --streamableHttp https://mcp.example.com/mcp --oauth
+npx -y supergateway --streamableHttp https://mcp.example.com/mcp --oauthClientId my-client --oauthScopes "read write" --noBrowser
+```
+
+- **`--oauth`** turns it on, as `"oauth": {}`. Each [setting](#oauth-settings) has a flag, `--oauth` and its name: `--oauthClientId`, `--oauthClientSecretFile`, `--oauthClientPrivateKeyFile`, `--oauthTokenEndpointAuthMethod`, `--oauthClientMetadataUrl`, `--oauthRegistration`, `--oauthGrant`, `--oauthLoginMethod`, `--oauthScopes` (separated by spaces), `--oauthIssuer`, `--oauthAuthServerMetadataUrl`, `--oauthTokenUrl`, `--oauthAuthorizationUrl`, `--oauthResource` (`false` names none), `--oauthRedirectUrl`, `--oauthCallbackPort`, `--oauthCallbackHost`, `--oauthCallbackListen`, `--oauthLoginTimeout`, `--oauthLoginWait`, `--oauthTokenSharing`. Any of them turns it on; `--oauth=false` turns it off, and the others are then ignored, with a warning. `authorizationParams` and an inline `clientPrivateKey` have no flag.
+- **The client secret** is better kept out of the process list: `SUPERGATEWAY_OAUTH_CLIENT_SECRET` or `SUPERGATEWAY_OAUTH_CLIENT_SECRET_FILE` in the environment, or `--oauthClientSecretFile`. `--oauthClientSecret` works, with a warning that everyone on the machine can read it.
+- **`--noBrowser`** is `--oauthLoginMethod print`: no browser is opened, the address is logged and the callback listens. **`--deviceCode`** is `--oauthLoginMethod device`. Give one way of signing in.
+- **`--tokenDir`** is the file's `tokenDir`. It also works beside `--config`, where it overrides the file's, and on `login`/`logout`. The other `--oauth*` flags, `--noBrowser` and `--deviceCode` are refused beside `--config`, with where the setting goes in the file.
+- `--printConfig` prints the `oauth` they stand for, with the secret replaced.
+
+- **`"oauth": {}`** (or `true`) signs in with what the server's metadata says. A top-level `oauth` is the default for every remote server, and turns it on for them; `"oauth": false` on an entry leaves that one out. A combined server can have its own.
+- **Nothing happens until the server answers `401`.** A server that never asks is sent no token, as before. On a `401` the gateway finds the authorization server, gets a client ([`registration`](docs/oauth/README.md)), and starts a login: it opens a browser (at most 3 times without a login completing) and logs `<server>: sign in to <issuer>: open <url>`. The request waits for the login up to `loginWait` (45 s), and is then answered with where to sign in; the login goes on.
+- **Tokens are kept** in `tokenDir` (a top-level key of the file), else `SUPERGATEWAY_TOKEN_DIR`, else `~/.config/supergateway/oauth` (`$XDG_CONFIG_HOME/supergateway/oauth`; `%APPDATA%\supergateway\oauth` on Windows). The Docker images set `SUPERGATEWAY_TOKEN_DIR=/var/lib/supergateway/oauth`: see [Keeping OAuth sign-ins](#keeping-oauth-sign-ins). The directory must be yours and writable by no one else. Gateways sharing it share logins, and only one of them signs in at a time.
+- **A health check** (`"healthCheck": "server"`) never starts a login. It reports one as needed.
+- A setting that can't work (a wrong value, `oauth` together with an `Authorization` header or `oauth2Bearer`) doesn't stop the gateway: the login fails with it, and says why. An unknown key is warned about, with the name meant where another client's is recognised. Signing in needs Node 20 or later.
+
+Recipes for Google, Microsoft Entra, Auth0, Okta, GitHub, Slack, Cognito, containers and proxies are in [docs/oauth/providers.md](docs/oauth/providers.md).
+
+### Signing in ahead of time
+
+```bash
+npx -y supergateway login notes --config servers.json   # or: login https://mcp.example.com/mcp
+npx -y supergateway logout notes --config servers.json
+```
+
+- `login` signs in as the gateway would, and keeps the login where the gateway finds it. `--noBrowser` prints the address and reads back the one the browser ends at, for a machine without a browser; `--deviceCode` signs in with a code entered on the server's own page, where it offers one. `--tokenDir` picks the directory.
+- A server in a combined entry is `entry/server`. A URL no entry names is signed in to with the top-level `oauth`.
+- `logout` revokes the tokens where the server offers it, and removes them. `logout --prune --config servers.json` removes the logins of every server the file no longer names; it needs a `tokenDir` of the file's own.
+- Exit codes: `0` done, `3` the login needs a terminal and there is none, `4` the authorization server refused, `75` a server could not be reached or answer (try again later), `1` anything else.
+
+### What clients see
+
+A request that needs a login is answered with a JSON-RPC error, code `-31401`, whose `data.supergateway` says why:
+
+```jsonc
+{
+  "code": -31401,
+  "message": "…",
+  "data": {
+    "supergateway": {
+      "reason": "loginRequired", // or loginFailed, tokenRejected, userRequired
+      "code": "notLoggedIn", // exactly why: noRefreshToken, refreshTokenRefused, scopeRequired, ...
+      "url": "https://auth.example.com/authorize?…", // where to sign in
+      "userCode": "WDJB-MJHT", // a device login's code
+      "expiresAt": "2026-12-08T10:05:00.000Z",
+      "server": "notes",
+      "issuer": "https://auth.example.com",
+    },
+  },
+}
+```
+
+A client that declared it can send its user to an address (`elicitation.url`) gets MCP's own `-32042` error instead, with the same address and the same `data.supergateway`. The `reason` and `code` values are kept from version to version; the `message` is not. Handle a `reason` you don't know as `loginRequired`.
+
+From code, [`status()`](#status) gives each server's logins in `logins`, by name (`entry/member` when combined): `state` (`none`, `authorized`, `refreshing`, `paused`, `loginRequired`), `code`, `url`, `expiresAt`, `registration`, and more. The `onLogin` option is told each login that needs someone: `{ type: 'prompt', server, issuer, url, userCode?, expiresAt }`, to show it in your own UI. Ignore a `type` you don't know.
+
+### `oauth` settings
+
+Every one is optional.
+
+| Key                                        | What it does                                                                                                                                                                                                 |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `clientId`                                 | A client you registered with the authorization server yourself. Without it, see [`registration`](docs/oauth/README.md)                                                                                       |
+| `clientSecret`, `clientSecretFile`         | Its secret, or a file holding it                                                                                                                                                                             |
+| `clientPrivateKey`, `clientPrivateKeyFile` | Its private key (PEM or JWK), for `private_key_jwt`; needs `clientId`                                                                                                                                        |
+| `tokenEndpointAuthMethod`                  | `none`, `client_secret_basic`, `client_secret_post` or `private_key_jwt`                                                                                                                                     |
+| `clientMetadataUrl`                        | Your own client metadata document (an https URL); its URL is the client id                                                                                                                                   |
+| `registration`                             | How a client is had without `clientId`: `auto` (default), `cimd` or `dcr`. See [docs/oauth](docs/oauth/README.md)                                                                                            |
+| `grant`                                    | `authorization_code` (default: a user signs in) or `client_credentials` (the client is its own account; needs `issuer` or `tokenUrl`, `clientId`, and a secret or key)                                       |
+| `loginMethod`                              | `auto` (default: a browser where one opens, the address printed either way), `browser`, `print` (open nothing), `paste` (only with `supergateway login`), `device`, or `hosted` (the connect page, per user) |
+| `scopes`                                   | The scopes to ask for, a string or a list. Unset: those the server asks for, with `offline_access` where the authorization server lists it                                                                   |
+| `issuer`                                   | The authorization server to use, or a list of those allowed. Where the server's metadata lists some, it must be one of them                                                                                  |
+| `authServerMetadataUrl`                    | The authorization server's metadata, instead of looking for it                                                                                                                                               |
+| `tokenUrl`, `authorizationUrl`             | For an authorization server without metadata: its token endpoint, and its login page                                                                                                                         |
+| `resource`                                 | The resource to name in requests, or `false` to name none                                                                                                                                                    |
+| `authorizationParams`                      | More parameters for the login page, such as `{ "prompt": "consent" }`. Those supergateway sets itself (`scope`, `state`, `redirect_uri`, `resource`, ...) are refused                                        |
+| `callbackPort`                             | The port of the redirect, `http://localhost:<port>/callback`. Unset: one used before with this server, else any free one                                                                                     |
+| `callbackHost`                             | The host in that redirect instead of `localhost`, such as `127.0.0.1`                                                                                                                                        |
+| `callbackListen`                           | The address to listen on for it, if not the redirect's host, such as `0.0.0.0` in a container                                                                                                                |
+| `redirectUrl`                              | A whole redirect URL instead. One not on this machine needs `supergateway login --noBrowser`                                                                                                                 |
+| `loginTimeout`                             | ms a login waits for the user (300000)                                                                                                                                                                       |
+| `loginWait`                                | ms a request waits for a login before it is answered without one (45000)                                                                                                                                     |
+| `tokenSharing`                             | `shared`: one account for every client. `user`: each user's own (below). Must be set when the entry has `jwt`                                                                                                |
+
+`clientId`, the secret and key, `callbackPort` and `redirectUrl` belong to one server, so they can't be top-level defaults. `audience` is refused: for an Auth0 audience, use `authorizationParams`.
+
+### Requiring a sign-in from clients (`jwt`)
+
+`jwt` lets clients in with access tokens from your identity provider, beside or instead of `apiKey`. A request passes if either does. The gateway serves its resource metadata at `/.well-known/oauth-protected-resource<path>`, so MCP clients find where to sign in, and answers a request without a valid token with `401` and a `WWW-Authenticate` challenge. It checks each token's signature against the issuer's published keys, its issuer, audience, lifetime and scopes; it never issues tokens and never passes one on.
+
+```jsonc
+{
+  "port": 8000,
+  "baseUrl": "https://mcp.example.com",
+  "outputTransport": "streamableHttp",
+  "mcpServers": {
+    "files": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "./my-folder"],
+      "jwt": {
+        "issuer": "https://login.example.com",
+        "requiredScopes": "mcp:use",
+      },
+    },
+  },
+}
+```
+
+| Key                     | What it does                                                                                                               |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `issuer`                | Required: the issuer (`iss`) tokens come from, or a list                                                                   |
+| `audience`              | Who tokens must be for (`aud`), one or a list. Default: `resource`                                                         |
+| `resource`              | The URL clients reach the server at. Default: `baseUrl` and the server's path; set it behind a proxy that changes the path |
+| `requiredScopes`        | Scopes every token must carry (else `403 insufficient_scope`)                                                              |
+| `jwksUrl`               | The issuer's keys, if not where its metadata says (one issuer only)                                                        |
+| `authorizationServers`  | Where clients are sent to sign in. Default: the issuers                                                                    |
+| `resourceName`          | A name for people                                                                                                          |
+| `resourceDocumentation` | A page for people about using it                                                                                           |
+| `algorithms`            | The signing algorithms accepted. Default: every asymmetric one; `none` and `HS*` are refused                               |
+| `clockSkew`             | ms tokens' times may be off by (60000, at most 300000)                                                                     |
+| `principalClaim`        | The claim that names a user instead of `sub`, or `{ "accessToken": …, "idToken": … }`. Set it before users sign in         |
+| `oidc`                  | `{ clientId, clientSecret? or clientSecretFile? }`: the gateway's own client at the issuer, for the connect page (below)   |
+
+`jwt` is an endpoint setting like `apiKey`: top-level for every server, or on one. Unlike `oauth`, a `jwt` that is wrong stops the gateway at startup. It needs `baseUrl` or `resource`, a listening output (not stdio), and Node 20 or later.
+
+Without a config file, each key but `oidc` has a flag, `--jwt` and its name (4.5.0): `--jwtIssuer`, `--jwtAudience`, `--jwtJwksUrl`, `--jwtRequiredScopes` (separated by spaces), `--jwtResource`, `--jwtAuthorizationServers`, `--jwtResourceName`, `--jwtResourceDocumentation`, `--jwtAlgorithms`, `--jwtClockSkew` and `--jwtPrincipalClaim` (a claim's name only). `--jwtIssuer`, `--jwtAudience` and `--jwtAuthorizationServers` can be repeated. The others need `--jwtIssuer`, and a mistake names the flag: `Error: --jwtAlgorithms[1]: "HS256" is refused: …`.
+
+```bash
+npx -y supergateway --stdio "npx -y @modelcontextprotocol/server-filesystem ./my-folder" \
+  --outputTransport streamableHttp --baseUrl https://mcp.example.com \
+  --jwtIssuer https://login.example.com --jwtRequiredScopes mcp:use
+```
+
+### Each user's own account (`tokenSharing: "user"`)
+
+With `jwt`, many users reach one gateway. A remote server's `oauth` must then say whose account it uses: `"tokenSharing": "shared"` for one account for all of them, or `"user"` for each user's own.
+
+```jsonc
+{
+  "port": 8000,
+  "baseUrl": "https://mcp.example.com",
+  "outputTransport": "streamableHttp",
+  "jwt": { "issuer": "https://login.example.com" },
+  "mcpServers": {
+    "notes": {
+      "url": "https://mcp.example.com/mcp",
+      "type": "http",
+      "oauth": { "tokenSharing": "user" },
+    },
+  },
+}
+```
+
+- A user who hasn't signed in to the server gets the error above, with `url` a link to the gateway's connect page, under `<baseUrl>/.supergateway/`. There they sign in twice in one browser: at your issuer, to prove the link is theirs, then at the server. Their grant is used for their requests only.
+- A request from no user (an API key, a health check) gets `reason: "userRequired"`.
+- `baseUrl` is required, and must be https (http only on this machine). Callback settings (`callbackPort`, `callbackHost`, `callbackListen`, `redirectUrl`), `grant: "client_credentials"`, and a `loginMethod` other than `auto` or `hosted` are refused.
+- A client you register with the server takes the redirect `<baseUrl>/.supergateway/oauth/callback`. Without one, at an https `baseUrl` the gateway serves its own client metadata document at `<baseUrl>/.supergateway/client.json`.
+- At your issuer, the gateway uses `jwt.oidc` (redirect `<baseUrl>/.supergateway/oidc/callback`), or registers itself where the issuer lets it.
+- `onLogin` is told once per link made, with the user's `principal` id, so you can send it to them some other way too. `status()` counts users' logins in `users`.
+- To remove one user's logins and links: `supergateway logout notes --config servers.json --user <issuer> <subject>`, or `--principal <id>` (as hooks are given it), or `--all` instead of the server for every one.
+
 ## From code
 
 Start a gateway inside your own Node program instead of spawning the command. `startSupergateway` takes the command line's flags, by the same names and with the values they take, and resolves once it listens:
@@ -620,6 +802,22 @@ docker run -it --rm -p 8000:8000 supercorp/supergateway:uvx-debian \
 
 Each version is also tagged on its own, as `<version>-debian`, `<version>-uvx-debian` and `<version>-deno-debian`, and release candidates get `next-debian`, `next-uvx-debian` and `next-deno-debian`. To add system packages to a Debian image, use `apt-get` rather than `apk`.
 
+#### Keeping OAuth sign-ins
+
+(4.5.0) A server [signed in to with OAuth](#signing-in-to-remote-servers-oauth) keeps its tokens in `/var/lib/supergateway/oauth` in the images (`SUPERGATEWAY_TOKEN_DIR`, which only OAuth reads). Without a volume there, they go with the container. Mount one to keep them, and use the same one to sign in ahead of time:
+
+```bash
+docker run -it --rm -v supergateway-tokens:/var/lib/supergateway -v "$PWD/servers.json:/servers.json:ro" \
+  supercorp/supergateway login notes --config /servers.json --noBrowser
+
+docker run -d -p 8000:8000 -v supergateway-tokens:/var/lib/supergateway -v "$PWD/servers.json:/servers.json:ro" \
+  supercorp/supergateway --config /servers.json
+```
+
+- A named volume works whether the container runs as root (the default) or as `--user node`. Keep to one of them: the gateway uses only a token directory its own user owns.
+- A host directory (`-v ./tokens:/var/lib/supergateway`) must be writable by the container's user: root, or 1000 for `--user node`. The gateway makes `oauth` in it, private to that user.
+- Nothing is mounted unless you mount it: the images declare no `VOLUME`.
+
 ### Building the Image Yourself
 
 Build from this checkout:
@@ -662,6 +860,7 @@ Clients in the cluster use `http://mcp-supergateway/fetch/mcp` with a key.
 
 - The chart's version is the Supergateway version it runs. Release candidates are pre-release chart versions: Helm installs them only with `--version` or `--devel`.
 - The config's top-level `healthEndpoint` is the readiness probe. The other values are only about Kubernetes: the image variant, API keys from a Secret, the Service, an Ingress, resources and scheduling. The pod runs as the images' non-root `node` user.
+- OAuth sign-ins last as long as the pod unless `tokenStorage.enabled` gives them a volume (a claim the chart makes, one of yours, or any writable volume). More than one replica needs `ReadWriteMany` storage. See [OAuth sign-ins](charts/supergateway/README.md#oauth-sign-ins).
 - The chart is signed like the images. See its [README](charts/supergateway/README.md) for every value and how to verify it.
 
 ## Verifying what you downloaded
@@ -880,6 +1079,7 @@ Clients in the cluster use `http://mcp-fetch/mcp` with the key.
 - **Liveness** is a TCP check: with one server, every health endpoint checks the server, and a failing server shouldn't restart the pod. With several servers in a [config file](#several-servers-from-a-config-file), a top-level `healthEndpoint` answers for the gateway alone and can be the liveness probe.
 - **Shutdown:** Kubernetes sends SIGTERM and waits 30 seconds by default; the gateway needs at most about 5.
 - **Replicas:** SSE connections, stateful sessions and 2026-07-28 continuations live in one pod's memory. With more than one replica, each client must keep reaching the same pod.
+- **OAuth sign-ins** are kept in `SUPERGATEWAY_TOKEN_DIR` (`/var/lib/supergateway/oauth` in the images), so mount a PersistentVolumeClaim at `/var/lib/supergateway` to keep them past the pod. With the pod running as user 1000, set `fsGroup: 1000` so it can write there; the gateway makes `oauth` itself. Replicas share sign-ins only on a `ReadWriteMany` volume. A Secret or read-only volume can't hold tokens: they are rewritten as they refresh.
 
 ### Docker Compose
 
@@ -930,6 +1130,7 @@ docker compose ps   # STATUS turns to "healthy"
 - **The check uses `node`**, which every image has; they have no `curl`, and the Debian ones no `wget`. The double quotes around the script matter: unquoted, YAML reads `r.ok ? 0 : 1` as a mapping.
 - **`--healthCheck server`** makes "healthy" mean the server starts and answers; while it can't, the endpoint answers `503` with the reason and the container turns `unhealthy`. Docker doesn't restart an unhealthy container. It shows in `docker compose ps`, and another service can wait for it with `depends_on: { mcp-fetch: { condition: service_healthy } }`. `restart: unless-stopped` restarts the gateway if it exits.
 - **The key** is read from the file at startup. To rotate it, add the new key on a line of its own, restart, move clients over, then remove the old one.
+- **OAuth sign-ins**, for a remote server with `oauth` in a [config file](#signing-in-to-remote-servers-oauth), survive `docker compose down` and new images with a named volume, `volumes: [supergateway-tokens:/var/lib/supergateway]` on the service and `supergateway-tokens: {}` under a top-level `volumes`. Sign in ahead of time with `docker compose run --rm mcp-fetch login <server> --config <file> --noBrowser`.
 
 ### systemd
 

@@ -66,6 +66,10 @@ test('every field is read as written, and true is all defaults', () => {
     },
   )
   assert.deepEqual(read(true).block, { settings: {}, problems: [] })
+  assert.deepEqual(read({}), {
+    block: { settings: {}, problems: [] },
+    warnings: [],
+  })
   assert.equal(read(false).block, false)
 })
 

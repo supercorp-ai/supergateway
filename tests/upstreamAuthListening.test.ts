@@ -208,6 +208,8 @@ for (const stateful of [false, true])
         { jsonrpc: '2.0', method: 'notifications/roots/list_changed' },
         session,
       )
+      // An answer to a server's request is dropped the same way.
+      await rpc(url, { jsonrpc: '2.0', id: 'asked', result: {} }, session)
       const after = await rpc(
         url,
         {
@@ -224,7 +226,10 @@ for (const stateful of [false, true])
         'loginFailed',
       )
       if (stateful)
-        assert.match(setup.lines.join('\n'), /not sent to the upstream:/)
+        assert.equal(
+          setup.lines.join('\n').match(/not sent to the upstream:/g)?.length,
+          2,
+        )
     },
   )
 

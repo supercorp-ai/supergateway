@@ -1,9 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { givenOptions, parseCli } from '../src/cli.js'
+import { givenOptions, parseCli, unknownArguments } from '../src/cli.js'
 import { authFromCli } from '../src/config/cliAuth.js'
 import { printableConfig } from '../src/config/cliConfig.js'
+import { loadConfig } from '../src/config/configFile.js'
 import { resolveInvocation, type Sources } from '../src/invocation.js'
 
 // The command line's `oauth` and `jwt`: `--oauth<Field>` and `--jwt<Field>`,
@@ -159,22 +160,19 @@ test('--oauth alone is "oauth": {}; false, or a local server, has none, and says
 
   assert.deepEqual(read([...remote, '--no-oauth']), { warnings: [] })
   assert.deepEqual(
-    read([...remote, '--oauth=false', '--oauthScopes', 'a', '--deviceCode']),
+    read([...remote, '--oauth=false', '--oauthScopes', 'a', '--oauthGrant=x']),
     {
       warnings: [
+        'Ignored --oauthGrant: --oauth is false',
         'Ignored --oauthScopes: --oauth is false',
-        'Ignored --deviceCode: --oauth is false',
       ],
     },
   )
-  // A shorthand says how to sign in; alone it signs in to nothing.
-  assert.deepEqual(read([...remote, '--noBrowser', '--deviceCode=false']), {
-    warnings: ['Ignored --noBrowser: it says how to sign in with --oauth'],
-  })
+  // On a local server, the flag given is named.
   const local = ['--stdio', 'node server.js', '--oauthClientId', 'gw']
   assert.deepEqual(read(local), {
     warnings: [
-      'Ignored --oauth: it signs in to a remote server (--sse or --streamableHttp); a local one has none to sign in to',
+      'Ignored --oauthClientId: it signs in to a remote server (--sse or --streamableHttp); a local one has none to sign in to',
     ],
   })
   // The gateway's own --jwt is kept: it is not a sign-in to the server.
@@ -189,9 +187,9 @@ test('--oauth alone is "oauth": {}; false, or a local server, has none, and says
   assert.equal(guarded.oauth, undefined)
   assert.equal(guarded.jwt?.issuer, 'https://idp.example')
   assert.deepEqual(guarded.warnings, [
-    'Ignored --oauth: it signs in to a remote server (--sse or --streamableHttp); a local one has none to sign in to',
+    'Ignored --oauthClientId: it signs in to a remote server (--sse or --streamableHttp); a local one has none to sign in to',
   ])
-  const resolved = resolve(local)
+  const resolved = resolve(['--stdio', 'node server.js', '--oauth'])
   assert.ok('run' in resolved && 'argv' in resolved.run)
   assert.equal(resolved.run.argv.signIn, undefined)
   assert.deepEqual(resolved.warnings, [
@@ -199,28 +197,13 @@ test('--oauth alone is "oauth": {}; false, or a local server, has none, and says
   ])
 })
 
-test('--noBrowser and --deviceCode are loginMethod "print" and "device"; two ways at once fail the login', () => {
-  const sse = ['--sse', 'https://mcp.example/sse', '--oauth']
-  const print = read([...sse, '--noBrowser'])
+test('--oauthLoginMethod print opens nothing; it is printed as given', () => {
+  const sse = ['--sse', 'https://mcp.example/sse']
+  const print = read([...sse, '--oauthLoginMethod', 'print'])
   assert.ok(!('error' in print))
   assert.deepEqual(print.oauthAsWritten, { loginMethod: 'print' })
+  assert.deepEqual(print.oauth!.settings, { loginMethod: 'print' })
   assert.equal(print.oauth!.server, 'https://mcp.example/sse')
-  const device = read([...sse, '--device-code'])
-  assert.ok(!('error' in device))
-  assert.deepEqual(device.oauth!.settings, { loginMethod: 'device' })
-  for (const [args, ways] of [
-    [['--noBrowser', '--deviceCode'], '--noBrowser and --deviceCode'],
-    [
-      ['--oauthLoginMethod', 'browser', '--noBrowser'],
-      '--oauthLoginMethod and --noBrowser',
-    ],
-  ] as const) {
-    const both = read([...sse, ...args])
-    assert.ok(!('error' in both))
-    assert.deepEqual(both.oauth!.problems, [
-      `${ways} are two ways to sign in: give one`,
-    ])
-  }
 })
 
 test("what is wrong with --oauth is the login's failure, never the start's", () => {
@@ -235,12 +218,38 @@ test("what is wrong with --oauth is the login's failure, never the start's", () 
   ]
   const auth = read(args)
   assert.ok(!('error' in auth))
+  // Named by the flags they came from.
   assert.deepEqual(auth.oauth!.problems, [
-    'oauth.clientId must be a string',
-    'oauth.loginMethod must be one of "auto", "browser", "print", "paste", "device", "hosted"',
-    'oauth.callbackPort must be a port, 0 to 65535',
+    '--oauthClientId must be a string',
+    '--oauthLoginMethod must be one of "auto", "browser", "print", "paste", "device", "hosted"',
+    '--oauthCallbackPort must be a port, 0 to 65535',
   ])
   assert.ok('run' in resolve(args))
+  // A number yargs could not read is printed so that the file fails as the
+  // run does, not as null.
+  const { oauth } = printed(args).mcpServers.default as {
+    oauth: Record<string, unknown>
+  }
+  assert.equal(oauth.callbackPort, 'NaN')
+  assert.equal(oauth.loginMethod, 'carrier-pigeon')
+  const back = loadConfig('p.json', JSON.stringify(printed(args)), {})
+  assert.ok('config' in back, JSON.stringify(back))
+  assert.equal(back.config.entries[0].oauth!.problems.length, 3)
+  // A problem of several settings names them as a file does.
+  assert.deepEqual(
+    read([
+      ...remote,
+      '--oauthGrant',
+      'client_credentials',
+      '--oauthLoginMethod',
+      'device',
+    ]).oauth!.problems,
+    [
+      '"grant": "client_credentials" needs issuer or tokenUrl, so its credentials go only to the server meant',
+      '"grant": "client_credentials" needs clientId, and clientSecret or clientPrivateKey',
+      '"grant": "client_credentials" has no one to sign in: leave loginMethod out',
+    ],
+  )
 })
 
 test('a resource of "false" names none, as false does in a file', () => {
@@ -272,12 +281,11 @@ test('the client secret comes from SUPERGATEWAY_OAUTH_CLIENT_SECRET(_FILE) unles
   })
   assert.ok(!('error' in flag))
   assert.deepEqual(flag.oauth!.settings, { clientSecret: 'given' })
+  // Either flag for the secret leaves both of the environment's alone.
   const file = read([...remote, '--oauthClientSecretFile', '/mine'], env)
   assert.ok(!('error' in file))
-  assert.deepEqual(file.oauth!.settings, {
-    clientSecretFile: '/mine',
-    clientSecret: 's3cret',
-  })
+  assert.deepEqual(file.oauth!.settings, { clientSecretFile: '/mine' })
+  assert.deepEqual(file.oauth!.problems, [])
   // Without --oauth, the environment turns nothing on.
   assert.deepEqual(read(remote, env), { warnings: [] })
   // Printed redacted, as any secret is.
@@ -481,4 +489,56 @@ test('the command line warns that --oauthClientSecret is in the process list; a 
   ])
   assert.equal(file.code, 0, file.stderr)
   assert.equal(file.stderr, '')
+})
+
+test('beside --config, an --oauth or --jwt flag is ignored, as it was before there were any, and said where it goes', () => {
+  const config = JSON.stringify({
+    mcpServers: { r: { type: 'streamableHttp', url: 'https://r.example/mcp' } },
+  })
+  const fromFile = (args: string[]) =>
+    resolveInvocation(args, parseCli(args), {
+      env: {},
+      readFile: () => config,
+    })
+  const where = (field: string) =>
+    `Set ${field} in f.json, on a server or at the top level`
+  for (const [flags, field] of [
+    [['--oauth'], '"oauth": {}'],
+    [['--oauthLoginMethod', 'print'], '"oauth": {"loginMethod": ...}'],
+    [['--oauthClientId', 'gw'], '"oauth": {"clientId": ...}'],
+    [['--jwtIssuer', 'https://id.test'], '"jwt": {"issuer": ...}'],
+  ] as const) {
+    const resolved = fromFile(['--config', 'f.json', ...flags])
+    assert.ok('run' in resolved, JSON.stringify(resolved))
+    assert.deepEqual(resolved.warnings, [
+      `Ignored ${flags[0]}: it can't be combined with --config. ${where(field)}`,
+    ])
+    assert.equal(resolved.run.argv?.signIn, undefined)
+    assert.equal(resolved.run.argv?.jwt, undefined)
+  }
+  // A server flag is still refused, and --tokenDir is the gateway's.
+  assert.ok('error' in fromFile(['--config', 'f.json', '--stateful']))
+  const kept = fromFile(['--config', 'f.json', '--tokenDir', '/kept'])
+  assert.ok('run' in kept)
+  assert.deepEqual(kept.warnings, [])
+})
+
+test('an empty --tokenDir is refused, as an empty "tokenDir" in a file is', () => {
+  for (const args of [
+    [...remote, '--oauth', '--tokenDir='],
+    [...remote, '--tokenDir', ''],
+    ['--config', 'f.json', '--tokenDir='],
+  ])
+    assert.deepEqual(resolve(args), {
+      warnings: [],
+      error: 'Error: --tokenDir: Expected a non-empty string',
+    })
+})
+
+test('--oauth takes no value: one after it is warned about, as after any switch', () => {
+  const args = [...remote, '--oauth', 'yes']
+  assert.deepEqual(unknownArguments(args, parseCli(args)), [
+    'Ignored unexpected argument yes (an --stdio command with spaces must be quoted)',
+  ])
+  assert.deepEqual(read(args).oauthAsWritten, {})
 })

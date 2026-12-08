@@ -9,7 +9,12 @@ import {
   readOAuth,
   type OAuthBlock,
 } from './config/oauthSettings.js'
-import { OAUTH_FLAGS, oauthWritten } from './config/cliAuth.js'
+import {
+  flagProblems,
+  OAUTH_FLAGS,
+  oauthWritten,
+  VISIBLE_SECRET,
+} from './config/cliAuth.js'
 import { parseCli } from './cli.js'
 import { parseLoginArguments, unknownLoginOptions } from './loginArguments.js'
 import { headers as headersOf } from './lib/headers.js'
@@ -88,7 +93,7 @@ top-level "oauth" settings, if a file is given, else with the gateway's
 --oauth<Field> flags (see supergateway --help), given as the gateway is.
 
   --noBrowser   open nothing: print the address, and read back the one the
-                browser ends at from a terminal, if there is one
+                browser ends at (needs a terminal)
   --deviceCode  sign in with a code entered on the server's own page
   --tokenDir    where logins are kept (default: as the gateway's)
   --prune       logout: remove the logins of every server not in the file
@@ -133,33 +138,35 @@ export async function runLoginCommand(
       ? `--${loginOnly[0]} is for login`
       : logoutOnly.length
         ? `--${logoutOnly[0]} is for logout`
-        : oauthFlags.length && parsed.config !== undefined
-          ? `--${oauthFlags[0]} is for a URL signed in to without --config: set "oauth" in the file instead`
-          : oauthFlags.length && someone
-            ? `--${oauthFlags[0]} is for the gateway's own logins: not with --user or --principal`
-            : user !== undefined && parsed.principal !== undefined
-              ? '--user and --principal name one user: give one'
-              : user !== undefined &&
-                  (user.length !== 2 || user.some((one) => one === ''))
-                ? "--user takes the issuer of the user's access tokens, then their subject"
-                : parsed.principal !== undefined &&
-                    !USER_ID.test(parsed.principal as string)
-                  ? '--principal takes a user\'s id, as hooks are given it ("user:" and 64 hex digits); without --user or --principal, logout removes the gateway\'s own logins'
-                  : someone && parsed.prune
-                    ? "--prune is for the gateway's own logins: not with --user or --principal"
-                    : parsed.all && !someone
-                      ? "--all is for one user's logins: with --user or --principal"
-                      : parsed.all && targets.length
-                        ? "--all removes the user's logins of every server: name none"
-                        : parsed.prune
-                          ? targets.length
-                            ? '--prune removes the logins of every server not in the file: name none'
-                            : parsed.config === undefined
-                              ? '--prune needs --config'
+        : parsed.tokenDir === ''
+          ? '--tokenDir: Expected a non-empty string'
+          : oauthFlags.length && parsed.config !== undefined
+            ? `--${oauthFlags[0]} is for a URL signed in to without --config: set "oauth" in the file instead`
+            : oauthFlags.length && someone
+              ? `--${oauthFlags[0]} is for the gateway's own logins: not with --user or --principal`
+              : user !== undefined && parsed.principal !== undefined
+                ? '--user and --principal name one user: give one'
+                : user !== undefined &&
+                    (user.length !== 2 || user.some((one) => one === ''))
+                  ? "--user takes the issuer of the user's access tokens, then their subject"
+                  : parsed.principal !== undefined &&
+                      !USER_ID.test(parsed.principal as string)
+                    ? '--principal takes a user\'s id, as hooks are given it ("user:" and 64 hex digits); without --user or --principal, logout removes the gateway\'s own logins'
+                    : someone && parsed.prune
+                      ? "--prune is for the gateway's own logins: not with --user or --principal"
+                      : parsed.all && !someone
+                        ? "--all is for one user's logins: with --user or --principal"
+                        : parsed.all && targets.length
+                          ? "--all removes the user's logins of every server: name none"
+                          : parsed.prune
+                            ? targets.length
+                              ? '--prune removes the logins of every server not in the file: name none'
+                              : parsed.config === undefined
+                                ? '--prune needs --config'
+                                : undefined
+                            : targets.length !== 1 && !parsed.all
+                              ? `${command} takes one server: its name in --config, or its URL`
                               : undefined
-                          : targets.length !== 1 && !parsed.all
-                            ? `${command} takes one server: its name in --config, or its URL`
-                            : undefined
   if (problem) {
     say(`Error: ${problem}\n\n${USAGE}`)
     return EXIT.failed
@@ -208,10 +215,16 @@ export async function runLoginCommand(
     return logoutUser(storage, principal, undefined, say, io.signal)
   // A URL's sign-in, as a gateway run with these flags has it.
   const flags = oauthWritten(parsed, new Set(oauthFlags), io.env)
+  if (oauthFlags.includes('oauthClientSecret'))
+    say(`Warning: ${VISIBLE_SECRET}`)
   for (const warning of flags.warnings) say(`Warning: ${warning}`)
-  const flagged =
+  const merged =
     flags.written &&
     mergeOAuth(undefined, readOAuth(flags.written, ['oauth'], []), ['oauth'])
+  const flagged = merged && {
+    ...merged,
+    problems: flagProblems(merged.problems),
+  }
   const target = targetOf(
     targets[0],
     config,
@@ -260,7 +273,7 @@ export async function runLoginCommand(
       return EXIT.done
     }
     const terminal = io.stdin.isTTY === true
-    const method = methodOf(parsed, oauth, terminal)
+    const method = methodOf(parsed, oauth)
     if (!terminal && needsTerminal(method, oauth)) {
       say(
         `Error: signing in to ${oauth.server} this way needs the address the browser ends at pasted back, and there is no terminal to paste into. Run it in a terminal, or sign in with --deviceCode`,
@@ -418,15 +431,12 @@ const signsIn = (remote: Remote, file: string): Target | { error: string } =>
       }
 
 // How the user signs in: as the command line says, else as configured.
-// `--noBrowser` opens nothing, as it does for the gateway (`print`), and
-// reads the address back too where there is a terminal to paste into.
 function methodOf(
   parsed: Record<string, unknown>,
   oauth: EntryOAuth,
-  terminal: boolean,
 ): LoginMethod {
   if (parsed.deviceCode) return 'device'
-  if (parsed.noBrowser) return terminal ? 'paste' : 'print'
+  if (parsed.noBrowser) return 'paste'
   const configured = oauth.settings.loginMethod
   return configured === 'device' ||
     configured === 'paste' ||

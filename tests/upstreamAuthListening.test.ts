@@ -127,7 +127,7 @@ const errorOf = (message: Record<string, unknown>) =>
   }
 
 test(
-  'the command line flags sign in as a file does: --oauth<Field>, --deviceCode and --tokenDir, the server named by its URL',
+  'the command line flags sign in as a file does: --oauth<Field> and --tokenDir, the server named by its URL',
   options,
   async (t) => {
     const setup = await setUp(t)
@@ -142,7 +142,7 @@ test(
         tokenDir: setup.tokens,
         oauthClientId: 'gw',
         oauthLoginWait: 2000,
-        deviceCode: true,
+        oauthLoginMethod: 'device',
       },
       {
         logger: { info: record, error: record },

@@ -154,7 +154,7 @@ export const cli = (args: string[]) =>
     .option('config', {
       type: 'string',
       description:
-        'Read servers and settings from a JSON or JSONC file. It uses "mcpServers" like Claude Desktop, so one of those files works as-is. Gateway-wide flags (--port, --host, --logLevel, --logFormat, --exitWithProcess, --healthEndpoint, --apiKey, --apiKeyFile) override it.',
+        'Read servers and settings from a JSON or JSONC file. It uses "mcpServers" like Claude Desktop, so one of those files works as-is. Gateway-wide flags (--port, --host, --logLevel, --logFormat, --exitWithProcess, --healthEndpoint, --apiKey, --apiKeyFile, --tokenDir) override it.',
     })
     .option('printConfig', {
       type: 'boolean',
@@ -292,16 +292,6 @@ export const cli = (args: string[]) =>
       type: 'string',
       description:
         'Where OAuth logins are kept: SUPERGATEWAY_TOKEN_DIR unless set, else a directory in your user config. Also beside --config',
-    })
-    .option('noBrowser', {
-      type: 'boolean',
-      description:
-        'OAuth: open no browser to sign in; print the address. As --oauthLoginMethod print',
-    })
-    .option('deviceCode', {
-      type: 'boolean',
-      description:
-        "OAuth: sign in with a code entered on the server's own page. As --oauthLoginMethod device",
     })
     .option('jwtIssuer', {
       type: 'string',

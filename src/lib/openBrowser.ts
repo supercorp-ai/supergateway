@@ -4,8 +4,19 @@ import {
   type SpawnOptions,
 } from 'node:child_process'
 
+// The environment the opener gets: the gateway's, less the client secret.
+const openerEnv = (env: NodeJS.ProcessEnv) =>
+  Object.fromEntries(
+    Object.entries(env).filter(
+      ([name]) =>
+        name !== 'SUPERGATEWAY_OAUTH_CLIENT_SECRET' &&
+        name !== 'SUPERGATEWAY_OAUTH_CLIENT_SECRET_FILE',
+    ),
+  )
+
 export interface OpenBrowserOptions {
   platform?: NodeJS.Platform
+  env?: NodeJS.ProcessEnv
   spawn?: (
     command: string,
     args: string[],
@@ -23,6 +34,8 @@ export interface OpenBrowserOptions {
  *   scheme, and an opener runs whatever handles it.
  * - The opener's output is ignored, so a terminal browser cannot take over
  *   the terminal (or the stdio of the MCP protocol).
+ * - The OAuth client secret given in the environment is not passed on: the
+ *   browser has no use for it.
  */
 export function openBrowser(
   url: string,
@@ -47,6 +60,7 @@ export function openBrowser(
         // Not ended with the gateway, nor tied to its console.
         detached: platform !== 'win32',
         windowsHide: true,
+        env: openerEnv(options.env ?? process.env),
       })
     } catch {
       return resolve(false)

@@ -26,8 +26,8 @@ import {
 import {
   authFromCli,
   JWT_FLAGS,
-  LOGIN_METHOD_FLAGS,
   OAUTH_FLAGS,
+  VISIBLE_SECRET,
 } from './config/cliAuth.js'
 import { readFileSync } from 'node:fs'
 import { CONNECT_PATH, routeConflict } from './lib/serve.js'
@@ -65,8 +65,6 @@ const settingOf = (flag: string) =>
 // Where an `oauth` or `jwt` flag's setting is in a file, if it is one.
 function fieldOf(flag: string) {
   if (flag === 'oauth') return '"oauth": {}'
-  if (flag in LOGIN_METHOD_FLAGS)
-    return `"oauth": {"loginMethod": "${LOGIN_METHOD_FLAGS[flag as keyof typeof LOGIN_METHOD_FLAGS]}"}`
   if (flag in OAUTH_FLAGS)
     return `"oauth": {"${OAUTH_FLAGS[flag as keyof typeof OAUTH_FLAGS]}": ...}`
   if (flag in JWT_FLAGS)
@@ -246,16 +244,33 @@ export function resolveInvocation(
   sources: Sources,
 ): Resolution {
   const given = givenOptions(args)
+  // As a file's "tokenDir": "" is refused, not the current directory.
+  if (cli.tokenDir === '')
+    return {
+      warnings: [],
+      error: 'Error: --tokenDir: Expected a non-empty string',
+    }
   if (!cli.config) return withoutConfig(cli, given, sources.env)
   const file = cli.config
-  const beside = entryFlagBesideConfig(given)
+  // The `oauth` and `jwt` flags are new: beside --config they are ignored,
+  // as they were before there were any, and said where they go.
+  const auth = [...given].filter((flag) => fieldOf(flag) !== undefined)
+  const beside = entryFlagBesideConfig(
+    new Set([...given].filter((flag) => !auth.includes(flag))),
+  )
   if (beside !== undefined)
     return {
       warnings: [],
       error: `Error: --${beside} can't be combined with --config. ${besideHint(beside, file)}`,
     }
   const read = readConfigFile(file, sources)
-  const { warnings } = read
+  const warnings = [
+    ...auth.map(
+      (flag) =>
+        `Ignored --${flag}: it can't be combined with --config. ${besideHint(flag, file)}`,
+    ),
+    ...read.warnings,
+  ]
   if ('error' in read) return { warnings, error: read.error }
   const overridden = overrideFromCli(read.config, cli, given)
   const { config, notes } = overridden
@@ -292,9 +307,7 @@ export function invocation(
   const resolved = resolveInvocation(args, cli, fileSources)
   // A library's flags are in no process list.
   if (givenOptions(args).has('oauthClientSecret'))
-    resolved.warnings.unshift(
-      '--oauthClientSecret is visible to everyone on this machine in the process list: set SUPERGATEWAY_OAUTH_CLIENT_SECRET or --oauthClientSecretFile instead',
-    )
+    resolved.warnings.unshift(VISIBLE_SECRET)
   for (const warning of resolved.warnings) logger.error(`Warning: ${warning}`)
   if ('error' in resolved) exitWithError(logger, resolved.error)
   if ('print' in resolved) printAndExit(printableConfig(resolved.print))

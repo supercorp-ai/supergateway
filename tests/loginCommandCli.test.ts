@@ -101,22 +101,26 @@ const said = async (child: Child, text: RegExp) => {
 
 test('a login that needs a terminal exits 3 when there is none', async (t) => {
   const setup = await setUp(t)
-  const login = cli(t, [
-    'login',
-    `${setup.mcp.origin}/mcp`,
-    '--tokenDir',
-    setup.tokens,
-    '--oauthClientId',
-    'gw',
-    '--oauthLoginMethod',
-    'paste',
-  ])
-  assert.equal(await login.exited, 3)
-  assert.match(login.stderr(), /there is no terminal to paste into/)
+  for (const args of [
+    ['remote', '--config', setup.config, '--noBrowser'],
+    [
+      `${setup.mcp.origin}/mcp`,
+      '--tokenDir',
+      setup.tokens,
+      '--oauthClientId',
+      'gw',
+      '--oauthLoginMethod',
+      'paste',
+    ],
+  ]) {
+    const login = cli(t, ['login', ...args])
+    assert.equal(await login.exited, 3)
+    assert.match(login.stderr(), /there is no terminal to paste into/)
+  }
   assert.equal(setup.as.requests.length, 0)
 })
 
-test('without a browser or a terminal, a login prints the address and waits for the browser to come back', async (t) => {
+test('a login that prints, with no terminal, prints the address and waits for the browser to come back', async (t) => {
   const setup = await setUp(t)
   const login = cli(t, [
     'login',
@@ -125,7 +129,8 @@ test('without a browser or a terminal, a login prints the address and waits for 
     setup.tokens,
     '--oauthClientId',
     'gw',
-    '--noBrowser',
+    '--oauthLoginMethod',
+    'print',
   ])
   await said(login, /: open http\S+\n/)
   const address = /: open (http\S+)/.exec(login.stderr())![1]

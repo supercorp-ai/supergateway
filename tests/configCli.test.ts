@@ -1,6 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { givenOptions, parseCli, toolRenamesOf } from '../src/cli.js'
+import {
+  givenOptions,
+  parseCli,
+  toolRenamesOf,
+  unknownArguments,
+} from '../src/cli.js'
 import {
   GATEWAY_FLAGS,
   cliForEntry,
@@ -55,12 +60,18 @@ test('givenOptions: the declared options typed, by the name yargs files them', (
     new Set(['stdio', 'port', 'logLevel', 'stateful']),
   )
   assert.deepEqual(givenOptions([]), new Set())
-  // `--no-x` is `x` negated, as yargs reads it, never an option `noX`.
+  // `--no-oauth` is `--oauth` negated; `--no-browser` is nothing the
+  // gateway declares, and warned about as on 4.4.0.
+  assert.deepEqual(givenOptions(['--no-oauth']), new Set(['oauth']))
   assert.deepEqual(givenOptions(['--no-browser']), new Set())
-  assert.deepEqual(
-    givenOptions(['--noBrowser', '--no-oauth']),
-    new Set(['noBrowser', 'oauth']),
-  )
+  for (const [args, warning] of [
+    [['--stdio', 'x', '--no-browser'], '--no-browser'],
+    [['--stdio', 'x', '--noBrowser'], '--noBrowser'],
+    [['--stdio', 'x', '--deviceCode'], '--deviceCode'],
+  ] as const)
+    assert.deepEqual(unknownArguments([...args], parseCli([...args])), [
+      `Ignored unknown option ${warning} (see --help)`,
+    ])
   assert.deepEqual(
     givenOptions(['--config', 'c.json', '--printConfig', '--check-config']),
     new Set(['config', 'printConfig', 'checkConfig']),
@@ -112,8 +123,6 @@ test('entryFlagBesideConfig: a server or URL flag beside --config is named', () 
     // One server's sign-in, and the tokens its clients present.
     'oauth',
     'oauthClientId',
-    'noBrowser',
-    'deviceCode',
     'jwtIssuer',
   ])
     assert.equal(

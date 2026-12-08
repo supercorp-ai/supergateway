@@ -249,17 +249,16 @@ test('login without a browser reads back the address the browser ended at, from 
   assert.ok(await grantOf(setup))
 })
 
-test('without a browser and with no terminal, login opens nothing and waits for the browser to come back', async (t) => {
+test('--noBrowser reads the address back, so with no terminal it exits 3 at once; a login configured to print waits for the browser', async (t) => {
   const setup = await setUp(t)
-  const one = run(['login', 'remote', '--config', setup.config, '--no-browser'])
-  await until(one, /open http\S+\n/)
-  // Nothing to paste into: only the address is said.
-  assert.doesNotMatch(one.said(), /paste/)
-  await browse(/open (http\S+)/.exec(one.said())![1])
-  assert.equal(await one.code, EXIT.done, one.said())
-  assert.equal(one.opened.length, 0)
-  assert.ok(await grantOf(setup))
-  // As configured, the same.
+  for (const flag of ['--noBrowser', '--no-browser']) {
+    const one = run(['login', 'remote', '--config', setup.config, flag])
+    assert.equal(await one.code, EXIT.needsTerminal, one.said())
+    assert.match(one.said(), /there is no terminal to paste into/)
+    assert.equal(one.opened.length, 0)
+  }
+  assert.equal(await grantOf(setup), undefined)
+  // Configured to print: nothing opened, nothing read back, terminal or not.
   writeFileSync(
     setup.config,
     JSON.stringify({
@@ -273,14 +272,13 @@ test('without a browser and with no terminal, login opens nothing and waits for 
       },
     }),
   )
-  const two = run(['login', 'remote', '--config', setup.config], {
-    terminal: true,
-  })
+  const two = run(['login', 'remote', '--config', setup.config])
   await until(two, /open http\S+\n/)
   assert.doesNotMatch(two.said(), /paste/)
   await browse(/open (http\S+)/.exec(two.said())![1])
   assert.equal(await two.code, EXIT.done, two.said())
   assert.equal(two.opened.length, 0)
+  assert.ok(await grantOf(setup))
 })
 
 test('a login that needs an address pasted back, with no terminal, exits 3 having done nothing', async (t) => {
@@ -392,6 +390,39 @@ test("a URL without a file is signed in to with the gateway's --oauth flags, so 
     /^Warning: Ignored --oauthClientId: --oauth is false\n/,
   )
   assert.match((await grantOf(setup))!.clientId, /^dyn-/)
+  // A secret on the command line is in the process list, and said to be.
+  const visible = run([
+    'login',
+    url,
+    '--tokenDir',
+    setup.tokens,
+    '--oauthClientId',
+    'svc',
+    '--oauthClientSecret',
+    's3cret',
+    '--oauthGrant',
+    'client_credentials',
+    '--oauthIssuer',
+    setup.as.issuer,
+  ])
+  assert.equal(await visible.code, EXIT.done, visible.said())
+  assert.match(
+    visible.said(),
+    /^Warning: --oauthClientSecret is visible to everyone on this machine in the process list: set SUPERGATEWAY_OAUTH_CLIENT_SECRET or --oauthClientSecretFile instead\n/,
+  )
+  assert.ok(!visible.said().includes('s3cret'))
+  // What is wrong with a flag is said by its name.
+  const wrong = run([
+    'login',
+    url,
+    '--tokenDir',
+    setup.tokens,
+    '--oauthCallbackPort',
+    'x',
+  ])
+  assert.equal(await wrong.code, EXIT.failed, wrong.said())
+  assert.match(wrong.said(), /--oauthCallbackPort must be a port/)
+  assert.doesNotMatch(wrong.said(), /oauth\.callbackPort/)
 })
 
 test('a login the user turns down exits 4; one the server refuses, 4; one it cannot answer, 75', async (t) => {
@@ -611,6 +642,7 @@ test('what the command line gets wrong is said with how to use it', async (t) =>
     [['logout'], 'logout takes one server: its name in --config, or its URL'],
     [['login', 'a', '--nope'], 'Unknown option --nope'],
     [['login', 'a', '--oauthFoo', 'x'], 'Unknown option --oauthFoo'],
+    [['login', 'a', '--tokenDir='], '--tokenDir: Expected a non-empty string'],
     [
       ['login', 'a', '--config', 'f', '--oauthClientId', 'x'],
       '--oauthClientId is for a URL signed in to without --config: set "oauth" in the file instead',

@@ -75,8 +75,6 @@ export const LIBRARY_FLAGS = [
   'oauthLoginWait',
   'oauthTokenSharing',
   'tokenDir',
-  'noBrowser',
-  'deviceCode',
   'jwtIssuer',
   'jwtAudience',
   'jwtJwksUrl',

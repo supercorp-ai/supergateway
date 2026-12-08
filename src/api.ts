@@ -123,9 +123,6 @@ export interface SupergatewayFlags {
   oauthTokenSharing?: string
   /** `--tokenDir`: where OAuth logins are kept. */
   tokenDir?: string
-  /** Shorthands for `oauthLoginMethod`: "print" and "device". */
-  noBrowser?: boolean
-  deviceCode?: boolean
   /** `--jwt<Field>` for a field of `jwt` (see `SupergatewayJwtConfig`). */
   jwtIssuer?: string
   jwtAudience?: string

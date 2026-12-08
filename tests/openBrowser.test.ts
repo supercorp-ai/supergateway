@@ -58,6 +58,24 @@ test('each system opens the URL with its own opener, as one argument, without a 
   }
 })
 
+test('the opener gets the environment without the OAuth client secret', async () => {
+  const { calls, spawn } = opener('spawn')
+  await openBrowser(URL_, {
+    spawn,
+    env: {
+      PATH: '/usr/bin',
+      DISPLAY: ':0',
+      SUPERGATEWAY_OAUTH_CLIENT_SECRET: 's3cret',
+      SUPERGATEWAY_OAUTH_CLIENT_SECRET_FILE: '/run/secret',
+    },
+  })
+  assert.deepEqual(calls[0].options.env, { PATH: '/usr/bin', DISPLAY: ':0' })
+  // Without one given, the gateway's own.
+  const own = opener('spawn')
+  await openBrowser(URL_, { spawn: own.spawn })
+  assert.equal(own.calls[0].options.env?.PATH, process.env.PATH)
+})
+
 test('without an opener, or one that cannot start, it says so instead of throwing', async () => {
   assert.equal(
     await openBrowser(URL_, {

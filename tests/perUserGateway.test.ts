@@ -28,7 +28,7 @@ import { Browser } from './helpers/browser.js'
 import { launchGateway, unusedPort } from './helpers/gateway-process.js'
 // The library's own copy, which the gateway started here keeps its users'
 // views in.
-import { keepUserViews } from '../dist/lib/userViews.js'
+import { keepUserViews, userViews } from '../dist/lib/userViews.js'
 
 // Each user's own account at a remote server (`tokenSharing: "user"`), end
 // to end: the gateway (the built library) lets users in with `jwt`, sends
@@ -479,8 +479,9 @@ const modernRequest = async (
   params: Record<string, unknown>,
   name: string,
   more: Record<string, string> = {},
+  path = '',
 ) => {
-  const res = await fetch(`${setup.local}/mcp`, {
+  const res = await fetch(`${setup.local}${path}/mcp`, {
     method: 'POST',
     headers: {
       ...(token && { authorization: `Bearer ${token}` }),
@@ -554,6 +555,8 @@ test(
     assert.deepEqual(his.message.result, {
       content: [{ type: 'text', text: 'bob@up' }],
     })
+    // Whether it speaks the version was asked as each, not taken from hers.
+    assert.deepEqual(setup.mcp.discovers, ['alice@up', 'bob@up'])
     // Carol, with no grant, is relayed no one's: she is sent her own link.
     const hersNot = await modern(setup, carol)
     assert.equal(linkOf(hersNot.message), setup.logins[2].url)
@@ -1066,6 +1069,22 @@ test(
   'combined: a server left out until the user signs in is named, with their link, from the start',
   options,
   async (t) => {
+    // A remote server every user shares, beside: reached as it is.
+    const shared = await startSupergateway({
+      config: {
+        host: '127.0.0.1',
+        port: 0,
+        mcpServers: {
+          files: {
+            command: process.execPath,
+            args: ['tests/helpers/mock-mcp-server.js', 'stdio'],
+            outputTransport: 'streamableHttp',
+            path: '/',
+          },
+        },
+      },
+    })
+    t.after(() => shared.close())
     const setup = await setUp(t, (mcp) => ({
       path: '/',
       outputTransport: 'streamableHttp',
@@ -1074,6 +1093,11 @@ test(
         local: {
           command: process.execPath,
           args: ['tests/helpers/mock-mcp-server.js', 'stdio'],
+        },
+        shared: {
+          url: `http://127.0.0.1:${shared.port}/mcp`,
+          type: 'streamableHttp',
+          toolPrefix: 'shared_',
         },
         up: {
           url: `${mcp.origin}/mcp`,
@@ -1102,9 +1126,14 @@ test(
     assert.equal(called.error.code, -32042, JSON.stringify(called))
     assert.equal(called.error.data.elicitations[0].url, link)
     assert.equal(called.error.data.supergateway.server, 'remote/up')
-    // The local server's tools are its own as ever.
+    // The other servers' tools are their own as ever.
     const listed = await ask('tools/list')
     assert.ok(listed.result.tools.length > 0)
+    assert.ok(
+      listed.result.tools.some((tool: { name: string }) =>
+        tool.name.startsWith('shared_'),
+      ),
+    )
     assert.ok(
       listed.result.tools.every(
         (tool: { name: string }) => !tool.name.startsWith('up_'),
@@ -1257,19 +1286,28 @@ test(
       client_id: 'reporting-job',
       aud: `${BASE}/mcp`,
     })
+    const atBoth = await setup.idp.mint({
+      sub: 'reporting-job',
+      client_id: 'reporting-job',
+      aud: `${BASE}/both/mcp`,
+    })
+    // No user's view is made for it, as for no user.
+    const users = userViews().size
     for (const told of [
       await whoami(setup, 'stateless', service),
       (await modern(setup, service)).message,
-      await whoami(
-        setup,
-        'stateless',
-        await setup.idp.mint({
-          sub: 'reporting-job',
-          client_id: 'reporting-job',
-          aud: `${BASE}/both/mcp`,
-        }),
-        '/both',
-      ),
+      await whoami(setup, 'stateless', atBoth, '/both'),
+      (
+        await modernRequest(
+          setup,
+          atBoth,
+          'tools/call',
+          { name: 'whoami', arguments: {} },
+          'whoami',
+          {},
+          '/both',
+        )
+      ).message,
     ]) {
       const denial = (told.error?.data ?? assert.fail(JSON.stringify(told)))
         .supergateway
@@ -1281,6 +1319,7 @@ test(
       assert.equal(denial.url, undefined)
     }
     assert.deepEqual(setup.logins, [])
+    assert.equal(userViews().size, users)
     // A user is sent their link, though no server of it started for them.
     const alice = await setup.tokenOf('alice', `${BASE}/both/mcp`)
     assert.equal(

@@ -578,13 +578,49 @@ test('links and sign-ins expire', async (t) => {
   const expired = await setup.browser.request(link.url)
   assert.equal(expired.status, 404)
   assert.match(await expired.text(), /This link has expired/)
-  // The next one asked for is new.
-  assert.equal((await setup.connect.link(setup.login())).fresh, true)
+  // The next one asked for is new; the expired one is gone from the store,
+  // looked through for it.
+  const next = await setup.connect.link(setup.login())
+  assert.equal(next.fresh, true)
+  assert.deepEqual(
+    (await storeOf(setup).list('link')).map(({ value }) => value.expiresAt),
+    [next.expiresAt],
+  )
   const answer = await toIssuerAnswer(setup)
   now += LIMITS.flowLife
   const late = await setup.browser.request(answer)
   assert.equal(late.status, 400)
   assert.equal(setup.starts, 0)
+})
+
+test('the oldest link goes, whichever order the store lists them in', async (t) => {
+  let now = Date.now()
+  const setup = await setUp(t, { now: () => now, limits: { links: 2 } })
+  const store = storeOf(setup)
+  const list = store.list.bind(store)
+  for (const order of [
+    <T>(all: T[]) => all,
+    <T>(all: T[]) => [...all].reverse(),
+  ]) {
+    store.list = async (kind, match) => {
+      // Oldest first, then as `order` puts them.
+      const all = await list(kind, match)
+      all.sort(
+        (a, b) =>
+          (a.value as { expiresAt: number }).expiresAt -
+          (b.value as { expiresAt: number }).expiresAt,
+      )
+      return order(all)
+    }
+    const older = await setup.connect.link(setup.login(`old-${now}`))
+    now += 1
+    const newer = await setup.connect.link(setup.login(`new-${now}`))
+    now += 1
+    await setup.connect.link(setup.login(`next-${now}`))
+    now += 1
+    assert.equal((await setup.browser.request(older.url)).status, 404)
+    assert.equal((await setup.browser.request(newer.url)).status, 200)
+  }
 })
 
 test('links, and sign-ins under way, are bounded in all and per user', async (t) => {
@@ -859,7 +895,7 @@ test('an answer for a login that gave up waiting is not taken', async (t) => {
         const answered = setup.connect.answer('up-gone', given.signal)
         answered.catch(() => {})
         given.abort(new Error('timed out'))
-        await assert.rejects(answered, /timed out/)
+        await assert.rejects(promptly(answered), /timed out/)
         return {
           url: `${UPSTREAM}/authorize?state=up-gone`,
           done: answered.then(),
@@ -873,22 +909,20 @@ test('an answer for a login that gave up waiting is not taken', async (t) => {
   // Given up on before it was asked: rejected at once.
   const aborted = new AbortController()
   aborted.abort(new Error('already'))
-  await assert.rejects(setup.connect.answer('s', aborted.signal), /already/)
+  await assert.rejects(
+    promptly(setup.connect.answer('s', aborted.signal)),
+    /already/,
+  )
 })
 
 test('stopping ends every login waiting on the page, and the next is refused', async (t) => {
   const setup = await setUp(t)
   const waiting = setup.connect.answer('s', new AbortController().signal)
   setup.page.close()
-  await assert.rejects(waiting, /The gateway is stopping/)
-  // Refused at once, never left waiting.
+  await assert.rejects(promptly(waiting), /The gateway is stopping/)
+  // The next is refused at once.
   await assert.rejects(
-    Promise.race([
-      setup.connect.answer('t', new AbortController().signal),
-      new Promise((_resolve, reject) =>
-        setTimeout(() => reject(new Error('left waiting')), 1000),
-      ),
-    ]),
+    promptly(setup.connect.answer('t', new AbortController().signal)),
     /The gateway is stopping/,
   )
 })
@@ -1175,6 +1209,18 @@ const intercept = (
 
 const conflict = (record: OAuthRecord) => new OAuthConflictError(record, 0)
 
+// `answer`, or a failure if it is left waiting: a login's wait must end
+// when it is given up on, never be left for the test runner to time out.
+function promptly(answer: Promise<unknown>) {
+  let timer!: NodeJS.Timeout
+  return Promise.race([
+    answer,
+    new Promise((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('left waiting')), 5000)
+    }),
+  ]).finally(() => clearTimeout(timer))
+}
+
 // Up to where the server's authorization server sends the browser back.
 const toServerAnswer = async (setup: Setup) => {
   const proven = await setup.browser.request(await toIssuerAnswer(setup))
@@ -1190,7 +1236,8 @@ test('a link asked for twice at once is made once, and told once', async (t) => 
     setup.connect.link(setup.login()),
   ])
   assert.equal(one.url, two.url)
-  assert.deepEqual([one.fresh, two.fresh], [true, false])
+  // Whichever was made first is told; the other is not.
+  assert.deepEqual([one.fresh, two.fresh].sort(), [false, true])
 })
 
 test('a page serving no server yet, or not the one a link is for, knows no link', async (t) => {
@@ -1523,7 +1570,7 @@ test('a sign-in gone while its login waits for the answer is skipped; the login 
   await store.remove(record, (await read(record))!.generation)
   await looked
   given.abort(new Error('timed out'))
-  await assert.rejects(answered, /timed out/)
+  await assert.rejects(promptly(answered), /timed out/)
 })
 
 test('stopping while the last page waits for the login: it says the login is taking a while', async (t) => {

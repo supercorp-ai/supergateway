@@ -18,6 +18,8 @@ export interface GuardedMcpServer {
   refused: number
   /** Initialize requests let through, over Streamable HTTP. */
   initializes: number
+  /** Who each `server/discover` let through at /modern was from. */
+  discovers: string[]
   close(): Promise<void>
 }
 
@@ -49,6 +51,7 @@ export async function startGuardedMcp(
     origin: '',
     refused: 0,
     initializes: 0,
+    discovers: [],
     close: async () => {},
   }
   const server = createServer((req, res) => {
@@ -78,6 +81,8 @@ export async function startGuardedMcp(
           method: string
           params: { name?: string; arguments?: { text?: string } }
         }
+        if (method === 'server/discover')
+          state.discovers.push(whoami(token) ?? 'nobody')
         const answer =
           method === 'server/discover'
             ? { result: { supportedVersions: ['2026-07-28'] } }

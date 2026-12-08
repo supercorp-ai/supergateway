@@ -148,7 +148,18 @@ test('a remote server’s user view goes past the cap unless its login runs, whe
   assert.notEqual(remoteFor(remote, user('alice')), alice)
   // Ready to send, before its first request: asked, it has no login.
   const carol = remoteFor(remote, user('carol'))
-  remoteFetch(carol, logger)
+  const hers = remoteFetch(carol, logger)
   remoteFor(remote, user('dan'))
   assert.notEqual(remoteFor(remote, user('carol')), carol)
+  // A login of hers running: kept past the cap; once it ends, not.
+  const erin = remoteFor(remote, user('erin'))
+  const its = remoteFetch(erin, logger)
+  let running = true
+  its.busy = () => running
+  remoteFor(remote, user('frank'))
+  assert.equal(remoteFor(remote, user('erin')), erin)
+  running = false
+  remoteFor(remote, user('frank'))
+  assert.notEqual(remoteFor(remote, user('erin')), erin)
+  assert.equal(hers.busy!(), false)
 })

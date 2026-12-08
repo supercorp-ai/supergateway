@@ -155,12 +155,17 @@ export function forClient<S extends ServerSource>(
 
 // A source as `principal` reaches it: itself, unless a remote server of it
 // signs in each user; then the user's view of it, kept with their other
-// views (see UserViews).
+// views (see UserViews). A service is no user: it has none.
 function userSource(
   source: ServerSource,
   principal: Principal | undefined,
 ): ServerSource {
-  if (!principal || !remotesOf(source).some(signsInEachUser)) return source
+  if (
+    !principal ||
+    principal.type === 'service' ||
+    !remotesOf(source).some(signsInEachUser)
+  )
+    return source
   return userViews().of(principal.id, source, () => userView(source, principal))
 }
 
@@ -169,20 +174,18 @@ function userView(source: ServerSource, principal: Principal): ServerSource {
     const upstream = remoteFor(source.upstream, principal)
     return upstream === source.upstream ? source : { ...source, upstream }
   }
-  if (source.combined) {
-    const members = source.combined.members.map((member) =>
-      userView(member, principal),
-    )
-    return members.every((member, i) => member === source.combined!.members[i])
-      ? source
-      : {
-          ...source,
-          combined: {
-            ...source.combined,
-            members: members as typeof source.combined.members,
-          },
-        }
-  }
+  // Servers combined, one of which signs in each user: each member as the
+  // user reaches it, the others as they are.
+  if (source.combined)
+    return {
+      ...source,
+      combined: {
+        ...source.combined,
+        members: source.combined.members.map((member) =>
+          userView(member, principal),
+        ) as typeof source.combined.members,
+      },
+    }
   return source
 }
 

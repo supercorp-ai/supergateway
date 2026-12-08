@@ -99,21 +99,15 @@ export class CombinedModernCatalog {
     const pages = await Promise.all(
       servers.map((server) =>
         // A server whose list fails is left out of it; the others' stand.
-        // One the user is to sign in to is told of until it lists.
-        allPages(server).then(
-          (results) => {
-            this.denied.delete(server.member)
-            return results
-          },
-          (err: Error) => {
-            if (err instanceof LoginDenialError)
-              this.denied.set(server.member, err)
-            this.logger.error(
-              `${this.entry.name}: ${method} of server "${server.member.name}" failed: ${err.message}`,
-            )
-            return []
-          },
-        ),
+        // One the user is to sign in to is told of, for this request.
+        allPages(server).catch((err: Error) => {
+          if (err instanceof LoginDenialError)
+            this.denied.set(server.member, err)
+          this.logger.error(
+            `${this.entry.name}: ${method} of server "${server.member.name}" failed: ${err.message}`,
+          )
+          return []
+        }),
       ),
     )
     const owners = new Map<string, { member: ModernMember; own: string }>()

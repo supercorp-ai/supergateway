@@ -31,6 +31,9 @@ import type { RemoteServer } from '../src/lib/upstreamPeer.js'
 import { startOAuthServer, type OAuthServer } from './helpers/oauth-server.js'
 import { Browser } from './helpers/browser.js'
 
+// A wait that never ends fails the test, rather than hang the run.
+const WAITS = { timeout: 30_000 }
+
 // Signing each user in to a remote server with their own account
 // (`tokenSharing: "user"`): a request from a user with no grant is answered
 // with their link to the connect page, which starts their login once they
@@ -367,35 +370,39 @@ test('each user’s token is refreshed with their own grant', async (t) => {
   assert.equal(await whoami(bob), 'bob@up')
 })
 
-test('a request waits for the user’s login under way, up to loginWait', async (t) => {
-  const setup = await setUp(t)
-  const alice = setup.userOf('alice', { loginWait: 5000 })
-  const link = (await denialOf(alice.fetch(BASE))).url!
-  // Alice has proven who she is, and is at the server's sign-in page.
-  const browser = setup.browser('alice')
-  const posted = await browser.request(link, {
-    method: 'POST',
-    headers: { origin: BASE },
-  })
-  const atIssuer = await browser.request(posted.headers.get('location')!)
-  const proven = await browser.request(atIssuer.headers.get('location')!)
-  const signInPage = proven.headers.get('location')!
-  assert.ok(signInPage.startsWith(`${setup.as.origin}/authorize?`))
-  assert.equal(alice.auth.status().state, 'loginRequired')
-  // Her client asks now, and is answered once she is through.
-  const entered = waiting(alice)
-  const asked = whoami(alice)
-  await entered
-  const done = await browser.follow(signInPage)
-  assert.equal(done.response.status, 200, done.body)
-  assert.equal(await asked, 'alice@up')
-  // The server's sign-in was asked for what its challenge named, and
-  // comes back to the connect page.
-  const q = new URL(signInPage).searchParams
-  assert.equal(q.get('scope'), 'read')
-  assert.equal(q.get('redirect_uri'), `${BASE}/.supergateway/oauth/callback`)
-  assert.equal(q.get('client_id'), 'gw')
-})
+test(
+  'a request waits for the user’s login under way, up to loginWait',
+  WAITS,
+  async (t) => {
+    const setup = await setUp(t)
+    const alice = setup.userOf('alice', { loginWait: 5000 })
+    const link = (await denialOf(alice.fetch(BASE))).url!
+    // Alice has proven who she is, and is at the server's sign-in page.
+    const browser = setup.browser('alice')
+    const posted = await browser.request(link, {
+      method: 'POST',
+      headers: { origin: BASE },
+    })
+    const atIssuer = await browser.request(posted.headers.get('location')!)
+    const proven = await browser.request(atIssuer.headers.get('location')!)
+    const signInPage = proven.headers.get('location')!
+    assert.ok(signInPage.startsWith(`${setup.as.origin}/authorize?`))
+    assert.equal(alice.auth.status().state, 'loginRequired')
+    // Her client asks now, and is answered once she is through.
+    const entered = waiting(alice)
+    const asked = whoami(alice)
+    await entered
+    const done = await browser.follow(signInPage)
+    assert.equal(done.response.status, 200, done.body)
+    assert.equal(await asked, 'alice@up')
+    // The server's sign-in was asked for what its challenge named, and
+    // comes back to the connect page.
+    const q = new URL(signInPage).searchParams
+    assert.equal(q.get('scope'), 'read')
+    assert.equal(q.get('redirect_uri'), `${BASE}/.supergateway/oauth/callback`)
+    assert.equal(q.get('client_id'), 'gw')
+  },
+)
 
 test('past loginWait, a request is sent a new link; the login goes on', async (t) => {
   const setup = await setUp(t)
@@ -429,39 +436,43 @@ test('past loginWait, a request is sent a new link; the login goes on', async (t
   assert.equal(setup.as.grants.authorization_code, 1)
 })
 
-test('a request waits for the user’s login under way in another process, and uses its grant', async (t) => {
-  const here = await setUp(t)
-  const there = await setUp(t, here)
-  const alice = here.userOf('alice', { loginWait: 20_000 })
-  const link = (await denialOf(alice.fetch(BASE))).url!
-  // Her link opened, and the server's sign-in started, through the other.
-  const theirs = there.userOf('alice')
-  const browser = new Browser((url) => url.replace(BASE, there.local))
-  here.idp.signedIn = 'alice'
-  here.as.signedIn = 'alice@up'
-  const posted = await browser.request(link, {
-    method: 'POST',
-    headers: { origin: BASE },
-  })
-  assert.equal(posted.status, 303)
-  const atIssuer = await browser.request(posted.headers.get('location')!)
-  const proven = await browser.request(atIssuer.headers.get('location')!)
-  const signInPage = proven.headers.get('location')!
-  assert.ok(signInPage.startsWith(`${here.as.origin}/authorize?`))
-  assert.equal(theirs.auth.busy(), true)
-  assert.equal(alice.auth.busy(), false)
-  // Her client asks this process now: it waits, and is answered once she
-  // is through there.
-  const entered = waiting(alice)
-  const asked = whoami(alice)
-  await entered
-  assert.equal((await browser.follow(signInPage)).response.status, 200)
-  assert.equal(await asked, 'alice@up')
-  assert.equal(here.as.grants.authorization_code, 1)
-  // Told once: the link was this process's.
-  assert.equal(here.logins.length, 1)
-  assert.equal(there.logins.length, 0)
-})
+test(
+  'a request waits for the user’s login under way in another process, and uses its grant',
+  WAITS,
+  async (t) => {
+    const here = await setUp(t)
+    const there = await setUp(t, here)
+    const alice = here.userOf('alice', { loginWait: 20_000 })
+    const link = (await denialOf(alice.fetch(BASE))).url!
+    // Her link opened, and the server's sign-in started, through the other.
+    const theirs = there.userOf('alice')
+    const browser = new Browser((url) => url.replace(BASE, there.local))
+    here.idp.signedIn = 'alice'
+    here.as.signedIn = 'alice@up'
+    const posted = await browser.request(link, {
+      method: 'POST',
+      headers: { origin: BASE },
+    })
+    assert.equal(posted.status, 303)
+    const atIssuer = await browser.request(posted.headers.get('location')!)
+    const proven = await browser.request(atIssuer.headers.get('location')!)
+    const signInPage = proven.headers.get('location')!
+    assert.ok(signInPage.startsWith(`${here.as.origin}/authorize?`))
+    assert.equal(theirs.auth.busy(), true)
+    assert.equal(alice.auth.busy(), false)
+    // Her client asks this process now: it waits, and is answered once she
+    // is through there.
+    const entered = waiting(alice)
+    const asked = whoami(alice)
+    await entered
+    assert.equal((await browser.follow(signInPage)).response.status, 200)
+    assert.equal(await asked, 'alice@up')
+    assert.equal(here.as.grants.authorization_code, 1)
+    // Told once: the link was this process's.
+    assert.equal(here.logins.length, 1)
+    assert.equal(there.logins.length, 0)
+  },
+)
 
 test('with no login of theirs under way anywhere, a request is sent the link at once', async (t) => {
   const here = await setUp(t)
@@ -730,67 +741,84 @@ const underWayElsewhere = (
   options.connect = { ...setup.connect, underWay: async () => until() }
 }
 
-test('a login under way in another process that brings no grant before it stops waiting: the request is sent its link', async (t) => {
-  const setup = await setUp(t)
-  // loginWait as by default: the other's end comes first.
-  const alice = setup.userOf('alice')
-  const end = Date.now() + 1500
-  underWayElsewhere(setup, alice, () => end)
-  // A request that could be given up on, and is not.
-  const denial = await denialOf(
-    alice.fetch(BASE, { signal: new AbortController().signal }),
-  )
-  assert.equal(denial.reason, 'loginRequired')
-  assert.ok(Date.now() >= end)
-  assert.match(denial.url!, /\/\.supergateway\/login\//)
-})
+test(
+  'a login under way in another process that brings no grant before it stops waiting: the request is sent its link',
+  WAITS,
+  async (t) => {
+    const setup = await setUp(t)
+    // loginWait as by default: the other's end comes first.
+    const alice = setup.userOf('alice')
+    const end = Date.now() + 1500
+    underWayElsewhere(setup, alice, () => end)
+    // A request that could be given up on, and is not.
+    const denial = await denialOf(
+      alice.fetch(BASE, { signal: new AbortController().signal }),
+    )
+    assert.equal(denial.reason, 'loginRequired')
+    assert.ok(Date.now() >= end)
+    assert.match(denial.url!, /\/\.supergateway\/login\//)
+  },
+)
 
-test('a login under way in another process that ends without a grant: the request is sent its link then', async (t) => {
-  const setup = await setUp(t)
-  const alice = setup.userOf('alice')
-  // A grant the server refused to refresh: not a sign-in.
-  await setup.storage.write(
-    alice.record,
-    {
-      clientId: 'gw',
-      tokenType: 'Bearer',
-      accessToken: 'old',
-      issuedAt: Date.now(),
-      loggedInAt: 1,
-      loginRequired: {
-        code: 'refreshTokenExpired',
-        reason: 'expired',
-        at: Date.now(),
-      },
-    },
-    0,
-  )
-  let asked = 0
-  underWayElsewhere(setup, alice, () =>
-    asked++ === 0 ? Date.now() + 20_000 : undefined,
-  )
-  const started = Date.now()
-  const denial = await denialOf(alice.fetch(BASE))
-  assert.equal(denial.reason, 'loginRequired')
-  assert.equal(asked, 2)
-  assert.ok(Date.now() - started < 5000)
-})
+test(
+  'a login under way in another process that ends without a grant: the request is sent its link then',
+  WAITS,
+  async (t) => {
+    const setup = await setUp(t)
+    const alice = setup.userOf('alice')
+    // While it waits, a grant the server refused to refresh is written: a
+    // new login of hers, though no sign-in.
+    const refused = (loggedInAt: number) =>
+      setup.storage.write(
+        alice.record,
+        {
+          clientId: 'gw',
+          tokenType: 'Bearer',
+          accessToken: 'old',
+          issuedAt: Date.now(),
+          loggedInAt,
+          loginRequired: {
+            code: 'refreshTokenExpired',
+            reason: 'expired',
+            at: Date.now(),
+          },
+        },
+        loggedInAt === 1 ? 0 : 1,
+      )
+    await refused(1)
+    let asked = 0
+    underWayElsewhere(setup, alice, () => {
+      if (asked++ > 0) return undefined
+      void refused(2)
+      return Date.now() + 20_000
+    })
+    const started = Date.now()
+    const denial = await denialOf(alice.fetch(BASE))
+    assert.equal(denial.reason, 'loginRequired')
+    assert.equal(asked, 2)
+    assert.ok(Date.now() - started < 5000)
+  },
+)
 
-test('a request given up on while it waits for a login in another process stops waiting', async (t) => {
-  const setup = await setUp(t)
-  const alice = setup.userOf('alice')
-  underWayElsewhere(setup, alice, () => Date.now() + 20_000)
-  const given = new AbortController()
-  const asked = alice.fetch(BASE, { signal: given.signal })
-  await waiting(alice)
-  given.abort(new Error('client went away'))
-  await assert.rejects(asked, /client went away/)
-  // Given up on before it waits.
-  await assert.rejects(
-    alice.fetch(BASE, { signal: AbortSignal.abort(new Error('gone')) }),
-    /gone/,
-  )
-})
+test(
+  'a request given up on while it waits for a login in another process stops waiting',
+  WAITS,
+  async (t) => {
+    const setup = await setUp(t)
+    const alice = setup.userOf('alice')
+    underWayElsewhere(setup, alice, () => Date.now() + 20_000)
+    const given = new AbortController()
+    const asked = alice.fetch(BASE, { signal: given.signal })
+    await waiting(alice)
+    given.abort(new Error('client went away'))
+    await assert.rejects(asked, /client went away/)
+    // Given up on before it waits.
+    await assert.rejects(
+      alice.fetch(BASE, { signal: AbortSignal.abort(new Error('gone')) }),
+      /gone/,
+    )
+  },
+)
 
 test('a link the token store can’t make: the request is told why', async (t) => {
   const setup = await setUp(t)

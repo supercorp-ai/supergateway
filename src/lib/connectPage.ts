@@ -61,8 +61,6 @@ export class ConnectPage {
   private readonly sites = new Map<string, ConnectSite>()
   // This process's live link of each user and server, as made or found.
   private readonly live = new Map<string, { id: string; expiresAt: number }>()
-  // Links being made here: one at a time for each user and server.
-  private readonly making = new Map<string, Promise<MadeLink>>()
   // The sign-ins whose server login runs here, by the state it sent: where
   // its answer is looked for.
   private readonly relays = new Map<string, Map<string, ConnectSite>>()
@@ -189,25 +187,11 @@ export class ConnectPage {
     }
   }
 
-  // The live link for this user and server, or a new one. Made one at a
-  // time here, and, across processes, under the store's lock.
-  private link(site: ConnectSite, login: UserLogin): Promise<MadeLink> {
+  // The live link for this user and server, or a new one: made one at a
+  // time under the store's lock, in this process and across them, so one
+  // asked for again while being made is the same link, told once.
+  private async link(site: ConnectSite, login: UserLogin): Promise<MadeLink> {
     const key = `${site.server}\0${login.principal.id}`
-    const making = this.making.get(key)
-    // Asked for again while being made: the same link, told once.
-    if (making) return making.then((made) => ({ ...made, fresh: false }))
-    const made = this.makeLink(site, login, key).finally(() =>
-      this.making.delete(key),
-    )
-    this.making.set(key, made)
-    return made
-  }
-
-  private async makeLink(
-    site: ConnectSite,
-    login: UserLogin,
-    key: string,
-  ): Promise<MadeLink> {
     const now = this.now()
     for (const [user, link] of this.live)
       if (link.expiresAt <= now) this.live.delete(user)

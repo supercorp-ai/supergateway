@@ -69,6 +69,13 @@ export interface OAuthStorage {
    * do if there is none (`expected` 0).
    */
   remove(record: OAuthRecord, expected: number): Promise<void>
+  /**
+   * Removes the record whatever it holds: one that cannot be read (half
+   * written, damaged, another's, a newer version's) included, which
+   * `remove` cannot name a generation for. Only for a user's own word
+   * (`supergateway logout`): it fences against nothing it has not read.
+   */
+  discard(record: OAuthRecord): Promise<void>
   /** Every record of a kind whose key has all the fields of `match`. */
   list(
     kind: OAuthRecord['kind'],
@@ -186,6 +193,39 @@ export class FileOAuthStorage implements OAuthStorage {
       await this.forgetRemoved()
   }
 
+  async discard(record: OAuthRecord) {
+    for (let attempt = 0; ; attempt++) {
+      let stored: Stored | undefined
+      try {
+        stored = await this.read(record)
+      } catch (error) {
+        if (!(error instanceof OAuthStorageError)) throw error
+        return this.discardUnreadable(record)
+      }
+      try {
+        return await this.remove(record, stored?.generation ?? 0)
+      } catch (error) {
+        // Written meanwhile: whatever it is now goes too.
+        if (!(error instanceof OAuthConflictError) || attempt === 4) throw error
+      }
+    }
+  }
+
+  // A removal past the newest generation there is, read or not: what the
+  // record holds is never parsed, and what it supersedes is cleared.
+  private async discardUnreadable(record: OAuthRecord) {
+    const base = this.base(record)
+    for (let attempt = 0; ; attempt++) {
+      const newest = (await this.generations(base))[0].generation
+      try {
+        await this.commit(record, base, newest, newest, { removed: true })
+        return this.forgetRemoved()
+      } catch (error) {
+        if (!(error instanceof OAuthConflictError) || attempt === 4) throw error
+      }
+    }
+  }
+
   async list(
     kind: OAuthRecord['kind'],
     match: Readonly<Record<string, string>> = {},
@@ -232,7 +272,19 @@ export class FileOAuthStorage implements OAuthStorage {
       throw new OAuthConflictError(record, expected)
     // Removing what is not there: nothing to say.
     if (content.removed && !live(latest)) return 0
-    const generation = (latest?.generation ?? 0) + 1
+    return this.commit(record, base, expected, latest?.generation ?? 0, content)
+  }
+
+  // Writes the generation after `after`, if no one else has: one winner.
+  // A conflict names the generation the caller expected.
+  private async commit(
+    record: OAuthRecord,
+    base: string,
+    expected: number,
+    after: number,
+    content: { value?: unknown; removed?: true },
+  ) {
+    const generation = after + 1
     const text = JSON.stringify({
       format: FORMAT,
       kind: record.kind,

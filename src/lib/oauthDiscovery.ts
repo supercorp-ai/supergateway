@@ -53,6 +53,12 @@ export interface DiscoveryOptions {
   issuer?: string | string[]
   /** The resource to name instead of the one found; false: name none. */
   resource?: string | false
+  /**
+   * The authorization server's endpoints, for one without metadata: then
+   * none is looked for, and the server is `issuer` if one is configured,
+   * else its token endpoint.
+   */
+  endpoints?: { tokenUrl: string; authorizationUrl?: string }
   request?: OAuthRequestOptions
 }
 
@@ -82,6 +88,14 @@ export async function discover(
   const resourceId = prm?.resource ?? withoutQuery(server)
   const pins =
     options.issuer === undefined ? undefined : [options.issuer].flat()
+  if (options.endpoints)
+    return {
+      resourceId,
+      resource,
+      scopesSupported: prm?.scopes,
+      listed: prm?.servers,
+      authServer: explicit(options.endpoints, pins?.[0]),
+    }
   if (options.authServerMetadataUrl) {
     const url = oauthUrl(options.authServerMetadataUrl, 'authServerMetadataUrl')
     const found = await getJson(
@@ -298,6 +312,29 @@ function describe(
   }
 }
 
+// A server configured by its endpoints, for want of metadata. Its token
+// endpoint stands for its issuer when none is configured: it is what the
+// server is known by, and what grants are kept under.
+function explicit(
+  endpoints: NonNullable<DiscoveryOptions['endpoints']>,
+  issuer: string | undefined,
+): AuthServer {
+  const tokenEndpoint = oauthUrl(endpoints.tokenUrl, 'tokenUrl')
+  return {
+    issuer: issuer ?? tokenEndpoint.href,
+    authorizationEndpoint:
+      endpoints.authorizationUrl === undefined
+        ? undefined
+        : oauthUrl(endpoints.authorizationUrl, 'authorizationUrl'),
+    tokenEndpoint,
+    // Unknown: S256 is sent anyway, and a login without `iss` is taken.
+    codeChallengeMethods: [],
+    sendsIssuer: false,
+    acceptsClientUrl: false,
+    guessed: false,
+  }
+}
+
 // MCP 2025-03-26: the server's own origin, at the default paths.
 function guessed(server: URL): AuthServer {
   const at = (path: string) => oauthUrl(new URL(path, server.origin), path)
@@ -314,11 +351,20 @@ function guessed(server: URL): AuthServer {
   }
 }
 
-// Whether the resource `named` covers `expected`: the same origin (scheme
-// and host compared case-blind, default ports dropped) and query, and a path
-// that is the same or a whole-segment prefix of it, a trailing slash aside,
-// as the MCP SDK allows.
-function covers(named: string, expected: string) {
+/**
+ * An authorization server known by its issuer alone (a grant's): its
+ * metadata, or undefined if it has none.
+ */
+export const authServerAt = (issuer: string, request?: OAuthRequestOptions) =>
+  authServerMetadata(issuer, new URL(issuer), request)
+
+/**
+ * Whether the resource `named` covers `expected`: the same origin (scheme
+ * and host compared case-blind, default ports dropped) and query, and a
+ * path that is the same or a whole-segment prefix of it, a trailing slash
+ * aside, as the MCP SDK allows.
+ */
+export function covers(named: string, expected: string) {
   let a: URL, b: URL
   try {
     a = new URL(named)

@@ -7,8 +7,10 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { LockLostError, type HeldLock } from '../src/lib/fileLock.js'
 import { discover } from '../src/lib/oauthDiscovery.js'
+import { setTimeout as delay } from 'node:timers/promises'
 import {
   accessToken,
+  clientToken,
   type GrantRequest,
   BACKOFF,
   EARLY,
@@ -25,7 +27,7 @@ import {
   type OAuthRecord,
   type OAuthStorage,
 } from '../src/lib/oauthStorage.js'
-import { requestTokens } from '../src/lib/oauthTokens.js'
+import { OAuthTokenError, requestTokens } from '../src/lib/oauthTokens.js'
 import {
   startOAuthServer,
   type OAuthServer,
@@ -1047,4 +1049,252 @@ test('a refresh that finds the request changed meanwhile says so, by the same ch
       error instanceof LoginRequiredError && error.code === 'requestChanged',
   )
   assert.equal(as.grants.refresh_token, undefined)
+})
+
+// The client_credentials grant: a client that is its own account.
+
+const clientSetUp = async (
+  t: TestContext,
+  options: OAuthServerOptions = {},
+) => {
+  const setup = await setUp(t, { clients: { svc: 's3cret' }, ...options })
+  const context: GrantContext = {
+    ...setup.context,
+    client: { clientId: 'svc', clientSecret: 's3cret' },
+    resource: setup.as.resource,
+    scope: 'read write',
+    requested: { scope: 'read write' },
+  }
+  return { ...setup, context }
+}
+
+const tokenForms = (as: OAuthServer) =>
+  as.requests
+    .filter((one) => one.path.endsWith('/token'))
+    .map((one) => new URLSearchParams(one.body))
+
+test('a client gets its own token, asked for once and then kept', async (t) => {
+  const { as, context } = await clientSetUp(t)
+  const token = await clientToken(context)
+  assert.ok(as.valid.has(token))
+  assert.deepEqual(as.grants, { client_credentials: 1 })
+  const [form] = tokenForms(as)
+  assert.equal(form.get('grant_type'), 'client_credentials')
+  assert.equal(form.get('scope'), 'read write')
+  assert.equal(form.get('resource'), as.resource)
+  const kept = (await grantOf(context)).value as GrantValue
+  assert.equal(kept.accessToken, token)
+  assert.equal(kept.clientId, 'svc')
+  assert.equal(kept.tokenType, 'Bearer')
+  assert.equal(kept.refreshToken, undefined)
+  assert.deepEqual(kept.requested, { scope: 'read write' })
+  assert.equal(await clientToken(context), token)
+  // A token refused before, not this one, changes nothing.
+  assert.equal(await clientToken(context, 'an-older-one'), token)
+  assert.deepEqual(as.grants, { client_credentials: 1 })
+})
+
+test('a client token that is ending, refused or asked for otherwise is asked for again', async (t) => {
+  const { as, context } = await clientSetUp(t)
+  const first = await clientToken(context)
+  await change(context, ending(30_000))
+  const second = await clientToken(context)
+  assert.notEqual(second, first)
+  const third = await clientToken(context, second)
+  assert.notEqual(third, second)
+  assert.equal(as.grants.client_credentials, 3)
+  // Asked for with other scopes or parameters now.
+  const fourth = await clientToken({
+    ...context,
+    scope: 'read',
+    requested: { scope: 'read' },
+  })
+  assert.notEqual(fourth, third)
+  const audience = { scope: 'read', authorizationParams: { audience: 'api' } }
+  const fifth = await clientToken({
+    ...context,
+    scope: 'read',
+    requested: audience,
+  })
+  assert.notEqual(fifth, fourth)
+  assert.equal(as.grants.client_credentials, 5)
+  // The parameters go with the request, which they cannot take over.
+  const form = tokenForms(as).at(-1)!
+  assert.equal(form.get('audience'), 'api')
+  const sneaky = {
+    scope: 'read',
+    authorizationParams: { audience: 'api', grant_type: 'password' },
+  }
+  await clientToken({ ...context, scope: 'read', requested: sneaky })
+  assert.equal(tokenForms(as).at(-1)!.get('grant_type'), 'client_credentials')
+  // The same again, in any order: kept.
+  const kept = await clientToken({
+    ...context,
+    scope: 'read',
+    requested: {
+      authorizationParams: { grant_type: 'password', audience: 'api' },
+      scope: 'read',
+    },
+  })
+  assert.equal(as.grants.client_credentials, 6)
+  assert.equal(kept, ((await grantOf(context)).value as GrantValue).accessToken)
+})
+
+test('a client granted less than it asked for keeps its token rather than asking at every request', async (t) => {
+  const { as, context } = await clientSetUp(t)
+  const first = await clientToken(context)
+  await change(context, { scope: 'read' })
+  assert.equal(await clientToken(context), first)
+  assert.equal(as.grants.client_credentials, 1)
+})
+
+test('a client token with no expiry is used until the resource refuses it', async (t) => {
+  const { as, context } = await clientSetUp(t, { expiresIn: undefined })
+  const first = await clientToken(context)
+  assert.equal(
+    ((await grantOf(context)).value as GrantValue).expiresAt,
+    undefined,
+  )
+  assert.equal(await clientToken(context), first)
+  assert.notEqual(await clientToken(context, first), first)
+  assert.equal(as.grants.client_credentials, 2)
+})
+
+test('many callers in one process ask for one client token', async (t) => {
+  const { as, context } = await clientSetUp(t)
+  let locks = 0
+  const counted: GrantContext = {
+    ...context,
+    storage: Object.assign(Object.create(context.storage), {
+      lock: (...args: Parameters<OAuthStorage['lock']>) => {
+        locks++
+        return context.storage.lock(...args)
+      },
+    }),
+  }
+  const tokens = await Promise.all(
+    Array.from({ length: 10 }, () => clientToken(counted)),
+  )
+  assert.equal(new Set(tokens).size, 1)
+  assert.equal(as.grants.client_credentials, 1)
+  assert.equal(locks, 1)
+})
+
+test('processes asking for one client token at once ask the server once', async (t) => {
+  const { as, context, dir } = await clientSetUp(t)
+  const worker = join(import.meta.dirname, 'helpers', 'oauth-grant-worker.ts')
+  const results = await Promise.all(
+    Array.from({ length: 4 }, () =>
+      run(process.execPath, [
+        '--import',
+        'tsx',
+        worker,
+        dir,
+        JSON.stringify(context.server),
+        JSON.stringify(context.client),
+        '',
+        'client',
+      ]),
+    ),
+  )
+  const tokens = results.map((one) => one.stdout)
+  assert.equal(new Set(tokens).size, 1, String(tokens))
+  assert.equal(as.grants.client_credentials, 1)
+  assert.ok(as.valid.has(tokens[0]))
+})
+
+test('a client token the server will not give is an error for every caller waiting, and the next one asks again', async (t) => {
+  const { as, context } = await clientSetUp(t, {
+    tokenFailures: [
+      { status: 401, body: { error: 'invalid_client' } },
+      { status: 503, body: { error: 'temporarily_unavailable' } },
+    ],
+  })
+  const refused = await Promise.allSettled([
+    clientToken(context),
+    clientToken(context),
+  ])
+  for (const one of refused) {
+    assert.equal(one.status, 'rejected')
+    assert.ok(one.reason instanceof OAuthTokenError)
+    assert.equal(one.reason.failure, 'invalidClient')
+  }
+  await assert.rejects(clientToken(context), (error: OAuthTokenError) => {
+    assert.equal(error.failure, 'transient')
+    return true
+  })
+  // Nothing was kept of either.
+  assert.equal(await context.storage.read(context.record), undefined)
+  assert.ok(as.valid.has(await clientToken(context)))
+})
+
+test('a client token kept by a newer supergateway is left as it is', async (t) => {
+  const { as, context } = await clientSetUp(t)
+  await clientToken(context)
+  await change(context, { tokenType: 'DPoP' })
+  await assert.rejects(clientToken(context), {
+    name: 'OAuthStorageError',
+    message: /written by a newer supergateway \(its tokens are DPoP\)/,
+  })
+  assert.equal(as.grants.client_credentials, 1)
+})
+
+test('a client token asked for while the lock was waited on is the one used', async (t) => {
+  const { as, context } = await clientSetUp(t)
+  // Another process holds the lock, and gets a token while this one waits.
+  let release!: () => void
+  const held = context.storage.lock(context.record, async () => {
+    await new Promise<void>((resolve) => (release = resolve))
+    const other = await requestTokens(context.server, context.client, {
+      grant_type: 'client_credentials',
+    })
+    await saveLogin(context, other)
+    return other.accessToken
+  })
+  for (let i = 0; i < 100 && !release; i++) await delay(5)
+  const waiting = clientToken(context)
+  await delay(30)
+  release()
+  const theirs = await held
+  assert.equal(await waiting, theirs)
+  assert.equal(as.grants.client_credentials, 1)
+})
+
+test('a client token the server takes too long to give is given up on, as configured', async (t) => {
+  const { as, context } = await clientSetUp(t, {
+    tokenFailures: [{ hang: true }],
+  })
+  const started = Date.now()
+  await assert.rejects(
+    clientToken({ ...context, timeout: 200 }),
+    (error: OAuthTokenError) => {
+      assert.equal(error.failure, 'unknown')
+      return true
+    },
+  )
+  assert.ok(Date.now() - started < 5000)
+  assert.equal(as.grants.hung, 1)
+  // Not left in the way of the next.
+  assert.ok(as.valid.has(await clientToken(context)))
+})
+
+test('a refresh paused after it failed says until when', async (t) => {
+  const { as, context } = await setUp(t)
+  const tokens = await login(as, context)
+  as.options.tokenFailures = [{ status: 503 }]
+  const before = Date.now()
+  const failed = await accessToken(context, tokens.accessToken).then(
+    () => assert.fail('it was refreshed'),
+    (error: OAuthTokenError) => error,
+  )
+  const kept = (await grantOf(context)).value as GrantValue
+  assert.equal(failed.retryAt, kept.backoff!.until)
+  assert.ok(failed.retryAt! >= before + BACKOFF)
+  // While paused, the same.
+  const again = await accessToken(context, tokens.accessToken).then(
+    () => assert.fail('it was refreshed'),
+    (error: OAuthTokenError) => error,
+  )
+  assert.match(again.message, /Refreshing is paused until/)
+  assert.equal(again.retryAt, kept.backoff!.until)
 })

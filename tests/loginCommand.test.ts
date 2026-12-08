@@ -1,0 +1,1053 @@
+import { test, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
+import { setTimeout as delay } from 'node:timers/promises'
+import type { GrantValue } from '../src/lib/oauthGrant.js'
+import { OAuthHttpError } from '../src/lib/oauthHttp.js'
+import { OAuthLoginError } from '../src/lib/oauthLogin.js'
+import { FileOAuthStorage, type OAuthRecord } from '../src/lib/oauthStorage.js'
+import { OAuthTokenError } from '../src/lib/oauthTokens.js'
+import {
+  EXIT,
+  exitCodeOf,
+  runLoginCommand,
+  USAGE,
+  type CommandIo,
+} from '../src/loginCommand.js'
+import {
+  startOAuthServer,
+  type OAuthServer,
+  type OAuthServerOptions,
+} from './helpers/oauth-server.js'
+import {
+  startGuardedMcp,
+  type GuardedMcpServer,
+} from './helpers/guarded-mcp-server.js'
+
+// `supergateway login` and `supergateway logout`, run in this process with
+// what they read and write given to them: a real authorization server and
+// a real MCP server that wants its token.
+
+interface SetUp {
+  as: OAuthServer
+  mcp: GuardedMcpServer
+  dir: string
+  tokens: string
+  config: string
+  storage: FileOAuthStorage
+  /** The grant a gateway running `config` uses for `remote`. */
+  record: OAuthRecord
+}
+
+const setUp = async (
+  t: TestContext,
+  o: { as?: OAuthServerOptions; config?: object } = {},
+): Promise<SetUp> => {
+  let mcp!: GuardedMcpServer
+  const as = await startOAuthServer({
+    clients: { gw: '', svc: 's3cret' },
+    // The resource is the MCP server, at its own origin.
+    prmChange: (prm) => ({ ...prm, resource: mcp.origin }),
+    ...o.as,
+  })
+  t.after(() => as.close())
+  mcp = await startGuardedMcp(
+    (token) => token !== undefined && as.valid.has(token),
+    () =>
+      `Bearer resource_metadata="${as.origin}/.well-known/oauth-protected-resource/mcp"`,
+  )
+  t.after(() => mcp.close())
+  const dir = mkdtempSync(join(tmpdir(), 'login-command-'))
+  t.after(() => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+    } catch {}
+  })
+  const tokens = join(dir, 'tokens')
+  const config = join(dir, 'servers.json')
+  writeFileSync(
+    config,
+    JSON.stringify(
+      o.config ?? {
+        tokenDir: tokens,
+        mcpServers: {
+          remote: {
+            url: `${mcp.origin}/mcp`,
+            type: 'streamableHttp',
+            oauth: { clientId: 'gw' },
+          },
+        },
+      },
+    ),
+  )
+  return {
+    as,
+    mcp,
+    dir,
+    tokens,
+    config,
+    storage: new FileOAuthStorage(tokens),
+    record: {
+      kind: 'grant',
+      key: { principal: 'local', issuer: as.issuer, resource: mcp.origin },
+    },
+  }
+}
+
+// Where the authorization server sends the browser back to.
+const redirectOf = async (url: string) => {
+  const res = await fetch(url, { redirect: 'manual' })
+  await res.text()
+  return res.headers.get('location')!
+}
+// A user signing in in a browser on this machine.
+const browse = async (url: string) => {
+  const back = await fetch(await redirectOf(url))
+  await back.text()
+}
+
+interface Run {
+  code: Promise<number>
+  /** What was written to stderr so far. */
+  said(): string
+  /** Types a line, as a user in a terminal does. */
+  type(line: string): void
+  opened: string[]
+}
+
+const run = (
+  args: string[],
+  o: {
+    terminal?: boolean
+    browse?: boolean
+    env?: NodeJS.ProcessEnv
+    signal?: AbortSignal
+  } = {},
+): Run => {
+  let said = ''
+  const opened: string[] = []
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: o.terminal ?? false,
+  })
+  const io: CommandIo = {
+    env: o.env ?? {},
+    stdin,
+    stderr: { write: (text: string) => (said += text) },
+    readFile: (path) => readFileSync(path, 'utf8'),
+    openBrowser: async (url) => {
+      opened.push(url)
+      if (o.browse ?? true) void browse(url).catch(() => {})
+      return true
+    },
+    signal: o.signal,
+  }
+  return {
+    code: runLoginCommand(args, io),
+    said: () => said,
+    type: (line) => stdin.write(`${line}\n`),
+    opened,
+  }
+}
+
+const grantOf = async (setup: SetUp, record = setup.record) =>
+  (await setup.storage.read(record))?.value as GrantValue | undefined
+
+// Until `test` holds of what was said.
+const until = async (one: Run, test: RegExp) => {
+  for (let i = 0; i < 500 && !test.test(one.said()); i++) await delay(10)
+  assert.match(one.said(), test)
+}
+
+test('login signs in in a browser and keeps the grant where the gateway finds it, saying where, never what', async (t) => {
+  const setup = await setUp(t)
+  const one = run(['login', 'remote', '--config', setup.config])
+  assert.equal(await one.code, EXIT.done, one.said())
+  assert.equal(one.opened.length, 1)
+  const grant = (await grantOf(setup))!
+  assert.equal(grant.clientId, 'gw')
+  assert.match(
+    one.said(),
+    new RegExp(
+      `^Sign in to ${setup.as.issuer} for remote: open http\\S+/authorize\\?\\S+\nLogged in to remote at ${setup.as.issuer}; the token is good until \\d{4}-\\S+Z\\. Kept in ${setup.tokens.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}\n$`,
+    ),
+  )
+  for (const secret of [grant.accessToken, grant.refreshToken!])
+    assert.ok(!one.said().includes(secret))
+  // Nothing left of the login under way.
+  assert.deepEqual(await setup.storage.list('pending'), [])
+})
+
+test('login asks the server how it wants to be signed in to, then for the scopes configured', async (t) => {
+  const setup = await setUp(t)
+  writeFileSync(
+    setup.config,
+    JSON.stringify({
+      tokenDir: setup.tokens,
+      mcpServers: {
+        remote: {
+          url: `${setup.mcp.origin}/mcp`,
+          type: 'streamableHttp',
+          oauth: { clientId: 'gw', scopes: 'read' },
+        },
+      },
+    }),
+  )
+  const one = run(['login', 'remote', '--config', setup.config])
+  assert.equal(await one.code, EXIT.done, one.said())
+  assert.equal((await grantOf(setup))!.scope, 'read')
+  assert.equal(setup.mcp.refused, 1)
+})
+
+test('login with a code needs no terminal, and shows the code to check', async (t) => {
+  const setup = await setUp(t)
+  const one = run(['login', 'remote', '--config', setup.config, '--deviceCode'])
+  await until(one, /and check that it shows the code ABCD-EFGH\n/)
+  assert.match(
+    one.said(),
+    /^Sign in to \S+ for remote: open \S+\/activate\?user_code=ABCD-EFGH, and check that it shows the code ABCD-EFGH\n/,
+  )
+  setup.as.approveDevices()
+  assert.equal(await one.code, EXIT.done, one.said())
+  assert.equal(one.opened.length, 0)
+  assert.ok(await grantOf(setup))
+})
+
+test('login without a browser reads back the address the browser ended at, from a terminal', async (t) => {
+  const setup = await setUp(t)
+  const one = run(
+    ['login', 'remote', '--config', setup.config, '--noBrowser'],
+    {
+      terminal: true,
+    },
+  )
+  await until(one, /Then paste here the whole address the browser ends at:\n/)
+  const address = /open (http\S+)/.exec(one.said())![1]
+  // Signed in in a browser elsewhere: only the address it ended at comes
+  // back. A blank line first is passed over.
+  one.type('')
+  one.type(await redirectOf(address))
+  assert.equal(await one.code, EXIT.done, one.said())
+  assert.equal(one.opened.length, 0)
+  assert.ok(await grantOf(setup))
+})
+
+test('a login that needs an address pasted back, with no terminal, exits 3 having done nothing', async (t) => {
+  const setup = await setUp(t)
+  const noBrowser = run([
+    'login',
+    'remote',
+    '--config',
+    setup.config,
+    '--no-browser',
+  ])
+  assert.equal(await noBrowser.code, EXIT.needsTerminal)
+  assert.match(
+    noBrowser.said(),
+    /^Error: signing in to remote this way needs the address the browser ends at pasted back, and there is no terminal to paste into\. Run it in a terminal, or sign in with --deviceCode\n$/,
+  )
+  // The same for one configured to paste, or sent back to another machine.
+  for (const oauth of [
+    { clientId: 'gw', loginMethod: 'paste' },
+    { clientId: 'gw', redirectUrl: 'https://gw.example/callback' },
+  ]) {
+    writeFileSync(
+      setup.config,
+      JSON.stringify({
+        tokenDir: setup.tokens,
+        mcpServers: {
+          remote: {
+            url: `${setup.mcp.origin}/mcp`,
+            type: 'streamableHttp',
+            oauth,
+          },
+        },
+      }),
+    )
+    const one = run(['login', 'remote', '--config', setup.config])
+    assert.equal(await one.code, EXIT.needsTerminal, JSON.stringify(oauth))
+  }
+  assert.equal(setup.as.requests.length, 0)
+  assert.equal(setup.mcp.refused, 0)
+  // A redirect back to this machine, or a code, is fine.
+  writeFileSync(
+    setup.config,
+    JSON.stringify({
+      tokenDir: setup.tokens,
+      mcpServers: {
+        remote: {
+          url: `${setup.mcp.origin}/mcp`,
+          type: 'streamableHttp',
+          oauth: { clientId: 'gw', loginMethod: 'device' },
+        },
+      },
+    }),
+  )
+  const device = run(['login', 'remote', '--config', setup.config])
+  await until(device, /ABCD-EFGH/)
+  setup.as.approveDevices()
+  assert.equal(await device.code, EXIT.done, device.said())
+})
+
+test('a login the user turns down exits 4; one the server refuses, 4; one it cannot answer, 75', async (t) => {
+  const denied = await setUp(t, { as: { deny: true } })
+  const one = run(['login', 'remote', '--config', denied.config])
+  assert.equal(await one.code, EXIT.refused, one.said())
+  assert.match(one.said(), /^Sign in to [^\n]+\nError: /)
+  assert.equal(await grantOf(denied), undefined)
+
+  const refused = await setUp(t, {
+    as: { tokenFailures: [{ status: 400, body: { error: 'invalid_grant' } }] },
+  })
+  const two = run(['login', 'remote', '--config', refused.config])
+  assert.equal(await two.code, EXIT.refused, two.said())
+
+  const failing = await setUp(t, {
+    as: { tokenFailures: [{ status: 503, body: { error: 'unavailable' } }] },
+  })
+  const three = run(['login', 'remote', '--config', failing.config])
+  assert.equal(await three.code, EXIT.tryLater, three.said())
+})
+
+test('a server that cannot be reached exits 75; one with nothing to sign in to, 1', async (t) => {
+  const setup = await setUp(t)
+  // A port nothing listens on.
+  const closed = await new Promise<number>((resolve) => {
+    const probe = createServer().listen(0, '127.0.0.1', () => {
+      const { port } = probe.address() as { port: number }
+      probe.close(() => resolve(port))
+    })
+  })
+  const gone = run(['login', `http://127.0.0.1:${closed}/mcp`], {
+    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+  })
+  assert.equal(await gone.code, EXIT.tryLater, gone.said())
+  assert.match(
+    gone.said(),
+    /^Error: Could not reach http:\/\/127\.0\.0\.1:\d+\/mcp: /,
+  )
+
+  // A server that does not ask for a token, and names nowhere to sign in.
+  const bare = await startOAuthServer({ prm: 'none', metadata: 'none' })
+  t.after(() => bare.close())
+  const open = run(['login', `${bare.origin}/open`], {
+    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+  })
+  assert.equal(await open.code, EXIT.failed, open.said())
+  assert.equal(
+    open.said(),
+    `Error: ${bare.origin}/open does not ask for a login (it answered 404 without a token), and names no authorization server\n`,
+  )
+})
+
+test('login by URL uses the entry with that URL, or else the top level’s settings', async (t) => {
+  const setup = await setUp(t, { as: { registration: true } })
+  writeFileSync(
+    setup.config,
+    JSON.stringify({
+      tokenDir: setup.tokens,
+      oauth: { loginMethod: 'device' },
+      mcpServers: {
+        remote: {
+          url: `${setup.mcp.origin}/mcp`,
+          type: 'streamableHttp',
+          oauth: { clientId: 'gw', loginMethod: 'browser' },
+        },
+      },
+    }),
+  )
+  // The entry's: a browser.
+  const named = run([
+    'login',
+    `${setup.mcp.origin}/mcp`,
+    '--config',
+    setup.config,
+  ])
+  assert.equal(await named.code, EXIT.done, named.said())
+  assert.equal(named.opened.length, 1)
+  // Another path on the same server: the top level's, a code.
+  const other = run([
+    'login',
+    `${setup.mcp.origin}/sse`,
+    '--config',
+    setup.config,
+  ])
+  await until(other, /ABCD-EFGH/)
+  assert.match(other.said(), new RegExp(`for ${setup.mcp.origin}/sse:`))
+  setup.as.approveDevices()
+  assert.equal(await other.code, EXIT.done, other.said())
+  assert.equal(other.opened.length, 0)
+})
+
+test('login by URL with no file signs in with defaults, kept where the gateway keeps them', async (t) => {
+  const setup = await setUp(t, { as: { registration: true } })
+  const one = run(['login', `${setup.mcp.origin}/mcp`], {
+    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+  })
+  assert.equal(await one.code, EXIT.done, one.said())
+  // A client it registered (no clientId was given).
+  assert.notEqual((await grantOf(setup))!.clientId, 'gw')
+})
+
+test('a combined entry’s server is named entry/server', async (t) => {
+  const setup = await setUp(t, {
+    config: {
+      mcpServers: {
+        both: {
+          outputTransport: 'streamableHttp',
+          mcpServers: {
+            inner: {
+              url: 'MCP_URL',
+              type: 'streamableHttp',
+              oauth: { clientId: 'gw' },
+            },
+            local: { command: 'node', args: ['x.js'] },
+          },
+        },
+      },
+    },
+  })
+  const text = readFileSync(setup.config, 'utf8').replace(
+    'MCP_URL',
+    `${setup.mcp.origin}/mcp`,
+  )
+  writeFileSync(setup.config, text)
+  const one = run(['login', 'both/inner', '--config', setup.config], {
+    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+  })
+  assert.equal(await one.code, EXIT.done, one.said())
+  assert.match(one.said(), /for both\/inner:/)
+  assert.ok(await grantOf(setup))
+  const local = run(['login', 'both/local', '--config', setup.config])
+  assert.equal(await local.code, EXIT.failed)
+  assert.equal(
+    local.said(),
+    `Error: ${setup.config} has no server both/local; it has both/inner\n`,
+  )
+})
+
+test('names that are not remote servers that sign in are said to be so', async (t) => {
+  const setup = await setUp(t, {
+    config: {
+      mcpServers: {
+        here: {
+          command: 'node',
+          args: ['x.js'],
+          outputTransport: 'sse',
+          path: '/here',
+        },
+        plain: {
+          url: 'https://plain.example/mcp',
+          type: 'streamableHttp',
+          outputTransport: 'sse',
+          path: '/plain',
+        },
+      },
+    },
+  })
+  const said = async (args: string[]) => {
+    const one = run(args)
+    assert.equal(await one.code, EXIT.failed)
+    return one.said()
+  }
+  assert.equal(
+    await said(['login', 'here', '--config', setup.config]),
+    `Error: here in ${setup.config} runs a server of its own; only a remote one (a "url") is signed in to\n`,
+  )
+  assert.equal(
+    await said(['login', 'nope', '--config', setup.config]),
+    `Error: ${setup.config} has no server nope; it has plain\n`,
+  )
+  assert.equal(
+    await said(['login', 'plain', '--config', setup.config]),
+    `Error: plain in ${setup.config} does not sign in: give it "oauth": {} (or set "oauth" at the top level)\n`,
+  )
+  assert.equal(
+    await said(['login', 'remote']),
+    'Error: "remote" is no URL; to name a server, give the file it is in with --config\n',
+  )
+  assert.match(await said(['login', 'http://u:p@[bad/mcp']), /^Error: /)
+  // A file with no remote server at all.
+  writeFileSync(
+    setup.config,
+    JSON.stringify({
+      mcpServers: { here: { command: 'node', args: ['x.js'] } },
+    }),
+  )
+  assert.equal(
+    await said(['login', 'nope', '--config', setup.config]),
+    `Error: ${setup.config} has no server nope\n`,
+  )
+})
+
+test('a file that cannot be read or used exits 1, saying why', async (t) => {
+  const setup = await setUp(t)
+  const missing = run([
+    'login',
+    'remote',
+    '--config',
+    join(setup.dir, 'no.json'),
+  ])
+  assert.equal(await missing.code, EXIT.failed)
+  assert.match(missing.said(), /^Error: Cannot read .*no\.json: /)
+  writeFileSync(setup.config, '{"mcpServers": ')
+  const broken = run(['login', 'remote', '--config', setup.config])
+  assert.equal(await broken.code, EXIT.failed)
+  assert.match(broken.said(), /servers\.json/)
+})
+
+test('what the command line gets wrong is said with how to use it', async (t) => {
+  const cases: Array<[string[], string]> = [
+    [['login'], 'login takes one server: its name in --config, or its URL'],
+    [
+      ['login', 'a', 'b'],
+      'login takes one server: its name in --config, or its URL',
+    ],
+    [['logout'], 'logout takes one server: its name in --config, or its URL'],
+    [['login', 'a', '--nope'], 'Unknown option --nope'],
+    [['login', 'a', '--oauthClientId', 'x'], 'Unknown option --oauthClientId'],
+    [['logout', 'a', '--noBrowser'], '--noBrowser is for login'],
+    [['logout', 'a', '--device-code'], '--deviceCode is for login'],
+    [['login', 'a', '--prune'], '--prune is for logout'],
+    [
+      ['logout', 'a', '--prune', '--config', 'f'],
+      '--prune removes the logins of every server not in the file: name none',
+    ],
+    [['logout', '--prune'], '--prune needs --config'],
+  ]
+  for (const [args, problem] of cases) {
+    const one = run(args)
+    assert.equal(await one.code, EXIT.failed, args.join(' '))
+    assert.equal(one.said(), `Error: ${problem}\n\n${USAGE}\n`, args.join(' '))
+  }
+  for (const help of ['--help', '-h']) {
+    const one = run(['login', help])
+    assert.equal(await one.code, EXIT.done)
+    assert.equal(one.said(), USAGE)
+  }
+})
+
+test('logins are kept in --tokenDir, else the file’s tokenDir, else SUPERGATEWAY_TOKEN_DIR', async (t) => {
+  const setup = await setUp(t, { as: { clients: { svc: 's3cret' } } })
+  const write = (tokenDir?: string) =>
+    writeFileSync(
+      setup.config,
+      JSON.stringify({
+        ...(tokenDir && { tokenDir }),
+        mcpServers: {
+          remote: {
+            url: `${setup.mcp.origin}/mcp`,
+            type: 'streamableHttp',
+            oauth: {
+              grant: 'client_credentials',
+              issuer: setup.as.issuer,
+              clientId: 'svc',
+              clientSecret: 's3cret',
+            },
+          },
+        },
+      }),
+    )
+  const kept = async (dir: string) =>
+    (await new FileOAuthStorage(dir).list('grant')).length
+  const [a, b, c] = ['a', 'b', 'c'].map((one) => join(setup.dir, one))
+  write(b)
+  const env = { SUPERGATEWAY_TOKEN_DIR: c }
+  const first = run(
+    ['login', 'remote', '--config', setup.config, '--tokenDir', a],
+    { env },
+  )
+  assert.equal(await first.code, EXIT.done, first.said())
+  assert.deepEqual([await kept(a), await kept(b), await kept(c)], [1, 0, 0])
+  const second = run(['login', 'remote', '--config', setup.config], { env })
+  assert.equal(await second.code, EXIT.done, second.said())
+  assert.deepEqual([await kept(a), await kept(b), await kept(c)], [1, 1, 0])
+  write()
+  const third = run(['login', 'remote', '--config', setup.config], { env })
+  assert.equal(await third.code, EXIT.done, third.said())
+  assert.deepEqual([await kept(a), await kept(b), await kept(c)], [1, 1, 1])
+})
+
+test('a client that is its own account logs in without anyone, and is refused with 4', async (t) => {
+  const setup = await setUp(t, {
+    config: {
+      mcpServers: {
+        remote: {
+          url: 'MCP_URL',
+          type: 'streamableHttp',
+          oauth: {
+            grant: 'client_credentials',
+            issuer: 'ISSUER',
+            clientId: 'svc',
+            clientSecret: 's3cret',
+          },
+        },
+      },
+    },
+  })
+  const configure = (secret: string) =>
+    writeFileSync(
+      setup.config,
+      readFileSync(setup.config, 'utf8')
+        .replace('MCP_URL', `${setup.mcp.origin}/mcp`)
+        .replace('ISSUER', setup.as.issuer)
+        .replace(/"clientSecret":"[^"]*"/, `"clientSecret":"${secret}"`),
+    )
+  configure('s3cret')
+  const env = { SUPERGATEWAY_TOKEN_DIR: setup.tokens }
+  // With no terminal: no one is asked anything.
+  const one = run(
+    ['login', 'remote', '--config', setup.config, '--noBrowser'],
+    {
+      env,
+    },
+  )
+  assert.equal(await one.code, EXIT.done, one.said())
+  assert.equal(one.opened.length, 0)
+  const record = {
+    ...setup.record,
+    key: { ...setup.record.key, clientId: 'svc' },
+  }
+  const first = (await grantOf(setup, record))!.accessToken
+  // A login now is a new token, whatever is kept.
+  const again = run(['login', 'remote', '--config', setup.config], { env })
+  assert.equal(await again.code, EXIT.done, again.said())
+  assert.notEqual((await grantOf(setup, record))!.accessToken, first)
+  assert.equal(setup.as.grants.client_credentials, 2)
+
+  configure('wrong')
+  const refused = run(['login', 'remote', '--config', setup.config], { env })
+  assert.equal(await refused.code, EXIT.refused, refused.said())
+  assert.match(refused.said(), /invalid_client/)
+  assert.ok(!refused.said().includes('wrong'))
+})
+
+test('settings that cannot work are said before anyone is asked, and exit 1', async (t) => {
+  const setup = await setUp(t, {
+    config: {
+      mcpServers: {
+        remote: {
+          url: 'https://remote.example/mcp',
+          type: 'streamableHttp',
+          oauth: { grant: 'client_credentials', clientId: 'svc' },
+        },
+      },
+    },
+  })
+  const one = run(['login', 'remote', '--config', setup.config], {
+    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+  })
+  assert.equal(await one.code, EXIT.failed)
+  assert.match(one.said(), /^Error: [^\n]+\n$/)
+  assert.match(
+    one.said(),
+    /"grant": "client_credentials" needs issuer or tokenUrl, so its credentials go only to the server meant/,
+  )
+  assert.match(
+    one.said(),
+    /"grant": "client_credentials" needs clientId, and clientSecret or clientPrivateKey/,
+  )
+})
+
+test('a login stopped by a signal ends, letting go of what it held; the next takes it up', async (t) => {
+  const setup = await setUp(t)
+  const stop = new AbortController()
+  const one = run(['login', 'remote', '--config', setup.config], {
+    browse: false,
+    signal: stop.signal,
+  })
+  await until(one, /Sign in to/)
+  const address = /open (http\S+)/.exec(one.said())![1]
+  stop.abort(new Error('Caught SIGINT'))
+  assert.equal(await one.code, EXIT.failed, one.said())
+  assert.match(one.said(), /\nError: .*\n$/)
+  // The next login is not kept waiting on the one stopped: it takes up the
+  // address already shown (the browser may still be on it), as its own.
+  const two = run(['login', 'remote', '--config', setup.config])
+  await until(two, /Sign in to/)
+  assert.equal(/open (http\S+)/.exec(two.said())![1], address)
+  assert.doesNotMatch(two.said(), /Another supergateway/)
+  await browse(address)
+  assert.equal(await two.code, EXIT.done, two.said())
+  assert.ok(await grantOf(setup))
+})
+
+test('logout revokes the grant’s tokens, removes it, and is done whether or not there was one', async (t) => {
+  const setup = await setUp(t)
+  const login = run(['login', 'remote', '--config', setup.config])
+  assert.equal(await login.code, EXIT.done, login.said())
+  const grant = (await grantOf(setup))!
+  const out = run(['logout', 'remote', '--config', setup.config])
+  assert.equal(await out.code, EXIT.done, out.said())
+  assert.equal(out.said(), 'Logged out of remote\n')
+  assert.deepEqual(
+    setup.as.revocations.map((one) => [one.token, one.hint, one.client]),
+    [
+      [grant.refreshToken, 'refresh_token', 'gw'],
+      [grant.accessToken, 'access_token', 'gw'],
+    ],
+  )
+  assert.equal(await grantOf(setup), undefined)
+  assert.ok(!setup.as.valid.has(grant.accessToken))
+  const again = run(['logout', 'remote', '--config', setup.config])
+  assert.equal(await again.code, EXIT.done)
+  assert.equal(again.said(), 'Not logged in to remote: nothing to remove\n')
+})
+
+test('a revoke that fails, or cannot be asked for, is a warning; the grant is removed all the same', async (t) => {
+  const noRevoke = await setUp(t, {
+    as: {
+      metadataChange: (metadata) => {
+        delete metadata.revocation_endpoint
+        return metadata
+      },
+    },
+  })
+  assert.equal(
+    await run(['login', 'remote', '--config', noRevoke.config]).code,
+    EXIT.done,
+  )
+  const out = run(['logout', 'remote', '--config', noRevoke.config])
+  assert.equal(await out.code, EXIT.done)
+  assert.equal(
+    out.said(),
+    `Warning: ${noRevoke.as.issuer} offers no way to revoke tokens: they are removed here, and stay good there until they expire\nLogged out of remote\n`,
+  )
+  assert.equal(await grantOf(noRevoke), undefined)
+
+  const failing = await setUp(t)
+  assert.equal(
+    await run(['login', 'remote', '--config', failing.config]).code,
+    EXIT.done,
+  )
+  // The revocation endpoint is gone (the server answers 404 there now).
+  const revoke = new URL(`${failing.as.issuer}/revoke`)
+  failing.as.options.awayFrom = [revoke.pathname]
+  const failed = run(['logout', 'remote', '--config', failing.config])
+  assert.equal(await failed.code, EXIT.done)
+  assert.match(
+    failed.said(),
+    /^Warning: \S+ did not revoke the refresh token or the access token: removed here, it may stay good there until it expires\nLogged out of remote\n$/,
+  )
+  assert.equal(await grantOf(failing), undefined)
+})
+
+test('a grant that cannot be read is removed by logout, unrevoked', async (t) => {
+  const setup = await setUp(t)
+  assert.equal(
+    await run(['login', 'remote', '--config', setup.config]).code,
+    EXIT.done,
+  )
+  const [file] = (await import('node:fs'))
+    .readdirSync(setup.tokens)
+    .filter((name) => /^grant-.*\.json$/.test(name))
+  writeFileSync(join(setup.tokens, file), '{"half a reco')
+  await assert.rejects(setup.storage.read(setup.record))
+  const out = run(['logout', 'remote', '--config', setup.config])
+  assert.equal(await out.code, EXIT.done, out.said())
+  assert.match(
+    out.said(),
+    /^Warning: .*: it is removed without being revoked\nLogged out of remote\n$/,
+  )
+  assert.equal(await setup.storage.read(setup.record), undefined)
+  assert.deepEqual(setup.as.revocations, [])
+  // And the next login is kept as usual.
+  assert.equal(
+    await run(['login', 'remote', '--config', setup.config]).code,
+    EXIT.done,
+  )
+  assert.ok(await grantOf(setup))
+})
+
+test('a server that cannot be asked has every login kept for its URL removed, unrevoked', async (t) => {
+  const setup = await setUp(t)
+  assert.equal(
+    await run(['login', 'remote', '--config', setup.config]).code,
+    EXIT.done,
+  )
+  await setup.mcp.close()
+  const out = run(['logout', 'remote', '--config', setup.config])
+  assert.equal(await out.code, EXIT.done, out.said())
+  assert.match(
+    out.said(),
+    /^Warning: Could not reach \S+: .*: the logins kept for \S+ are removed without being revoked\nLogged out of remote\n$/,
+  )
+  assert.equal(await grantOf(setup), undefined)
+  assert.deepEqual(setup.as.revocations, [])
+})
+
+test('logout --prune removes, and revokes, the logins of servers the file no longer names', async (t) => {
+  const setup = await setUp(t)
+  assert.equal(
+    await run(['login', 'remote', '--config', setup.config]).code,
+    EXIT.done,
+  )
+  // A login for a server since taken out of the file.
+  const gone: OAuthRecord = {
+    kind: 'grant',
+    key: {
+      principal: 'local',
+      issuer: setup.as.issuer,
+      resource: 'https://gone.example/mcp',
+    },
+  }
+  await setup.storage.write(
+    gone,
+    {
+      ...(await grantOf(setup))!,
+      accessToken: 'at-gone',
+      refreshToken: 'rt-gone',
+    },
+    0,
+  )
+  const pending: OAuthRecord = { ...gone, kind: 'pending' }
+  await setup.storage.write(pending, { started: 1 }, 0)
+  const out = run(['logout', '--prune', '--config', setup.config])
+  assert.equal(await out.code, EXIT.done, out.said())
+  assert.equal(
+    out.said(),
+    [
+      `Removed the login for https://gone.example/mcp at ${setup.as.issuer}`,
+      `Removed the login under way for https://gone.example/mcp at ${setup.as.issuer}`,
+      'Removed 2',
+      '',
+    ].join('\n'),
+  )
+  assert.deepEqual(
+    setup.as.revocations.map((one) => one.token),
+    ['rt-gone', 'at-gone'],
+  )
+  assert.equal(await setup.storage.read(gone), undefined)
+  assert.equal(await setup.storage.read(pending), undefined)
+  assert.ok(await grantOf(setup))
+  const again = run(['logout', '--prune', '--config', setup.config])
+  assert.equal(await again.code, EXIT.done)
+  assert.equal(again.said(), 'Nothing to remove\n')
+})
+
+test('a login pruned at a server that cannot revoke it is removed with a warning', async (t) => {
+  const setup = await setUp(t)
+  const storage = setup.storage
+  const at = (issuer: string, resource: string): OAuthRecord => ({
+    kind: 'grant',
+    key: { principal: 'local', issuer, resource },
+  })
+  const value = {
+    accessToken: 'at',
+    tokenType: 'Bearer',
+    clientId: 'gw',
+    issuedAt: Date.now(),
+  }
+  // A server with no metadata; one that does not revoke; one unreachable.
+  const bare = await startOAuthServer({ metadata: 'none' })
+  t.after(() => bare.close())
+  await storage.write(at(bare.issuer, 'https://a.example/mcp'), value, 0)
+  const noRevoke = await startOAuthServer({
+    metadataChange: (metadata) => {
+      delete metadata.revocation_endpoint
+      return metadata
+    },
+  })
+  t.after(() => noRevoke.close())
+  await storage.write(at(noRevoke.issuer, 'https://b.example/mcp'), value, 0)
+  const refusing = await startOAuthServer({ awayFrom: ['/revoke'] })
+  t.after(() => refusing.close())
+  await storage.write(at(refusing.issuer, 'https://c.example/mcp'), value, 0)
+  await storage.write(
+    at('https://unreachable.invalid', 'https://d.example/mcp'),
+    value,
+    0,
+  )
+  const out = run(['logout', '--prune', '--config', setup.config])
+  assert.equal(await out.code, EXIT.done, out.said())
+  const said = out.said()
+  assert.match(
+    said,
+    new RegExp(
+      `Warning: ${bare.issuer} offers no way to revoke tokens; removed here only`,
+    ),
+  )
+  assert.match(
+    said,
+    new RegExp(
+      `Warning: ${noRevoke.issuer} offers no way to revoke tokens; removed here only`,
+    ),
+  )
+  assert.match(
+    said,
+    new RegExp(
+      `Warning: ${refusing.issuer} did not revoke a token of a removed login; it may stay good there until it expires`,
+    ),
+  )
+  assert.match(
+    said,
+    /Warning: Could not revoke a login at https:\/\/unreachable\.invalid \(.*\); removed here only/,
+  )
+  assert.match(said, /Removed 4\n$/)
+  assert.deepEqual(await storage.list('grant'), [])
+})
+
+test('a store that cannot be listed fails the prune', async (t) => {
+  const setup = await setUp(t)
+  writeFileSync(setup.tokens, 'not a directory')
+  const out = run(['logout', '--prune', '--config', setup.config])
+  assert.equal(await out.code, EXIT.failed)
+  assert.match(out.said(), /^Error: /)
+})
+
+test('each failure ends with its exit code', () => {
+  const login = (failure: string, cause?: unknown) =>
+    exitCodeOf(new OAuthLoginError(failure as never, 'x', undefined, { cause }))
+  assert.equal(login('denied'), EXIT.refused)
+  assert.equal(login('refused'), EXIT.refused)
+  for (const failure of [
+    'expired',
+    'timeout',
+    'cancelled',
+    'superseded',
+    'unsupported',
+    'mismatch',
+    'failed',
+  ])
+    assert.equal(login(failure), EXIT.failed, failure)
+  const unreachable = new OAuthHttpError('gone', undefined, true)
+  assert.equal(login('failed', unreachable), EXIT.tryLater)
+  assert.equal(login('failed', new OAuthHttpError('bad')), EXIT.failed)
+  assert.equal(
+    login('failed', new OAuthTokenError('transient', 'x')),
+    EXIT.tryLater,
+  )
+  assert.equal(
+    login('failed', new OAuthTokenError('unknown', 'x')),
+    EXIT.tryLater,
+  )
+  assert.equal(
+    login('failed', new OAuthTokenError('invalidGrant', 'x')),
+    EXIT.failed,
+  )
+  assert.equal(login('expired', unreachable), EXIT.failed)
+  assert.equal(exitCodeOf(new OAuthTokenError('transient', 'x')), EXIT.tryLater)
+  assert.equal(exitCodeOf(new OAuthTokenError('unknown', 'x')), EXIT.tryLater)
+  for (const failure of ['invalidGrant', 'invalidClient', 'rejected'])
+    assert.equal(
+      exitCodeOf(new OAuthTokenError(failure as never, 'x')),
+      EXIT.refused,
+      failure,
+    )
+  assert.equal(exitCodeOf(unreachable), EXIT.tryLater)
+  assert.equal(exitCodeOf(new OAuthHttpError('bad')), EXIT.failed)
+  assert.equal(exitCodeOf(new Error('x')), EXIT.failed)
+})
+
+test('what the file is warned about is said; a token with no expiry is said without one', async (t) => {
+  const setup = await setUp(t, { as: { expiresIn: undefined } })
+  writeFileSync(
+    setup.config,
+    JSON.stringify({
+      tokenDir: setup.tokens,
+      mcpServers: {
+        remote: {
+          url: `${setup.mcp.origin}/sse`,
+          type: 'sse',
+          oauth: { clientId: 'gw', clientSecrett: 'x' },
+        },
+      },
+    }),
+  )
+  const one = run(['login', 'remote', '--config', setup.config])
+  assert.equal(await one.code, EXIT.done, one.said())
+  assert.match(one.said(), /^Warning: [^\n]*clientSecrett/)
+  assert.match(
+    one.said(),
+    new RegExp(`\\nLogged in to remote at ${setup.as.issuer}\\. Kept in `),
+  )
+  assert.ok(await grantOf(setup))
+})
+
+test('a browser sent back to this machine at a configured address needs no terminal', async (t) => {
+  const setup = await setUp(t)
+  const port = await new Promise<number>((resolve) => {
+    const probe = createServer().listen(0, '127.0.0.1', () => {
+      const { port } = probe.address() as { port: number }
+      probe.close(() => resolve(port))
+    })
+  })
+  writeFileSync(
+    setup.config,
+    JSON.stringify({
+      tokenDir: setup.tokens,
+      mcpServers: {
+        remote: {
+          url: `${setup.mcp.origin}/mcp`,
+          type: 'streamableHttp',
+          oauth: {
+            clientId: 'gw',
+            redirectUrl: `http://127.0.0.1:${port}/callback`,
+          },
+        },
+      },
+    }),
+  )
+  const one = run(['login', 'remote', '--config', setup.config])
+  assert.equal(await one.code, EXIT.done, one.said())
+  assert.match(one.said(), new RegExp(`127\\.0\\.0\\.1%3A${port}`))
+})
+
+test('a paste waited for ends when the command is stopped', async (t) => {
+  const setup = await setUp(t)
+  const stop = new AbortController()
+  const one = run(
+    ['login', 'remote', '--config', setup.config, '--noBrowser'],
+    {
+      terminal: true,
+      signal: stop.signal,
+    },
+  )
+  await until(one, /Then paste here/)
+  stop.abort(new Error('Caught SIGINT'))
+  assert.equal(await one.code, EXIT.failed, one.said())
+  assert.equal(await grantOf(setup), undefined)
+})
+
+test('a logout the store cannot carry out exits 1', async (t) => {
+  const setup = await setUp(t)
+  writeFileSync(setup.tokens, 'not a directory')
+  const out = run(['logout', 'remote', '--config', setup.config])
+  assert.equal(await out.code, EXIT.failed, out.said())
+  // The store itself fails, not a record in it.
+  assert.match(out.said(), /^Error: E[A-Z]+: [^\n]+\n$/)
+})
+
+test('logout removes a login under way too, and a revoke it cannot even try is a warning', async (t) => {
+  const setup = await setUp(t)
+  assert.equal(
+    await run(['login', 'remote', '--config', setup.config]).code,
+    EXIT.done,
+  )
+  await setup.storage.write({ ...setup.record, kind: 'pending' }, { x: 1 }, 0)
+  // A key that cannot be read: the client cannot be made to revoke with.
+  writeFileSync(
+    setup.config,
+    JSON.stringify({
+      tokenDir: setup.tokens,
+      mcpServers: {
+        remote: {
+          url: `${setup.mcp.origin}/mcp`,
+          type: 'streamableHttp',
+          oauth: { clientId: 'gw', clientPrivateKey: 'not a key' },
+        },
+      },
+    }),
+  )
+  const out = run(['logout', 'remote', '--config', setup.config])
+  assert.equal(await out.code, EXIT.done, out.said())
+  assert.equal(
+    out.said(),
+    'Warning: Could not revoke the login (clientPrivateKey is not a private key (PEM, or a JWK with its private part)): removed here, it may stay good there until it expires\nLogged out of remote\n',
+  )
+  assert.deepEqual(await setup.storage.list('grant'), [])
+  assert.deepEqual(await setup.storage.list('pending'), [])
+})

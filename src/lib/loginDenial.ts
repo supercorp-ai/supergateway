@@ -86,21 +86,50 @@ export const isLoginDenial = (error: unknown) =>
   (error.data as { supergateway?: unknown } | undefined)?.supergateway !==
     undefined
 
-/** Where signing in to one remote server stands, for `status()`. */
+/**
+ * Where signing in to one remote server stands, for `status()`. Every union
+ * here is open: more states, reasons and ways of registering may be added,
+ * so handle one you do not know as its nearest general case (a state as
+ * `loginRequired`, a reason as "a login is needed").
+ */
 export interface LoginStatus {
   /**
    * - `none`: the server has not asked for a token;
    * - `authorized`: a token is in use;
    * - `refreshing`: the token is being refreshed;
+   * - `paused`: getting a token failed for now (the server could not be
+   *   reached, or could not answer), and is not tried again before
+   *   `retryAt`;
    * - `loginRequired`: someone has to sign in (at `url`, once known), or
    *   signing in failed in a way another try would repeat (`error`).
    */
-  state: 'none' | 'authorized' | 'refreshing' | 'loginRequired'
+  state: 'none' | 'authorized' | 'refreshing' | 'paused' | 'loginRequired'
+  /**
+   * Why, as a code: for `loginRequired` (and `none`, once a health check
+   * has found no login), one of the grant's
+   * (`notLoggedIn`, `noRefreshToken`, `refreshTokenExpired`,
+   * `refreshTokenRefused`, `clientUnknown`, `clientChanged`,
+   * `refreshRefused`, `requestChanged`), or `scopeRequired` (the server asked
+   * for more scopes), `tokenRejected` (it refused a token just issued) or
+   * `loginFailed` (signing in cannot work as configured, or was refused);
+   * for `paused`, `refreshFailed`.
+   */
+  reason?: string
   /** When the token in use expires, if the server said (ISO 8601). */
   expiresAt?: string
+  /** When getting a token is tried again, while `paused` (ISO 8601). */
+  retryAt?: string
   url?: string
   userCode?: string
   error?: string
+  /** The resource the token is for, once the server has said. */
+  resource?: string
+  /**
+   * How the client signing in was had, once known: `preRegistered`
+   * (`clientId`), `cimd` (`clientMetadataUrl`), or `dcr` (registered by the
+   * gateway itself).
+   */
+  registration?: 'preRegistered' | 'cimd' | 'dcr'
 }
 
 /** A login that needs the user: the library's `onLogin` is told. */

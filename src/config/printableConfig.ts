@@ -2,6 +2,7 @@ import type { Config, EndpointOptions, InnerServer } from './configFile.js'
 import { redactQuery } from '../lib/urlCredentials.js'
 import { isSensitiveHeader } from '../lib/headers.js'
 import { PROCESS_KEYS } from './configKeys.js'
+import type { OAuthBlock } from './oauthSettings.js'
 
 /**
  * The config as a file would write it, secrets redacted unless `redact` is
@@ -23,6 +24,17 @@ export function printableConfig(config: Config, redact = true): unknown {
     if (o.headers) out.headers = redactMap(o.headers)
     return out
   }
+  // `oauth` as a file writes it, its secrets hidden: the top level's
+  // defaults are in each entry's.
+  const oauth = ({ settings }: OAuthBlock) => ({
+    ...settings,
+    ...(settings.clientSecret !== undefined && {
+      clientSecret: hidden(settings.clientSecret),
+    }),
+    ...(settings.clientPrivateKey !== undefined && {
+      clientPrivateKey: hidden(settings.clientPrivateKey),
+    }),
+  })
   const server = (s: Omit<InnerServer, 'name'>) => {
     const out = sourceFields(s.source, redact)
     // Every value: a secret goes by any name here (DATABASE_URL, PGPASS).
@@ -36,6 +48,7 @@ export function printableConfig(config: Config, redact = true): unknown {
     if (s.toolPrefix) out.toolPrefix = s.toolPrefix
     if (s.tools) out.tools = s.tools
     if (s.toolNames) out.toolNames = s.toolNames
+    if (s.oauth) out.oauth = oauth(s.oauth)
     // A combined server's own process settings.
     PROCESS_KEYS.forEach((key) => {
       if (s[key] !== undefined) out[key] = s[key]
@@ -43,7 +56,7 @@ export function printableConfig(config: Config, redact = true): unknown {
     return out
   }
   const entries = Object.fromEntries(
-    config.entries.map(({ name, path, server: s, ...rest }) => [
+    config.entries.map(({ name, path, server: s, oauth: o, ...rest }) => [
       name,
       {
         ...('members' in s
@@ -55,6 +68,7 @@ export function printableConfig(config: Config, redact = true): unknown {
           : server(s)),
         ...(path === `/${name}` ? {} : { path }),
         ...options(rest),
+        ...(o && { oauth: oauth(o) }),
       },
     ]),
   )

@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { discover } from '../src/lib/oauthDiscovery.js'
+import { authServerAt, discover } from '../src/lib/oauthDiscovery.js'
 import {
   startOAuthServer,
   type OAuthServerOptions,
@@ -583,4 +583,84 @@ test('issuers may be pinned as a list, any of which the resource names; what it 
     ).listed,
     undefined,
   )
+})
+
+// Explicit endpoints: an authorization server without metadata (GitHub
+// apps, Slack, Salesforce), configured by its token and login addresses.
+
+test('a server configured by its endpoints is not looked up, and is known by its issuer, else its token endpoint', async (t) => {
+  const as = await server(t, { prm: 'none', metadata: 'none' })
+  const endpoints = {
+    tokenUrl: 'https://login.example/oauth/token?v=1',
+    authorizationUrl: 'https://login.example/oauth/authorize',
+  }
+  const found = await discover(new URL(`${as.resource}?q=1`), { endpoints })
+  assert.deepEqual(found.authServer, {
+    issuer: 'https://login.example/oauth/token?v=1',
+    authorizationEndpoint: new URL(endpoints.authorizationUrl),
+    tokenEndpoint: new URL(endpoints.tokenUrl),
+    codeChallengeMethods: [],
+    sendsIssuer: false,
+    acceptsClientUrl: false,
+    guessed: false,
+  })
+  assert.equal(found.resource, `${as.resource}?q=1`)
+  assert.equal(found.resourceId, as.resource)
+  assert.equal(found.scopesSupported, undefined)
+  assert.equal(found.listed, undefined)
+  // Only the resource's metadata was looked for; no server's.
+  assert.ok(paths(as).every((path) => path.includes('protected-resource')))
+
+  // An issuer configured names it; a token endpoint alone is enough.
+  const named = await discover(new URL(as.resource), {
+    endpoints: { tokenUrl: endpoints.tokenUrl },
+    issuer: 'https://login.example',
+  })
+  assert.equal(named.authServer.issuer, 'https://login.example')
+  assert.equal(named.authServer.authorizationEndpoint, undefined)
+})
+
+test('a server configured by its endpoints still reads what the resource says of itself', async (t) => {
+  const as = await server(t)
+  const found = await discover(new URL(as.resource), {
+    endpoints: { tokenUrl: `${as.issuer}/token` },
+  })
+  assert.deepEqual(found.scopesSupported, ['read', 'write'])
+  assert.deepEqual(found.listed, [as.issuer])
+  assert.equal(found.authServer.issuer, `${as.issuer}/token`)
+  assert.equal(found.authServer.revocationEndpoint, undefined)
+  assert.deepEqual(paths(as), ['/.well-known/oauth-protected-resource/mcp'])
+})
+
+test('endpoints that are not safe to send credentials to are refused, by name', async (t) => {
+  const as = await server(t, { prm: 'none' })
+  const refused = async (
+    endpoints: { tokenUrl: string; authorizationUrl?: string },
+    message: RegExp,
+  ) =>
+    assert.rejects(discover(new URL(as.resource), { endpoints }), {
+      name: 'OAuthHttpError',
+      message,
+    })
+  await refused(
+    { tokenUrl: 'http://login.example/token' },
+    /^The tokenUrl must use https \(http only on this machine\)/,
+  )
+  await refused({ tokenUrl: 'not a url' }, /^The tokenUrl is not a URL/)
+  await refused(
+    {
+      tokenUrl: 'https://login.example/token',
+      authorizationUrl: 'https://u:p@login.example/authorize',
+    },
+    /^The authorizationUrl must not carry a user name/,
+  )
+})
+
+test('a grant’s server is looked up by its issuer alone', async (t) => {
+  const as = await server(t)
+  const found = await authServerAt(as.issuer)
+  assert.equal(found?.issuer, as.issuer)
+  assert.equal(found?.revocationEndpoint?.href, `${as.issuer}/revoke`)
+  const bare = await server(t, { metadata: 'none' })
+  assert.equal(await authServerAt(bare.issuer), undefined)
 })

@@ -537,3 +537,151 @@ test(
     assert.equal(await new FileOAuthStorage(dir).write(grant, tokens, 1), 2)
   },
 )
+
+// discard: a user's own `supergateway logout`, which must work on whatever
+// the record holds.
+
+test('discarding removes a record, and its generations go on counting', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  // Nothing there: nothing to do, and nothing written.
+  await storage.discard(grant)
+  assert.deepEqual(readdirSync(storage.dir), [])
+  await storage.write(grant, tokens, 0)
+  await storage.write(grant, tokens, 1)
+  await storage.discard(grant)
+  assert.equal(await storage.read(grant), undefined)
+  assert.deepEqual(await storage.list('grant'), [])
+  // A writer that read the discarded record cannot bring it back.
+  await assert.rejects(storage.write(grant, tokens, 2), OAuthConflictError)
+  assert.equal(await storage.write(grant, { again: true }, 0), 4)
+  // Discarding what is already gone changes nothing.
+  await storage.discard(grant)
+  await storage.discard(grant)
+  assert.equal(await storage.read(grant), undefined)
+  assert.equal(await storage.write(grant, tokens, 0), 6)
+})
+
+test('a record that cannot be read is discarded unread, and is gone for good', async (t) => {
+  const changes: Array<[string, (stored: any) => unknown]> = [
+    ['not JSON', () => undefined],
+    ['newer', (s) => ({ ...s, format: 2 })],
+    ['encrypted', (s) => ({ ...s, encryption: 'aes-256-gcm' })],
+    ['another key', (s) => ({ ...s, key: { ...s.key, principal: 'mallory' } })],
+  ]
+  for (const [what, change] of changes) {
+    const storage = new FileOAuthStorage(directory(t))
+    await storage.write(grant, tokens, 0)
+    await storage.write(grant, tokens, 1)
+    if (what === 'not JSON') writeFileSync(recordFile(storage.dir), '{"form')
+    else tamper(storage.dir, change)
+    await assert.rejects(storage.read(grant), OAuthStorageError, what)
+    await storage.discard(grant)
+    assert.equal(await storage.read(grant), undefined, what)
+    // Only the removal is left, past the generation that could not be read.
+    assert.deepEqual(
+      readdirSync(storage.dir).map((name) => name.replace(/^.*?\./, '')),
+      ['3.json'],
+      what,
+    )
+    assert.equal(await storage.write(grant, tokens, 0), 4, what)
+  }
+})
+
+test('a record file that cannot be opened is discarded past it', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  await storage.write(grant, tokens, 0)
+  const file = recordFile(storage.dir)
+  rmSync(file)
+  mkdirSync(file)
+  await assert.rejects(storage.read(grant), OAuthStorageError)
+  await storage.discard(grant)
+  assert.equal(await storage.read(grant), undefined)
+  assert.equal(await storage.write(grant, tokens, 0), 3)
+})
+
+test('a record written while it is discarded is discarded too; one that keeps changing is an error', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  await storage.write(grant, tokens, 0)
+  // Another process writes between each read and its removal.
+  const remove = storage.remove.bind(storage)
+  let races = 2
+  storage.remove = async (record, expected) => {
+    if (races-- > 0) {
+      const now = (await storage.read(record))!.generation
+      await storage.write(record, { meanwhile: races }, now)
+    }
+    return remove(record, expected)
+  }
+  await storage.discard(grant)
+  assert.equal(await storage.read(grant), undefined)
+  assert.equal(races, -1)
+
+  await storage.write(grant, tokens, 0)
+  races = 5
+  await assert.rejects(storage.discard(grant), OAuthConflictError)
+  // The record is the last one written, untouched.
+  assert.deepEqual((await storage.read(grant))?.value, { meanwhile: 0 })
+  assert.equal(races, 0)
+})
+
+test('an unreadable record written past while it is discarded is discarded past that too', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  await storage.write(grant, tokens, 0)
+  tamper(storage.dir, (s) => ({ ...s, format: 2 }))
+  // Another process puts the next generation in place between the look at
+  // the newest generation and the removal written after it.
+  type Commit = (
+    record: OAuthRecord,
+    base: string,
+    expected: number,
+    after: number,
+    content: object,
+  ) => Promise<number>
+  const inner = storage as unknown as { commit: Commit }
+  const commit = inner.commit.bind(storage)
+  let races = 2
+  inner.commit = async (record, base, expected, after, content) => {
+    if (races-- > 0) writeFileSync(`${base}.${after + 1}.json`, '{"form')
+    return commit(record, base, expected, after, content)
+  }
+  await storage.discard(grant)
+  assert.equal(await storage.read(grant), undefined)
+  // Generations 2 and 3 were put in its way; the removal is 4.
+  assert.equal(await storage.write(grant, tokens, 0), 5)
+
+  tamper(storage.dir, (s) => ({ ...s, format: 2 }))
+  races = 5
+  await assert.rejects(storage.discard(grant), OAuthConflictError)
+  await assert.rejects(storage.read(grant), OAuthStorageError)
+})
+
+test('a store that fails while discarding says so, rather than trying again', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  await storage.write(grant, tokens, 0)
+  const failing = (error: Error) => async () => {
+    throw error
+  }
+  // Reading, removing, and writing past a record that cannot be read.
+  const read = storage.read.bind(storage)
+  storage.read = failing(new TypeError('read failed'))
+  await assert.rejects(storage.discard(grant), /read failed/)
+  storage.read = read
+  const remove = storage.remove.bind(storage)
+  let removes = 0
+  storage.remove = async () => {
+    removes++
+    throw new TypeError('remove failed')
+  }
+  await assert.rejects(storage.discard(grant), /remove failed/)
+  assert.equal(removes, 1)
+  storage.remove = remove
+  tamper(storage.dir, (s) => ({ ...s, format: 2 }))
+  const inner = storage as unknown as { commit: () => Promise<number> }
+  let commits = 0
+  inner.commit = async () => {
+    commits++
+    throw new TypeError('write failed')
+  }
+  await assert.rejects(storage.discard(grant), /write failed/)
+  assert.equal(commits, 1)
+})

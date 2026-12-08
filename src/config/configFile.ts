@@ -151,7 +151,12 @@ function readConfig(
     (entry) => effectiveTransport(entry, defaults),
     fail,
   )
-  return { gateway, defaults, entries }
+  return {
+    gateway,
+    defaults,
+    entries,
+    ...(topOAuth !== undefined && { oauth: topOAuth }),
+  }
 }
 
 // Stdio output carries one entry, and only a remote one: a local server

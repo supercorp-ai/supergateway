@@ -5,13 +5,15 @@ import {
   type OAuthRecord,
   type OAuthStorage,
 } from './oauthStorage.js'
-import type { AuthMethod, OAuthClientInfo } from './oauthTokens.js'
+import type { AuthMethod, ClientKey, OAuthClientInfo } from './oauthTokens.js'
 
 /** How the gateway is to identify itself, as configured. */
 export interface ClientSettings {
   /** A client registered in advance with the authorization server. */
   clientId?: string
   clientSecret?: string
+  /** Its private key, for `private_key_jwt`. */
+  privateKey?: ClientKey
   authMethod?: AuthMethod
   /** The URL of a Client ID Metadata Document that names this gateway. */
   clientMetadataUrl?: string
@@ -69,12 +71,7 @@ export async function clientFor(
   storage: OAuthStorage,
   options: OAuthRequestOptions = {},
 ): Promise<OAuthClientInfo> {
-  if (settings.clientId)
-    return {
-      clientId: settings.clientId,
-      clientSecret: settings.clientSecret,
-      authMethod: settings.authMethod,
-    }
+  if (settings.clientId) return configuredClient(settings)
   const how = settings.registration ?? 'auto'
   if (
     how === 'cimd' ||
@@ -194,14 +191,7 @@ export async function grantClient(
   clientId: string,
   storage: OAuthStorage,
 ): Promise<{ client: OAuthClientInfo; forget?: () => Promise<void> }> {
-  if (settings.clientId)
-    return {
-      client: {
-        clientId: settings.clientId,
-        clientSecret: settings.clientSecret,
-        authMethod: settings.authMethod,
-      },
-    }
+  if (settings.clientId) return { client: configuredClient(settings) }
   if (clientId === settings.clientMetadataUrl)
     return { client: { clientId, authMethod: 'none' } }
   const kept = (await storage.list('client', { issuer: server.issuer })).find(
@@ -220,6 +210,31 @@ export async function grantClient(
       ),
   }
 }
+
+/** The client registered in advance, as configured. */
+const configuredClient = (settings: ClientSettings): OAuthClientInfo => ({
+  clientId: settings.clientId!,
+  clientSecret: settings.clientSecret,
+  ...(settings.privateKey && { privateKey: settings.privateKey }),
+  authMethod: settings.authMethod,
+})
+
+/**
+ * Which way the client was had: registered in advance, named by a
+ * metadata document (CIMD), or registered by this gateway (DCR).
+ */
+export type Registered = 'preRegistered' | 'cimd' | 'dcr'
+
+/** Which way the client a grant was issued to was had. */
+export const registeredBy = (
+  settings: ClientSettings,
+  clientId: string,
+): Registered =>
+  settings.clientId === clientId
+    ? 'preRegistered'
+    : clientId === settings.clientMetadataUrl
+      ? 'cimd'
+      : 'dcr'
 
 // How to ask to authenticate: as a public client where the server takes
 // one, or says nothing; else with a secret, as it takes one. Some servers

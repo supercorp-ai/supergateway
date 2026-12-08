@@ -1,12 +1,15 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { readOAuth } from '../src/config/oauthSettings.js'
+import { isLoopback } from '../src/lib/oauthHttp.js'
 import {
   clientFor,
   forgetClient,
   grantClient,
+  registeredBy,
   type ClientNeeds,
   type Registration,
 } from '../src/lib/oauthClient.js'
@@ -498,4 +501,93 @@ test('a grant is refreshed by its own client: the one configured, the document, 
   const again = await grantClient(authServer, {}, deviceOnly.clientId, storage)
   await again.forget!()
   assert.equal((await storage.list('client')).length, 0)
+})
+
+test('status names the way the client got in: registered in advance, a metadata document, or registered here', () => {
+  const settings = {
+    clientId: 'gw',
+    clientMetadataUrl: 'https://gw.example/client.json',
+  }
+  assert.equal(registeredBy(settings, 'gw'), 'preRegistered')
+  assert.equal(registeredBy(settings, 'https://gw.example/client.json'), 'cimd')
+  assert.equal(registeredBy(settings, 'abc123'), 'dcr')
+  assert.equal(registeredBy({}, 'abc123'), 'dcr')
+})
+
+test('a client configured with a key signs with it, at a server registered or not', async (t) => {
+  const { generateKeyPairSync } = await import('node:crypto')
+  const { clientKey } = await import('../src/lib/oauthTokens.js')
+  const privateKey = clientKey(
+    generateKeyPairSync('ed25519')
+      .privateKey.export({ type: 'pkcs8', format: 'pem' })
+      .toString(),
+  )
+  const as = await startOAuthServer({ registration: true })
+  t.after(() => as.close())
+  const { authServer } = await discover(new URL(as.resource))
+  const looked = as.requests.length
+  const dir = mkdtempSync(join(tmpdir(), 'oauth-client-key-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const storage = new FileOAuthStorage(join(dir, 'oauth'))
+  const settings = { clientId: 'svc', privateKey }
+  assert.deepEqual(await clientFor(authServer, settings, needs, storage), {
+    clientId: 'svc',
+    clientSecret: undefined,
+    authMethod: undefined,
+    privateKey,
+  })
+  assert.deepEqual(
+    (await grantClient(authServer, settings, 'svc', storage)).client,
+    {
+      clientId: 'svc',
+      clientSecret: undefined,
+      privateKey,
+      authMethod: undefined,
+    },
+  )
+  assert.equal(as.requests.length, looked)
+})
+
+// The client metadata document kept in the repository, for hosting at its
+// own `client_id` (draft-ietf-oauth-client-id-metadata-document): what a
+// gateway configured with it would send must be what it lists.
+test('the hosted client metadata document describes the client a gateway is with it', () => {
+  const document = JSON.parse(
+    readFileSync(
+      join(import.meta.dirname, '..', 'docs', 'oauth', 'client-metadata.json'),
+      'utf8',
+    ),
+  ) as Record<string, unknown>
+  // Its URL is one `clientMetadataUrl` takes.
+  const warnings: string[] = []
+  const block = readOAuth(
+    { clientMetadataUrl: document.client_id },
+    ['oauth'],
+    warnings,
+  )
+  assert.deepEqual(block?.problems, [])
+  assert.deepEqual(warnings, [])
+  // A public native client: nothing secret, nothing it does not use.
+  assert.equal(document.application_type, 'native')
+  assert.equal(document.token_endpoint_auth_method, 'none')
+  assert.deepEqual(document.token_endpoint_auth_methods_supported, ['none'])
+  for (const secret of ['client_secret', 'jwks', 'jwks_uri'])
+    assert.equal(secret in document, false, secret)
+  assert.deepEqual(document.grant_types, [
+    'authorization_code',
+    'refresh_token',
+  ])
+  assert.deepEqual(document.response_types, ['code'])
+  // The redirects a gateway makes with "callbackPort": 33418, at each
+  // loopback host (RFC 8252 §7.3), and nothing else.
+  assert.deepEqual(document.redirect_uris, [
+    'http://127.0.0.1:33418/callback',
+    'http://[::1]:33418/callback',
+    'http://localhost:33418/callback',
+  ])
+  for (const uri of document.redirect_uris as string[]) {
+    const url = new URL(uri)
+    assert.equal(url.protocol, 'http:')
+    assert.ok(isLoopback(url.hostname), uri)
+  }
 })

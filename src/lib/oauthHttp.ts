@@ -40,7 +40,12 @@ export interface OAuthResponse {
 
 /** A request that could not be made, or an answer that cannot be used. */
 export class OAuthHttpError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
+  constructor(
+    message: string,
+    options?: ErrorOptions,
+    /** The server could not be reached, or did not answer in time: try later. */
+    readonly unreachable = false,
+  ) {
     super(message, options)
     this.name = 'OAuthHttpError'
   }
@@ -328,6 +333,7 @@ function failed(
     return new OAuthHttpError(
       `The ${what} at ${url.origin} did not answer within ${timeout} ms`,
       { cause: error },
+      true,
     )
   const code = String(
     (error as { cause?: { code?: unknown } }).cause?.code ?? '',
@@ -340,6 +346,7 @@ function failed(
   return new OAuthHttpError(
     `Could not reach the ${what} at ${url.origin}: ${(error as Error).message}`,
     { cause: error },
+    true,
   )
 }
 

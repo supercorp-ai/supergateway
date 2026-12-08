@@ -1219,7 +1219,11 @@ test('a server whose token says no expiry is authorized without one', async (t) 
         })
   }
   assert.equal((await auth.wrap(send)(setup.as.resource)).status, 200)
-  assert.deepEqual(auth.status(), { state: 'authorized' })
+  assert.deepEqual(auth.status(), {
+    state: 'authorized',
+    resource: setup.as.resource,
+    registration: 'preRegistered',
+  })
 })
 
 test('a login that cannot work is said in status, with why', async (t) => {
@@ -1261,7 +1265,11 @@ test('a health check uses a token kept, but never starts a login', async (t) => 
     denied('loginRequired', /: a client's request starts the login$/),
   )
   assert.equal(setup.opened.length, 0)
-  assert.deepEqual(setup.auth.status(), { state: 'none' })
+  assert.deepEqual(setup.auth.status(), {
+    state: 'none',
+    reason: 'notLoggedIn',
+    resource: setup.as.resource,
+  })
   // A client's request starts one; a check is then told where, at once.
   await assert.rejects(setup.fetch(setup.as.resource), denied('loginRequired'))
   assert.equal(setup.opened.length, 1)
@@ -1311,7 +1319,11 @@ test('a login that has not shown its address yet is said without one', async (t)
     setup.fetch(setup.as.resource),
     denied('loginRequired', /: the address is in the gateway's log$/),
   )
-  assert.deepEqual(setup.auth.status(), { state: 'loginRequired' })
+  assert.deepEqual(setup.auth.status(), {
+    state: 'loginRequired',
+    reason: 'notLoggedIn',
+    resource: setup.as.resource,
+  })
   release()
   for (let i = 0; i < 300 && !(await grantOf(setup)); i++) await delay(10)
   assert.equal((await setup.fetch(setup.as.resource)).status, 200)
@@ -1330,7 +1342,11 @@ test('a grant gone between its token and its expiry is authorized without one', 
   storage.gone = (record) => record.kind === 'grant' && ++reads === 3
   assert.equal((await setup.fetch(setup.as.resource)).status, 200)
   assert.equal(reads >= 3, true)
-  assert.deepEqual(setup.auth.status(), { state: 'authorized' })
+  // The grant was gone when its client was looked for: not said.
+  assert.deepEqual(setup.auth.status(), {
+    state: 'authorized',
+    resource: setup.as.resource,
+  })
 })
 
 test('a browser login is told to onLogin by its address alone', async (t) => {

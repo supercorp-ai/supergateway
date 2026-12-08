@@ -31,8 +31,38 @@ import { exitWithError } from './exits.js'
 import { watchProcess } from './lib/exitWithProcess.js'
 import { onSignals, requestShutdown } from './lib/onSignals.js'
 
+/**
+ * `supergateway login …` and `supergateway logout …`. Only as the first
+ * argument: anywhere else a stray `login` is warned about and ignored, as
+ * before. Its locks are let go on the way out, as the gateway's are: the
+ * process exits through `process.exit`, after a signal too. A first signal
+ * cancels a login under way; a second does not wait for it.
+ */
+async function account(args: string[]) {
+  const { runLoginCommand } = await import('./loginCommand.js')
+  const controller = new AbortController()
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
+    process.on(signal, () => {
+      if (controller.signal.aborted) process.exit(1)
+      controller.abort(new Error(`Caught ${signal}`))
+    })
+  const code = await runLoginCommand(args, {
+    env: process.env,
+    stdin: process.stdin,
+    stderr: process.stderr,
+    readFile: (path) => readFileSync(path, 'utf8'),
+    signal: controller.signal,
+  })
+  // What it said is written out first: a pipe may still be taking it.
+  await new Promise<void>((resolve) =>
+    process.stderr.write('', () => resolve()),
+  )
+  process.exit(code)
+}
+
 async function main() {
   const args = hideBin(process.argv)
+  if (args[0] === 'login' || args[0] === 'logout') return account(args)
   const cli = parseCli(args)
   const cliLogger = getLogger({
     logLevel: cli.logLevel,

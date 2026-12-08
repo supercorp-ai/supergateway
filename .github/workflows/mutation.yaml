@@ -130,7 +130,10 @@ jobs:
         id: shards
         env:
           SHARDS: ${{ inputs.shards }}
-        run: echo "shards=$(node -e 'const n = Math.max(1, Math.min(256, Number(process.argv[1]))); console.log(JSON.stringify(Array.from({ length: n }, (_, i) => i + 1)))' "$SHARDS")" >> "$GITHUB_OUTPUT"
+        # 1..n for the matrix, which holds at most 256 jobs.
+        run: |
+          n=$(( SHARDS < 1 ? 1 : SHARDS > 256 ? 256 : SHARDS ))
+          echo "shards=[$(seq 1 "$n" | paste -sd, -)]" >> "$GITHUB_OUTPUT"
 
   shard:
     name: Shard ${{ matrix.shard }}

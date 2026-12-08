@@ -1,6 +1,7 @@
 import type { EntryOAuth } from '../config/cliForEntry.js'
 import type { LoginEvent, LoginStatus } from './loginDenial.js'
 import type { UpstreamAuth } from './upstreamAuth.js'
+import type { Connect } from './connectPage.js'
 import type { Logger } from '../types.js'
 import { redactUrl } from './urlCredentials.js'
 
@@ -19,6 +20,10 @@ export interface UpstreamFetchOptions {
   oauth?: EntryOAuth
   /** Told each login that needs the user. */
   onLogin?: (event: LoginEvent) => void
+  /** With `tokenSharing: "user"`: whose grant it sends, if anyone's. */
+  user?: { id: string; issuer: string }
+  /** With `tokenSharing: "user"`: the connect page users sign in through. */
+  connect?: Connect
 }
 
 /** A remote server's `send`, and, where signing in is configured, how it stands. */

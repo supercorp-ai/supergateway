@@ -9,6 +9,7 @@ import {
   type Sources,
   announceStart,
   checkRun,
+  connectsUsers,
   keyedServers,
 } from './invocation.js'
 import { mountOf } from './serverOptions.js'
@@ -171,6 +172,11 @@ export async function launch(
     warnUnauthenticated,
     warnBrowsers,
   }
+  // The connect page, where users sign in to a server that signs in each:
+  // made, and its code loaded, only when one does.
+  const connect = servers.some(connectsUsers)
+    ? new (await import('./lib/connectPage.js')).ConnectPage(logger)
+    : undefined
 
   // A mount whose requests pass the library's request hook, if it has one.
   const hooked = (server: KeyedServer, mount: Mount) => {
@@ -228,10 +234,18 @@ export async function launch(
           jwt: server.jwt,
           port: argv.port,
           hooks: host.hooksFor?.(server.name),
+          connect,
         }),
       )
       mounted.set(server, mount)
-      host.registerShutdown(mount.close, true)
+      // The connect page's sign-ins end with the server.
+      const close = connect
+        ? async () => {
+            connect.close()
+            await mount.close()
+          }
+        : mount.close
+      host.registerShutdown(close, true)
       let listener!: Server
       const listening = new Promise<AddressInfo>((resolve) => {
         listener = listenAlone(
@@ -240,9 +254,10 @@ export async function launch(
           logger,
           resolve,
           describe,
+          connect?.handle,
         )
       })
-      return { ...launched, listener, listening, shutdown: mount.close }
+      return { ...launched, listener, listening, shutdown: close }
     }
     if (input === 'stdio' && !argv.combined)
       host.fail(logger, `Error: ${input}→${argv.outputTransport} not supported`)
@@ -276,6 +291,7 @@ export async function launch(
           jwt: server.jwt,
           path: server.path,
           hooks: host.hooksFor?.(server.name),
+          connect,
         }),
       )
       mounted.set(server, mount)
@@ -283,6 +299,7 @@ export async function launch(
     })
   let closeStdio: (() => Promise<void>) | undefined
   const closeMounts = async () => {
+    connect?.close()
     await Promise.all(mounts.map((mount) => mount.close()))
   }
   host.registerShutdown(async () => {
@@ -295,6 +312,7 @@ export async function launch(
       logger,
       mounts,
       healthEndpoints: (run as { healthEndpoints: string[] }).healthEndpoints,
+      pages: connect?.handle,
       onListening: resolve,
       describe,
     })

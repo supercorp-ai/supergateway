@@ -72,6 +72,12 @@ export interface OAuthServerOptions {
    * `audience`, else this server's own resource.
    */
   jwt?: { audience?: string; subject?: string }
+  /**
+   * Changes made to an ID token's claims before it is signed. One is sent
+   * (OpenID Connect) with the tokens of a code asked for with the `openid`
+   * scope, when the server has keys (`jwt`).
+   */
+  idTokenChange?: (claims: Record<string, unknown>) => void
   /** Answers `/jwks` gives before answering properly (as tokenFailures). */
   jwksFailures?: Array<{ status?: number; body?: unknown; hang?: boolean }>
   /**
@@ -101,6 +107,9 @@ interface Code {
   challenge: string
   scope: string
   resource?: string
+  /** Who was signed in when it was issued. */
+  subject: string
+  nonce?: string
 }
 
 interface Refresh {
@@ -108,6 +117,7 @@ interface Refresh {
   scope: string
   family: string
   used: boolean
+  subject: string
 }
 
 export interface OAuthServer {
@@ -121,6 +131,14 @@ export interface OAuthServer {
   grants: Record<string, number>
   /** Access tokens the server considers valid. */
   valid: Set<string>
+  /**
+   * Who the browser is signed in as here (`sub`): what the authorization
+   * endpoint approves as. `jwt.subject`, or `user-1`, unless a test changes
+   * it.
+   */
+  signedIn: string
+  /** Who each access token issued is for. */
+  subjects: Map<string, string>
   /** Grant families revoked for reuse. */
   revoked: Set<string>
   options: OAuthServerOptions
@@ -191,6 +209,8 @@ export async function startOAuthServer(
     requests: [],
     grants: {},
     valid: new Set(),
+    signedIn: options.jwt?.subject ?? 'user-1',
+    subjects: new Map(),
     revoked: new Set(),
     options,
     approveDevices: () => devices.forEach((device) => (device.approved = true)),
@@ -252,15 +272,18 @@ export async function startOAuthServer(
     scope: string,
     family: string,
     resource?: string,
+    subject = state.signedIn,
   ) => {
     const accessToken = options.jwt
       ? await state.mint({
           client_id: clientId,
           scope,
+          sub: subject,
           ...(resource !== undefined && { aud: resource }),
         })
       : `at-${randomBytes(8).toString('hex')}`
     state.valid.add(accessToken)
+    state.subjects.set(accessToken, subject)
     const body: Record<string, unknown> = {
       access_token: accessToken,
       token_type: 'Bearer',
@@ -271,7 +294,13 @@ export async function startOAuthServer(
     } else body.expires_in = 3600
     if (family) {
       const refreshToken = `rt-${randomBytes(8).toString('hex')}`
-      refreshes.set(refreshToken, { clientId, scope, family, used: false })
+      refreshes.set(refreshToken, {
+        clientId,
+        scope,
+        family,
+        used: false,
+        subject,
+      })
       body.refresh_token = refreshToken
       if (options.refreshExpiresIn !== undefined)
         body.refresh_token_expires_in = options.refreshExpiresIn
@@ -439,6 +468,8 @@ export async function startOAuthServer(
           challenge: q.get('code_challenge') ?? '',
           scope: q.get('scope') ?? '',
           resource: q.get('resource') ?? undefined,
+          subject: state.signedIn,
+          nonce: q.get('nonce') ?? undefined,
         })
         reply.set('code', code)
       }
@@ -515,16 +546,28 @@ export async function startOAuthServer(
           code.challenge !== challenge
         )
           return tokenAnswer(res, 400, { error: 'invalid_grant' })
-        return tokenAnswer(
-          res,
-          200,
-          await tokens(
-            id,
-            code.scope,
-            randomBytes(4).toString('hex'),
-            form.get('resource') ?? code.resource,
-          ),
+        const answer = await tokens(
+          id,
+          code.scope,
+          randomBytes(4).toString('hex'),
+          form.get('resource') ?? code.resource,
+          code.subject,
         )
+        // OpenID Connect: who signed in, for the client that asked.
+        if (code.scope.split(' ').includes('openid') && state.keys.length) {
+          const now = Math.floor(Date.now() / 1000)
+          const claims: Record<string, unknown> = {
+            iss: state.issuer,
+            sub: code.subject,
+            aud: id,
+            iat: now,
+            exp: now + 300,
+            ...(code.nonce !== undefined && { nonce: code.nonce }),
+          }
+          options.idTokenChange?.(claims)
+          answer.id_token = await state.sign(claims, { typ: 'JWT' })
+        }
+        return tokenAnswer(res, 200, answer)
       }
 
       if (grant === 'refresh_token') {
@@ -542,6 +585,7 @@ export async function startOAuthServer(
           known.scope,
           known.family,
           form.get('resource') ?? undefined,
+          known.subject,
         )
         if (!(options.rotate ?? true)) {
           refreshes.delete(String(answer.refresh_token))

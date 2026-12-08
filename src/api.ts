@@ -282,6 +282,9 @@ export interface SupergatewayHooks {
    * A remote server with `oauth` needs someone to sign in: where, and with
    * which code for a device login. Observe-only; the login goes on whatever
    * this does. `server` is the entry's name, or `entry/member` when combined.
+   * For one that signs in each user (`tokenSharing: "user"`), told once per
+   * link made: `url` is the user's link to the connect page, and
+   * `principal` their id, to send it to them some other way too.
    */
   onLogin?(login: SupergatewayLogin): void
   /**
@@ -356,6 +359,7 @@ export type { ServerStatus as SupergatewayServerStatus }
 export type {
   LoginEvent as SupergatewayLogin,
   LoginStatus as SupergatewayLoginStatus,
+  UserLogins as SupergatewayUserLogins,
 } from './lib/loginDenial.js'
 
 const silent: Logger = { info() {}, error() {} }

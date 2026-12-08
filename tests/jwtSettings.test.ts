@@ -352,7 +352,7 @@ test('a value from the environment is checked as written', () => {
 // server's `oauth` would reach it as one account for all of them.
 test('jwt with a remote server’s oauth needs "tokenSharing": "shared", said where the oauth is', () => {
   const message =
-    /"jwt" lets in everyone its issuer signs in, and this "oauth" would reach the remote server as one account for all of them\. If that is meant, set "tokenSharing": "shared" here; an account per user \("user"\) is not supported in this version/
+    /"jwt" lets in everyone its issuer signs in, and this "oauth" would reach the remote server as one account for all of them\. If that is meant, set "tokenSharing": "shared" here; for each user's own account, "user"/
   // On the entry.
   const own = refused({
     mcpServers: { a: { ...remote, jwt: { issuer }, oauth: true } },
@@ -413,4 +413,254 @@ test('jwt with a remote server’s oauth needs "tokenSharing": "shared", said wh
     { jwt: { issuer }, oauth: true, mcpServers: { a: local } },
   ])
     assert.ok('config' in load(value), JSON.stringify(value))
+})
+
+// `tokenSharing: "user"`: each user's own account at the remote server,
+// through the gateway's connect page under `baseUrl`. With `jwt` (a file
+// no version before loaded), what can't work fails the load; without it,
+// as for every `oauth` problem, the login fails, and the file loads.
+const BASE_URL = 'https://gw.example'
+const perUser = (oauth: object = {}, more: object = {}) => ({
+  baseUrl: BASE_URL,
+  jwt: { issuer },
+  mcpServers: {
+    a: { ...remote, oauth: { tokenSharing: 'user', ...oauth }, ...more },
+  },
+})
+
+test('"tokenSharing": "user" loads with "jwt" and an https or loopback "baseUrl"', () => {
+  for (const value of [
+    perUser(),
+    perUser({ loginMethod: 'auto' }),
+    perUser({ loginMethod: 'hosted' }),
+    { ...perUser(), baseUrl: 'http://127.0.0.1:8000/gw/' },
+    { ...perUser(), baseUrl: 'http://localhost:8000' },
+    // The entry's own baseUrl and jwt.
+    {
+      mcpServers: {
+        a: {
+          ...remote,
+          baseUrl: BASE_URL,
+          jwt: { issuer },
+          oauth: { tokenSharing: 'user' },
+        },
+      },
+    },
+    // From the top level, for a combined entry's remote server.
+    {
+      baseUrl: BASE_URL,
+      jwt: { issuer },
+      oauth: { tokenSharing: 'user' },
+      mcpServers: { a: { mcpServers: { one: remote, two: local } } },
+    },
+  ]) {
+    const config = loaded(value)
+    const entry = config.entries[0]
+    const oauth =
+      entry.oauth ??
+      ('members' in entry.server ? entry.server.members[0].oauth : undefined)
+    assert.equal(oauth?.settings.tokenSharing, 'user', JSON.stringify(value))
+    assert.deepEqual(oauth?.problems, [], JSON.stringify(value))
+  }
+})
+
+test('"tokenSharing": "user" without a usable "baseUrl" fails the load, said where', () => {
+  const { baseUrl: _, ...noBase } = perUser()
+  assert.match(
+    refused(noBase),
+    /^mcpServers\.a\.oauth: "tokenSharing": "user" sends each user a link to the gateway's connect page, which needs the URL people reach the gateway at: set "baseUrl" \(such as "https:\/\/mcp\.example\.com"\)/,
+  )
+  for (const baseUrl of ['http://gw.example', 'ftp://gw.example', 'gw.example'])
+    assert.match(
+      refused({ ...perUser(), baseUrl }),
+      new RegExp(
+        `"baseUrl" must be an https URL \\(http only on this machine\\) for the connect page of "tokenSharing": "user": its sign-ins and cookie must not cross a network in the clear\\. It is ${baseUrl.replace(/\./g, '\\.')}`,
+      ),
+      baseUrl,
+    )
+  for (const baseUrl of [
+    'https://u:p@gw.example',
+    'https://gw.example/?a=1',
+    'https://gw.example/#top',
+  ])
+    assert.match(
+      refused({ ...perUser(), baseUrl }),
+      /"baseUrl" must have no user name, password, query or fragment for the connect page/,
+      baseUrl,
+    )
+})
+
+test('"tokenSharing": "user" with a login that comes back to this machine fails the load', () => {
+  for (const [key, value] of [
+    ['callbackPort', 8765],
+    ['callbackHost', '127.0.0.1'],
+    ['callbackListen', '0.0.0.0'],
+    ['redirectUrl', 'https://gw.example/cb'],
+  ] as const)
+    assert.match(
+      refused(perUser({ [key]: value })),
+      new RegExp(
+        `^mcpServers\\.a\\.oauth: "${key}" is for a login that comes back to this machine\\. With "tokenSharing": "user", each user's comes back to the connect page, at "baseUrl"`,
+      ),
+    )
+  for (const method of ['browser', 'paste', 'device'])
+    assert.match(
+      refused(perUser({ loginMethod: method })),
+      new RegExp(
+        `"loginMethod": "${method}" signs in one account\\. With "tokenSharing": "user", each user signs in through the connect page \\("hosted"\\)`,
+      ),
+    )
+})
+
+test('without "jwt", "tokenSharing": "user" is a problem for the login, and the file loads', () => {
+  const config = loaded({
+    mcpServers: { a: { ...remote, oauth: { tokenSharing: 'user' } } },
+  })
+  assert.deepEqual(config.entries[0].oauth!.problems, [
+    'mcpServers.a.oauth: "tokenSharing": "user" reaches the server as each user "jwt" lets in, and this server has no "jwt": set it, or use "tokenSharing": "shared"',
+  ])
+  // As is the connect page's method for one account.
+  for (const value of [
+    { mcpServers: { a: { ...remote, oauth: { loginMethod: 'hosted' } } } },
+    {
+      jwt: { issuer },
+      mcpServers: {
+        a: {
+          ...remote,
+          oauth: { tokenSharing: 'shared', loginMethod: 'hosted' },
+        },
+      },
+    },
+  ])
+    assert.deepEqual(loaded(value).entries[0].oauth!.problems, [
+      'mcpServers.a.oauth: "loginMethod": "hosted" (the connect page) signs in each user, with "tokenSharing": "user"; for one account, use "browser" or "device"',
+    ])
+})
+
+test('jwt.oidc: the gateway’s own client at the issuer, checked', () => {
+  const oidc = (value: unknown) => onEntry({ issuer, oidc: value })
+  assert.deepEqual(loaded(oidc({ clientId: 'gw' })).entries[0].jwt!.oidc, {
+    clientId: 'gw',
+  })
+  assert.deepEqual(
+    loaded(oidc({ clientId: 'gw', clientSecretFile: '/run/secret' })).entries[0]
+      .jwt!.oidc,
+    { clientId: 'gw', clientSecretFile: '/run/secret' },
+  )
+  for (const [value, message] of [
+    ['gw', /^mcpServers\.a\.jwt\.oidc: Expected an object with "clientId"/],
+    [null, /Expected an object with "clientId"/],
+    [['gw'], /Expected an object with "clientId"/],
+    [
+      {},
+      /^mcpServers\.a\.jwt\.oidc: Add "clientId": the client the issuer registered the gateway as/,
+    ],
+    [
+      { clientId: '' },
+      /^mcpServers\.a\.jwt\.oidc\.clientId: Expected a non-empty string/,
+    ],
+    [{ clientId: 7 }, /jwt\.oidc\.clientId: Expected a non-empty string/],
+    [
+      { clientId: 'gw', clientSecret: ' ' },
+      /jwt\.oidc\.clientSecret: Expected a non-empty string/,
+    ],
+    [
+      { clientId: 'gw', clientSecretFile: '' },
+      /jwt\.oidc\.clientSecretFile: Expected a non-empty string/,
+    ],
+    [
+      { clientId: 'gw', clientSecret: 's', clientSecretFile: '/s' },
+      /^mcpServers\.a\.jwt\.oidc: Set "clientSecret" or "clientSecretFile", not both/,
+    ],
+    [
+      { client_id: 'gw' },
+      /jwt\.oidc\.client_id: Unknown key "client_id"\. Did you mean "clientId"\?/,
+    ],
+    [
+      { clientId: 'gw', secret: 's' },
+      /Unknown key "secret"\. Did you mean "clientSecret"\?/,
+    ],
+    [
+      { clientId: 'gw', clientSecretPath: 's' },
+      /Did you mean "clientSecretFile"\?/,
+    ],
+    [
+      { clientId: 'gw', scope: 'openid' },
+      /jwt\.oidc\.scope: Unknown key "scope"\.$/,
+    ],
+  ] as const)
+    assert.match(refused(oidc(value)), message, JSON.stringify(value))
+  // One client is registered with one issuer.
+  assert.match(
+    refused(
+      onEntry({
+        issuer: [issuer, 'https://other.example'],
+        oidc: { clientId: 'gw' },
+      }),
+    ),
+    /^mcpServers\.a\.jwt\.oidc: One client can't be registered with several issuers\. Leave "oidc" out: the gateway registers itself with each issuer that lets it/,
+  )
+  // What other gateways call it, at jwt's level.
+  for (const [key, hint] of [
+    ['clientId', 'oidc\\.clientId'],
+    ['client_id', 'oidc\\.clientId'],
+    ['oauth', 'oidc'],
+    ['client', 'oidc'],
+  ])
+    assert.match(
+      refused(onEntry({ issuer, [key]: 'gw' })),
+      new RegExp(`Unknown key "${key}"\\. Did you mean "${hint}"\\?`),
+    )
+})
+
+test('--printConfig redacts the gateway’s client secret and each sign-in’s', () => {
+  const config = loaded({
+    outputTransport: 'streamableHttp',
+    baseUrl: BASE_URL,
+    jwt: { issuer, oidc: { clientId: 'gw-oidc', clientSecret: 'oidc-secret' } },
+    mcpServers: {
+      a: {
+        ...remote,
+        oauth: {
+          tokenSharing: 'user',
+          clientId: 'gw',
+          clientSecret: 'up-secret',
+        },
+      },
+      b: {
+        mcpServers: {
+          one: {
+            ...remote,
+            oauth: { tokenSharing: 'user', clientSecret: 'member-secret' },
+          },
+        },
+      },
+    },
+  })
+  const printed = JSON.stringify(printableConfig(config))
+  for (const secret of ['oidc-secret', 'up-secret', 'member-secret'])
+    assert.ok(!printed.includes(secret), secret)
+  const shown = printableConfig(config) as {
+    jwt: unknown
+    mcpServers: Record<string, Record<string, unknown>>
+  }
+  assert.deepEqual(shown.jwt, {
+    issuer,
+    oidc: { clientId: 'gw-oidc', clientSecret: '<redacted>' },
+  })
+  // A sign-in as a file writes it.
+  assert.deepEqual(shown.mcpServers.a.oauth, {
+    tokenSharing: 'user',
+    clientId: 'gw',
+    clientSecret: '<redacted>',
+  })
+  assert.deepEqual(
+    (shown.mcpServers.b.mcpServers as Record<string, { oauth: unknown }>).one
+      .oauth,
+    { tokenSharing: 'user', clientSecret: '<redacted>' },
+  )
+  // Given to the library's configOf, which gave them, they are shown.
+  const unredacted = JSON.stringify(printableConfig(config, false))
+  for (const secret of ['oidc-secret', 'up-secret', 'member-secret'])
+    assert.ok(unredacted.includes(secret), secret)
 })

@@ -1,0 +1,169 @@
+import { createHash } from 'node:crypto'
+import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from 'jose'
+import { sameIssuer, type AuthServer } from './oauthDiscovery.js'
+import { getJson, oauthUrl } from './oauthHttp.js'
+import { requestTokens, type OAuthClientInfo } from './oauthTokens.js'
+import { userId } from './principal.js'
+
+/**
+ * Proving who someone is at an issuer, for the connect page: OpenID
+ * Connect's authorization code flow, with PKCE (S256), `state`, a `nonce`
+ * and `iss` (RFC 9207) checked, and the ID token checked as a `jwt`
+ * server checks access tokens: against the issuer's published keys, with
+ * the same algorithms and clock skew. Only who it is (`iss` and `sub`) is
+ * read from it; nothing is kept.
+ */
+
+/** One sign-in at the issuer, as started. */
+export interface IdentityRequest {
+  server: AuthServer
+  client: OAuthClientInfo
+  redirectUri: string
+  state: string
+  nonce: string
+  codeVerifier: string
+}
+
+/** Who signed in, once their ID token checks out. */
+export interface Identity {
+  /** The principal id a `jwt` server gives their access tokens. */
+  principal: string
+}
+
+/**
+ * Why proving who someone is did not complete: they turned it down
+ * (`denied`), or anything else (`failed`, said in the message, for the log;
+ * never shown on a page).
+ */
+export class IdentityError extends Error {
+  constructor(
+    readonly kind: 'denied' | 'failed',
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options)
+    this.name = 'IdentityError'
+  }
+}
+
+/** The address the browser is sent to, to sign in at the issuer. */
+export function identityUrl(request: IdentityRequest) {
+  const url = new URL(request.server.authorizationEndpoint!)
+  const q = url.searchParams
+  q.set('response_type', 'code')
+  q.set('client_id', request.client.clientId)
+  q.set('redirect_uri', request.redirectUri)
+  q.set('scope', 'openid')
+  q.set('state', request.state)
+  q.set('nonce', request.nonce)
+  q.set(
+    'code_challenge',
+    createHash('sha256').update(request.codeVerifier).digest('base64url'),
+  )
+  q.set('code_challenge_method', 'S256')
+  return url.href
+}
+
+/**
+ * Who the issuer says signed in, from what it sent back (`params`, whose
+ * `state` the caller has matched): the code exchanged, and the ID token it
+ * brings checked.
+ */
+export async function identityOf(
+  request: IdentityRequest,
+  params: URLSearchParams,
+  check: { algorithms: string[]; clockSkew: number },
+): Promise<Identity> {
+  const { server, client } = request
+  const error = params.get('error')
+  if (error !== null)
+    throw new IdentityError(
+      error === 'access_denied' ? 'denied' : 'failed',
+      `${server.issuer} did not sign the user in (${error.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 100)})`,
+    )
+  // RFC 9207: an answer from another server (a mix-up) is refused.
+  const iss = params.get('iss')
+  if (iss !== null ? !sameIssuer(iss, server.issuer) : server.sendsIssuer)
+    throw new IdentityError(
+      'failed',
+      `The sign-in came back from ${iss === null ? 'an unnamed server' : 'another server'}, not ${server.issuer}`,
+    )
+  const code = params.get('code')
+  if (!code)
+    throw new IdentityError(
+      'failed',
+      `The sign-in came back from ${server.issuer} without a code`,
+    )
+  let idToken: string | undefined
+  try {
+    ;({ idToken } = await requestTokens(server, client, {
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: request.redirectUri,
+      code_verifier: request.codeVerifier,
+    }))
+  } catch (cause) {
+    throw new IdentityError('failed', (cause as Error).message, { cause })
+  }
+  if (idToken === undefined)
+    throw new IdentityError(
+      'failed',
+      `${server.issuer} sent no ID token: it may not be an OpenID Connect provider`,
+    )
+  const keys = await keysOf(server)
+  const bare = server.issuer.replace(/\/$/, '')
+  let payload: Awaited<ReturnType<typeof jwtVerify>>['payload']
+  try {
+    ;({ payload } = await jwtVerify(idToken, keys, {
+      algorithms: check.algorithms,
+      issuer: [bare, `${bare}/`],
+      audience: client.clientId,
+      clockTolerance: check.clockSkew / 1000,
+      requiredClaims: ['exp', 'iat', 'sub'],
+    }))
+  } catch (cause) {
+    throw new IdentityError(
+      'failed',
+      `The ID token ${server.issuer} sent does not check out: ${(cause as Error).message}`,
+      { cause },
+    )
+  }
+  // OpenID Connect Core §3.1.3.7: the nonce sent, and, among several
+  // audiences, this client as the one it was issued to.
+  if (payload.nonce !== request.nonce)
+    throw new IdentityError(
+      'failed',
+      `The ID token ${server.issuer} sent is not for this sign-in (its nonce differs)`,
+    )
+  if (Array.isArray(payload.aud) && payload.azp !== client.clientId)
+    throw new IdentityError(
+      'failed',
+      `The ID token ${server.issuer} sent names several audiences, and was issued to another client`,
+    )
+  if (typeof payload.sub !== 'string' || payload.sub === '')
+    throw new IdentityError(
+      'failed',
+      `The ID token ${server.issuer} sent names no subject`,
+    )
+  return { principal: userId(payload.iss!, payload.sub) }
+}
+
+// The issuer's published keys, fetched for this sign-in: one is rare
+// enough not to keep them.
+async function keysOf(server: AuthServer) {
+  try {
+    if (server.jwksUri === undefined)
+      throw new Error('its metadata names no jwks_uri')
+    const url = oauthUrl(server.jwksUri, 'jwks_uri', new URL(server.issuer))
+    const answer = await getJson(url, 'JWKS')
+    if (answer.status !== 200 || !Array.isArray(answer.body?.keys))
+      throw new Error(`${url.href} answered ${answer.status} without a key set`)
+    return createLocalJWKSet(answer.body as unknown as JSONWebKeySet)
+  } catch (cause) {
+    throw new IdentityError(
+      'failed',
+      `Could not get the keys of ${server.issuer} to check its ID token with: ${(cause as Error).message}`,
+      { cause },
+    )
+  }
+}

@@ -28,6 +28,11 @@ export interface TokenSet {
   scope?: string
   /** ms since the epoch; undefined if the server did not say. */
   expiresAt?: number
+  /**
+   * An OpenID Connect ID token, when the server sent one: read only to
+   * learn who signed in (the connect page), and never kept with a grant.
+   */
+  idToken?: string
 }
 
 /**
@@ -298,6 +303,8 @@ function tokenSet(answer: OAuthResponse): TokenSet {
         : undefined,
     expiresAt: from(lifetime),
     refreshTokenExpiresAt: from(refreshLifetime),
+    ...(typeof body.id_token === 'string' &&
+      body.id_token !== '' && { idToken: body.id_token }),
   }
 }
 

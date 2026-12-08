@@ -1,8 +1,9 @@
 import type { Logger } from '../types.js'
 import type { RemoteServer } from './upstreamPeer.js'
 import { type RemoteSend, upstreamFetch } from './upstreamFetch.js'
-import type { LoginStatus } from './loginDenial.js'
+import type { LoginStatus, UserLogins } from './loginDenial.js'
 import type { ServerSource } from './serverSource.js'
+import type { Principal } from './principal.js'
 
 /**
  * `fetch` for a remote server, following its redirects without handing its
@@ -123,14 +124,67 @@ export const remoteFetch = (remote: RemoteServer, logger: Logger) => {
         oauth: remote.oauth,
         // Read when told: the hooks are bound after the server is.
         onLogin: (event) => remote.onLogin?.(event),
+        user: remote.user,
+        connect: remote.connect,
       })),
     )
   return send
 }
 
-/** Where signing in to a remote server with `oauth` stands. */
-export const remoteLogin = (remote: RemoteServer): LoginStatus =>
-  byRemote.get(remote)?.login!() ?? { state: 'none' }
+/** Whether each user signs in to a remote server with their own account. */
+export const signsInEachUser = (remote: RemoteServer) =>
+  remote.oauth?.settings.tokenSharing === 'user'
+
+// Each user's view of a server that signs in each user, by principal id.
+const views = new WeakMap<RemoteServer, Map<string, RemoteServer>>()
+
+/**
+ * A remote server as `principal` reaches it: for one that signs in each
+ * user, that user's view of it, with their own grant (the same view each
+ * time, so it signs in once); any other is itself, as is one reached by no
+ * user, which sends no one's grant.
+ */
+export function remoteFor(
+  remote: RemoteServer,
+  principal: Principal | undefined,
+): RemoteServer {
+  // A view is already one user's.
+  if (!principal || !signsInEachUser(remote) || remote.user) return remote
+  let own = views.get(remote)
+  if (!own) views.set(remote, (own = new Map()))
+  let view = own.get(principal.id)
+  if (!view)
+    own.set(
+      principal.id,
+      (view = {
+        ...remote,
+        user: { id: principal.id, issuer: principal.issuer },
+      }),
+    )
+  return view
+}
+
+/**
+ * Where signing in to a remote server with `oauth` stands. For one that
+ * signs in each user, how many of the users it has served stand where:
+ * never who.
+ */
+export const remoteLogin = (remote: RemoteServer): LoginStatus => {
+  if (!signsInEachUser(remote))
+    return byRemote.get(remote)?.login!() ?? { state: 'none' }
+  const users: UserLogins = {
+    total: 0,
+    authorized: 0,
+    refreshing: 0,
+    loginRequired: 0,
+  }
+  for (const view of views.get(remote)?.values() ?? []) {
+    users.total++
+    const { state } = byRemote.get(view)?.login!() ?? { state: 'none' }
+    if (state !== 'none') users[state as keyof Omit<UserLogins, 'total'>]++
+  }
+  return { state: 'perUser', users }
+}
 
 /** The remote servers a source reaches: itself, or its combined members. */
 export const remotesOf = (source: ServerSource): RemoteServer[] =>

@@ -1,7 +1,13 @@
-import type { Config, EndpointOptions, InnerServer } from './configFile.js'
+import type {
+  Config,
+  EndpointOptions,
+  Entry,
+  InnerServer,
+} from './configFile.js'
 import { redactQuery } from '../lib/urlCredentials.js'
 import { isSensitiveHeader } from '../lib/headers.js'
 import { PROCESS_KEYS } from './configKeys.js'
+import type { OAuthBlock } from './oauthSettings.js'
 
 /**
  * The config as a file would write it, secrets redacted unless `redact` is
@@ -16,11 +22,25 @@ export function printableConfig(config: Config, redact = true): unknown {
         isSensitiveHeader(name) ? hidden(value) : value,
       ]),
     )
-  const options = (o: EndpointOptions) => {
+  // A sign-in as a file writes it: its settings, the secret redacted.
+  const oauth = ({ settings }: OAuthBlock) => ({
+    ...settings,
+    ...(settings.clientSecret && {
+      clientSecret: hidden(settings.clientSecret),
+    }),
+  })
+  const options = (o: EndpointOptions & Pick<Entry, 'oauth'>) => {
     const out: Record<string, unknown> = { ...o }
     if (o.apiKey) out.apiKey = o.apiKey.map(hidden)
     if (o.oauth2Bearer) out.oauth2Bearer = hidden(o.oauth2Bearer)
     if (o.headers) out.headers = redactMap(o.headers)
+    if (o.oauth) out.oauth = oauth(o.oauth)
+    const secret = o.jwt?.oidc?.clientSecret
+    if (secret)
+      out.jwt = {
+        ...o.jwt,
+        oidc: { ...o.jwt!.oidc, clientSecret: hidden(secret) },
+      }
     return out
   }
   const server = (s: Omit<InnerServer, 'name'>) => {
@@ -33,6 +53,7 @@ export function printableConfig(config: Config, redact = true): unknown {
     if (s.cwd) out.cwd = s.cwd
     if (s.headers) out.headers = redactMap(s.headers)
     if (s.oauth2Bearer) out.oauth2Bearer = hidden(s.oauth2Bearer)
+    if (s.oauth) out.oauth = oauth(s.oauth)
     if (s.toolPrefix) out.toolPrefix = s.toolPrefix
     if (s.tools) out.tools = s.tools
     if (s.toolNames) out.toolNames = s.toolNames

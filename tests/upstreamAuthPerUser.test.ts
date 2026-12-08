@@ -1,0 +1,487 @@
+import { test, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import type { EntryOAuth } from '../src/config/cliForEntry.js'
+import type { OAuthSettings } from '../src/config/oauthSettings.js'
+import {
+  LoginDenialError,
+  type LoginDenial,
+  type LoginEvent,
+} from '../src/lib/loginDenial.js'
+import { probing } from '../src/lib/serverHealth.js'
+import type { GrantValue } from '../src/lib/oauthGrant.js'
+import { FileOAuthStorage, type OAuthRecord } from '../src/lib/oauthStorage.js'
+import { UpstreamAuth } from '../src/lib/upstreamAuth.js'
+import type { Fetch } from '../src/lib/upstreamFetch.js'
+import { ConnectPage, type Connect } from '../src/lib/connectPage.js'
+import { startOAuthServer, type OAuthServer } from './helpers/oauth-server.js'
+import { Browser } from './helpers/browser.js'
+
+// Signing each user in to a remote server with their own account
+// (`tokenSharing: "user"`): a request from a user with no grant is answered
+// with their link to the connect page, which starts their login once they
+// proved who they are; their requests then carry their own token, and
+// never another's. Against real authorization servers on loopback: one is
+// the issuer of the users' tokens, the other the remote server's.
+
+const BASE = 'https://gw.example'
+
+const principalOf = (issuer: string, subject: string) =>
+  `user:${createHash('sha256').update(`sg-principal-v1\0${issuer}\0${subject}`).digest('hex')}`
+
+interface User {
+  name: string
+  auth: UpstreamAuth
+  fetch: Fetch
+  user: { id: string; issuer: string }
+  record: OAuthRecord
+}
+
+interface Setup {
+  idp: OAuthServer
+  as: OAuthServer
+  page: ConnectPage
+  connect: Connect
+  storage: FileOAuthStorage
+  logins: LoginEvent[]
+  infos: string[]
+  errors: string[]
+  dir: string
+  /**
+   * The browser `name` uses, signed in at both servers as them (from now,
+   * and again whenever it opens a link).
+   */
+  browser(name: string): Browser
+  /** A user's sign-in, as one gateway process has it. */
+  userOf(
+    name: string | undefined,
+    settings?: OAuthSettings,
+    server?: string,
+  ): User
+  /** Where the page listens. */
+  local: string
+}
+
+const setUp = async (t: TestContext): Promise<Setup> => {
+  const idp = await startOAuthServer({ jwt: {}, metadata: 'oidc', iss: true })
+  t.after(() => idp.close())
+  const as = await startOAuthServer({ clients: { gw: '' }, iss: true })
+  t.after(() => as.close())
+  const dir = mkdtempSync(join(tmpdir(), 'upstream-auth-per-user-'))
+  const infos: string[] = []
+  const errors: string[] = []
+  const logger = {
+    info: (...args: unknown[]) => infos.push(args.map(String).join(' ')),
+    error: (...args: unknown[]) => errors.push(args.map(String).join(' ')),
+  }
+  const page = new ConnectPage(logger)
+  const server = createServer((req, res) =>
+    page.handle(req, res, () => {
+      res.writeHead(404)
+      res.end()
+    }),
+  )
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const local = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  const auths: UpstreamAuth[] = []
+  t.after(async () => {
+    page.close()
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    // Logins letting go of their locks first.
+    for (let i = 0; i < 300 && auths.some((auth) => auth['running']); i++)
+      await delay(10)
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+    } catch {}
+  })
+  const connect = page.site({
+    baseUrl: BASE,
+    jwt: { issuers: [idp.issuer], algorithms: ['ES256'], clockSkew: 60_000 },
+    tokenDir: join(dir, 'oauth'),
+  })
+  const storage = new FileOAuthStorage(join(dir, 'oauth'), {
+    lock: { poll: 5 },
+  })
+  const logins: LoginEvent[] = []
+  // The remote server: who a token is for, if it takes it.
+  const send: Fetch = async (_input, init = {}) => {
+    const token = new Headers(init.headers)
+      .get('authorization')
+      ?.replace(/^Bearer /, '')
+    if (token && as.valid.has(token))
+      return new Response(as.subjects.get(token))
+    return new Response('no', {
+      status: 401,
+      headers: {
+        'www-authenticate': `Bearer resource_metadata="${as.origin}/.well-known/oauth-protected-resource/mcp", scope="read"`,
+      },
+    })
+  }
+  const setup: Setup = {
+    idp,
+    as,
+    page,
+    connect,
+    storage,
+    logins,
+    infos,
+    errors,
+    dir,
+    local,
+    browser: (name) => {
+      idp.signedIn = name
+      as.signedIn = `${name}@up`
+      const browser = new Browser((url) => url.replace(BASE, local))
+      const connect = browser.connect.bind(browser)
+      // Whoever opens a link is signed in as `name` at both servers.
+      browser.connect = (link, origin) => {
+        idp.signedIn = name
+        as.signedIn = `${name}@up`
+        return connect(link, origin)
+      }
+      return browser
+    },
+    userOf: (name, settings = {}, server = 'remote') => {
+      const user = name && {
+        id: principalOf(idp.issuer, name),
+        issuer: idp.issuer,
+      }
+      const oauth: EntryOAuth = {
+        settings: { clientId: 'gw', tokenSharing: 'user', ...settings },
+        problems: [],
+        server,
+      }
+      const auth = new UpstreamAuth({
+        url: new URL(as.resource),
+        headers: {},
+        logger,
+        oauth,
+        storage,
+        openBrowser: async () => assert.fail('no browser is opened'),
+        onLogin: (event) => logins.push(event),
+        ...(user && { user, connect }),
+      })
+      auths.push(auth)
+      return {
+        name: name ?? '',
+        auth,
+        fetch: auth.wrap(send),
+        user: user || { id: '', issuer: '' },
+        record: {
+          kind: 'grant',
+          key: {
+            principal: user ? user.id : 'local',
+            issuer: as.issuer,
+            resource: as.resource,
+          },
+        },
+      }
+    },
+  }
+  return setup
+}
+
+// The denial a request got, if it got one.
+const denialOf = async (promise: Promise<unknown>): Promise<LoginDenial> => {
+  const error = await promise.then(
+    (response) => assert.fail(`answered: ${String(response)}`),
+    (error: unknown) => error,
+  )
+  assert.ok(error instanceof LoginDenialError, String(error))
+  return error.denial
+}
+
+const whoami = async (user: User) => (await user.fetch(BASE)).text()
+
+const grantOf = async (setup: Setup, user: User) =>
+  (await setup.storage.read(user.record))?.value as GrantValue | undefined
+
+test('a request from no user is refused, and no grant is looked at', async (t) => {
+  const setup = await setUp(t)
+  const nobody = setup.userOf(undefined)
+  const denial = await denialOf(nobody.fetch(BASE))
+  assert.equal(denial.reason, 'userRequired')
+  assert.match(
+    denial.message,
+    /^remote: each user signs in to it with their own account \("tokenSharing": "user"\), and this request is from no user: send it with an access token "jwt" accepts$/,
+  )
+  assert.equal(denial.url, undefined)
+  // Not even the authorization server was looked for.
+  assert.deepEqual(setup.as.requests, [])
+  assert.deepEqual(setup.logins, [])
+  assert.deepEqual(nobody.auth.status(), { state: 'none' })
+  // A health check is no one too.
+  assert.equal(
+    (await denialOf(probing.run(true, () => nobody.fetch(BASE)))).reason,
+    'userRequired',
+  )
+})
+
+test('a user with no grant is sent their link; once they connect, their requests are theirs alone', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice')
+  const bob = setup.userOf('bob')
+  const denial = await denialOf(alice.fetch(BASE))
+  assert.equal(denial.reason, 'loginRequired')
+  assert.match(
+    denial.url!,
+    /^https:\/\/gw\.example\/\.supergateway\/login\/[\w-]{43}$/,
+  )
+  assert.equal(
+    denial.message,
+    `Login required: sign in to ${setup.as.issuer} for remote with your own account: open ${denial.url}`,
+  )
+  assert.equal(denial.server, 'remote')
+  assert.equal(denial.issuer, setup.as.issuer)
+  assert.equal(denial.resource, setup.as.resource)
+  assert.ok(Date.parse(denial.expiresAt!) > Date.now())
+  // Told once, with who it is for: their id, nothing else of theirs.
+  assert.deepEqual(setup.logins, [
+    {
+      server: 'remote',
+      url: denial.url,
+      expiresAt: denial.expiresAt,
+      principal: alice.user.id,
+    },
+  ])
+  assert.deepEqual(setup.infos, [
+    `remote: a user needs to sign in to ${setup.as.issuer}; their client is sent a link to the connect page`,
+  ])
+  // Counted as to sign in, with nothing of the link.
+  assert.deepEqual(alice.auth.status(), { state: 'loginRequired' })
+  // Asked again, the same link, not told again.
+  assert.equal((await denialOf(alice.fetch(BASE))).url, denial.url)
+  assert.equal(setup.logins.length, 1)
+  // Bob gets his own.
+  const bobs = await denialOf(bob.fetch(BASE))
+  assert.notEqual(bobs.url, denial.url)
+  assert.equal(setup.logins[1].principal, bob.user.id)
+  // Alice connects.
+  const visit = await setup.browser('alice').connect(denial.url!)
+  assert.equal(visit.response.status, 200, visit.body)
+  assert.match(visit.body, /You are signed in to remote/)
+  assert.equal(await whoami(alice), 'alice@up')
+  assert.equal(alice.auth.status().state, 'authorized')
+  assert.deepEqual(bob.auth.status(), { state: 'loginRequired' })
+  // The grant is hers, kept under her id, and not under anyone else's.
+  assert.equal((await grantOf(setup, alice))?.clientId, 'gw')
+  assert.deepEqual(
+    (await setup.storage.list('grant')).map((one) => one.key.principal),
+    [alice.user.id],
+  )
+  // Bob is still told to sign in: never sent Alice's token.
+  assert.equal((await denialOf(bob.fetch(BASE))).url, bobs.url)
+  await setup.browser('bob').connect(bobs.url!)
+  assert.equal(await whoami(bob), 'bob@up')
+  assert.equal(await whoami(alice), 'alice@up')
+  assert.equal(alice.auth.status().state, 'authorized')
+  // No log line says who anyone is.
+  assert.ok(
+    !/alice|bob|user:/.test([...setup.infos, ...setup.errors].join('\n')),
+  )
+})
+
+test('each user’s token is refreshed with their own grant', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice')
+  const bob = setup.userOf('bob')
+  for (const user of [alice, bob])
+    await setup
+      .browser(user.name)
+      .connect((await denialOf(user.fetch(BASE))).url!)
+  const bobsBefore = (await grantOf(setup, bob))!.accessToken
+  // Alice's token stops being taken: hers is refreshed, his untouched.
+  setup.as.valid.delete((await grantOf(setup, alice))!.accessToken)
+  assert.equal(await whoami(alice), 'alice@up')
+  assert.equal(setup.as.grants.refresh_token, 1)
+  assert.equal((await grantOf(setup, bob))!.accessToken, bobsBefore)
+  assert.equal(await whoami(bob), 'bob@up')
+})
+
+test('a request waits for the user’s login under way, up to loginWait', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice', { loginWait: 5000 })
+  const link = (await denialOf(alice.fetch(BASE))).url!
+  // Alice has proven who she is, and is at the server's sign-in page.
+  const browser = setup.browser('alice')
+  const posted = await browser.request(link, {
+    method: 'POST',
+    headers: { origin: BASE },
+  })
+  const atIssuer = await browser.request(posted.headers.get('location')!)
+  const proven = await browser.request(atIssuer.headers.get('location')!)
+  const signInPage = proven.headers.get('location')!
+  assert.ok(signInPage.startsWith(`${setup.as.origin}/authorize?`))
+  assert.equal(alice.auth.status().state, 'loginRequired')
+  // Her client asks now, and is answered once she is through.
+  const asked = whoami(alice)
+  await delay(100)
+  const done = await browser.follow(signInPage)
+  assert.equal(done.response.status, 200, done.body)
+  assert.equal(await asked, 'alice@up')
+  // The server's sign-in was asked for what its challenge named, and
+  // comes back to the connect page.
+  const q = new URL(signInPage).searchParams
+  assert.equal(q.get('scope'), 'read')
+  assert.equal(q.get('redirect_uri'), `${BASE}/.supergateway/oauth/callback`)
+  assert.equal(q.get('client_id'), 'gw')
+})
+
+test('past loginWait, a request is sent a new link; the login goes on', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice', { loginWait: 50 })
+  const first = (await denialOf(alice.fetch(BASE))).url!
+  const browser = setup.browser('alice')
+  const posted = await browser.request(first, {
+    method: 'POST',
+    headers: { origin: BASE },
+  })
+  const atIssuer = await browser.request(posted.headers.get('location')!)
+  const proven = await browser.request(atIssuer.headers.get('location')!)
+  const signInPage = proven.headers.get('location')!
+  // The first link was used: the next is new.
+  const second = await denialOf(alice.fetch(BASE))
+  assert.notEqual(second.url, first)
+  assert.equal(setup.logins.length, 2)
+  // Opened in another tab, it joins the login under way.
+  const other = setup.browser('alice')
+  const posted2 = await other.request(second.url!, {
+    method: 'POST',
+    headers: { origin: BASE },
+  })
+  const atIssuer2 = await other.request(posted2.headers.get('location')!)
+  const proven2 = await other.request(atIssuer2.headers.get('location')!)
+  assert.equal(proven2.headers.get('location'), signInPage)
+  // The first tab completes it; the second's answer finds it done.
+  assert.equal((await browser.follow(signInPage)).response.status, 200)
+  assert.equal((await other.follow(signInPage)).response.status, 400)
+  assert.equal(await whoami(alice), 'alice@up')
+  assert.equal(setup.as.grants.authorization_code, 1)
+})
+
+test('a link opened once the user is signed in (in another process) says so', async (t) => {
+  const setup = await setUp(t)
+  const here = setup.userOf('alice')
+  const link = (await denialOf(here.fetch(BASE))).url!
+  // Another gateway process, with the same store, signs her in.
+  const there = setup.userOf('alice', {}, 'remote-too')
+  await setup.browser('alice').connect((await denialOf(there.fetch(BASE))).url!)
+  const visit = await setup.browser('alice').connect(link)
+  assert.equal(visit.response.status, 200)
+  assert.match(visit.body, /You are signed in to remote/)
+  assert.equal(setup.as.grants.authorization_code, 1)
+  assert.equal(await whoami(here), 'alice@up')
+})
+
+test('a login another process holds: the page says so; one it completes, connected', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice')
+  const link = (await denialOf(alice.fetch(BASE))).url!
+  const pending: OAuthRecord = { kind: 'pending', key: alice.record.key }
+  // Another process is signing her in, with its page open elsewhere.
+  let release!: () => void
+  const held = setup.storage.lock(pending, async () => {
+    await setup.storage.write(
+      pending,
+      {
+        method: 'hosted',
+        clientId: 'gw',
+        expiresAt: Date.now() + 60_000,
+        state: 'theirs',
+        url: `${setup.as.origin}/authorize?state=theirs`,
+      },
+      0,
+    )
+    await new Promise<void>((resolve) => (release = resolve))
+  })
+  await delay(50)
+  const visit = await setup.browser('alice').connect(link)
+  assert.equal(visit.response.status, 409)
+  assert.match(
+    visit.body,
+    /Another supergateway process is signing you in to remote now/,
+  )
+  release()
+  await held
+})
+
+test('a login completed by another process while this one waited: connected', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice')
+  const link = (await denialOf(alice.fetch(BASE))).url!
+  const pending: OAuthRecord = { kind: 'pending', key: alice.record.key }
+  let release!: () => void
+  const held = setup.storage.lock(pending, async () => {
+    await new Promise<void>((resolve) => (release = resolve))
+  })
+  await delay(50)
+  const browser = setup.browser('alice')
+  const visiting = browser.connect(link)
+  await delay(300)
+  // Their login ends with a grant for her.
+  const token = 'at-from-elsewhere'
+  setup.as.valid.add(token)
+  setup.as.subjects.set(token, 'alice@up')
+  await setup.storage.write(
+    alice.record,
+    {
+      clientId: 'gw',
+      tokenType: 'Bearer',
+      accessToken: token,
+      issuedAt: Date.now(),
+      loggedInAt: Date.now(),
+      expiresAt: Date.now() + 3_600_000,
+    } satisfies GrantValue,
+    0,
+  )
+  release()
+  await held
+  const visit = await visiting
+  assert.equal(visit.response.status, 200, visit.body)
+  assert.match(visit.body, /You are signed in to remote/)
+  assert.equal(await whoami(alice), 'alice@up')
+})
+
+test('turned down at the server: the waiting request is told; the user may try again', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice', { loginWait: 5000 })
+  const link = (await denialOf(alice.fetch(BASE))).url!
+  setup.as.options.deny = true
+  const browser = setup.browser('alice')
+  const posted = await browser.request(link, {
+    method: 'POST',
+    headers: { origin: BASE },
+  })
+  const atIssuer = await browser.request(posted.headers.get('location')!)
+  const proven = await browser.request(atIssuer.headers.get('location')!)
+  const asked = denialOf(alice.fetch(BASE))
+  await delay(100)
+  const visit = await browser.follow(proven.headers.get('location')!)
+  assert.equal(visit.response.status, 502)
+  assert.match(visit.body, /Signing in to remote did not complete/)
+  const denial = await asked
+  assert.equal(denial.reason, 'loginFailed')
+  assert.match(denial.message, /did not sign you in \(access_denied\)/)
+  // Not for good: the next request gets a new link.
+  setup.as.options.deny = false
+  const again = await denialOf(alice.fetch(BASE))
+  assert.equal(again.reason, 'loginRequired')
+  await setup.browser('alice').connect(again.url!)
+  assert.equal(await whoami(alice), 'alice@up')
+})
+
+test('a user’s problems with the settings are said before anything else', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice')
+  alice.auth['problems'].push('a problem')
+  const denial = await denialOf(alice.fetch(BASE))
+  assert.equal(denial.reason, 'loginFailed')
+  assert.match(denial.message, /a problem/)
+})

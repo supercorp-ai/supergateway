@@ -2,7 +2,9 @@
 // Streamable HTTP at /mcp (stateless), SSE at /sse, and a 2026-07-28 server
 // at /modern (discovery and the `echo` tool only), in this process. Every
 // request without a token `valid` takes is answered 401, with the challenge
-// `challenge` gives. One tool, `echo`.
+// `challenge` gives. One tool, `echo`; and `whoami`, which says who the
+// request's token is for, as `whoami` says (for tests of each user's own).
+
 import { createServer, type IncomingMessage } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
@@ -19,10 +21,13 @@ export interface GuardedMcpServer {
   close(): Promise<void>
 }
 
-const tools = () => {
+const tools = (who: string) => {
   const server = new McpServer({ name: 'guarded', version: '1.0.0' })
   server.tool('echo', { text: z.string() }, async ({ text }) => ({
     content: [{ type: 'text', text }],
+  }))
+  server.tool('whoami', {}, async () => ({
+    content: [{ type: 'text', text: who }],
   }))
   return server
 }
@@ -37,6 +42,7 @@ const bodyOf = async (req: IncomingMessage) => {
 export async function startGuardedMcp(
   valid: (token: string | undefined) => boolean,
   challenge: () => string,
+  whoami: (token: string | undefined) => string | undefined = () => undefined,
 ): Promise<GuardedMcpServer> {
   const sse = new Map<string, SSEServerTransport>()
   const state: GuardedMcpServer = {
@@ -60,7 +66,7 @@ export async function startGuardedMcp(
           sessionIdGenerator: undefined,
         })
         res.on('close', () => void transport.close())
-        await tools().connect(transport)
+        await tools(whoami(token) ?? 'nobody').connect(transport)
         const body = await bodyOf(req)
         if ((body as { method?: string } | undefined)?.method === 'initialize')
           state.initializes++
@@ -70,7 +76,7 @@ export async function startGuardedMcp(
         const { id, method, params } = (await bodyOf(req)) as {
           id: number
           method: string
-          params: { arguments?: { text?: string } }
+          params: { name?: string; arguments?: { text?: string } }
         }
         const answer =
           method === 'server/discover'
@@ -92,7 +98,15 @@ export async function startGuardedMcp(
               : method === 'tools/call'
                 ? {
                     result: {
-                      content: [{ type: 'text', text: params.arguments?.text }],
+                      content: [
+                        {
+                          type: 'text',
+                          text:
+                            params.name === 'whoami'
+                              ? (whoami(token) ?? 'nobody')
+                              : params.arguments?.text,
+                        },
+                      ],
                     },
                   }
                 : { error: { code: -32601, message: 'Method not found' } }
@@ -103,7 +117,7 @@ export async function startGuardedMcp(
         const transport = new SSEServerTransport('/messages', res)
         sse.set(transport.sessionId, transport)
         res.on('close', () => sse.delete(transport.sessionId))
-        return tools().connect(transport)
+        return tools(whoami(token) ?? 'nobody').connect(transport)
       }
       if (url.pathname === '/messages') {
         const transport = sse.get(url.searchParams.get('sessionId') ?? '')

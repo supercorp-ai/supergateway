@@ -1826,3 +1826,66 @@ test('an IPv6 host is written in brackets, and the listener listens where it is 
   await assert.rejects(login(setup.context), rejects('cancelled'))
   assert.equal(answered, 400)
 })
+
+// `hosted`: the browser comes back to the gateway's connect page, which
+// hands over what it was sent. Nothing listens here, even on loopback,
+// where the gateway's own port is the page's.
+test('a hosted login takes the answer the gateway’s page was sent, and opens no browser', async (t) => {
+  // A port something already listens on: the gateway's.
+  const busy = await startOAuthServer()
+  t.after(() => busy.close())
+  const redirectUrl = `${busy.origin}/.supergateway/oauth/callback`
+  let landed: URL | undefined
+  const setup = await setUp(
+    t,
+    { registration: true },
+    {
+      method: 'hosted',
+      clientSettings: {},
+      redirectUrl,
+      onPrompt: (prompt) => {
+        setup.prompts.push(prompt)
+        void landing(prompt.url).then((back) => (landed = back))
+      },
+      readAnswer: async () => {
+        while (!landed) await new Promise((resolve) => setTimeout(resolve, 5))
+        return landed.href
+      },
+    },
+  )
+  await login(setup.context)
+  assert.deepEqual(setup.opened, [])
+  assert.equal(setup.prompts[0].method, 'hosted')
+  assert.equal(landed!.href.split('?')[0], redirectUrl)
+  assert.ok(await grantOf(setup))
+  // It registered as a web client, for that page.
+  const registered = setup.as.requests.find((r) => r.path === '/register')!
+  const asked = JSON.parse(registered.body)
+  assert.equal(asked.application_type, 'web')
+  assert.deepEqual(asked.redirect_uris, [redirectUrl])
+})
+
+test('a browser login still registers as a native client', async (t) => {
+  const setup = await setUp(t, {}, { clientSettings: {} })
+  signInWhenShown(setup)
+  await login(setup.context)
+  const registered = setup.as.requests.find((r) => r.path === '/register')!
+  assert.equal(JSON.parse(registered.body).application_type, 'native')
+})
+
+test('a hosted login needs the page’s address, and what it is sent', async (t) => {
+  for (const change of [
+    { readAnswer: undefined, redirectUrl: 'https://gw.example/cb' },
+    { readAnswer: async () => '', redirectUrl: undefined },
+  ]) {
+    const setup = await setUp(t, {}, { method: 'hosted', ...change })
+    await assert.rejects(
+      login(setup.context),
+      rejects(
+        'unsupported',
+        /Signing in through the gateway's own page needs that page's address, and what is sent to it/,
+      ),
+    )
+    assert.equal(setup.prompts.length, 0)
+  }
+})

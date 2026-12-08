@@ -25,6 +25,12 @@ export interface ClientNeeds {
   /** The grant types it will ask for. */
   grantTypes: string[]
   scope?: string
+  /**
+   * What kind of client registers (OpenID Connect Registration §2):
+   * `native`, on the user's machine with a loopback redirect, unless the
+   * redirect is the gateway's own public page (`web`).
+   */
+  applicationType?: 'native' | 'web'
 }
 
 /** No way to identify this gateway to the authorization server. */
@@ -140,7 +146,7 @@ async function register(
     'registration endpoint',
     {
       client_name: 'supergateway',
-      application_type: 'native',
+      application_type: needs.applicationType ?? 'native',
       redirect_uris: needs.redirectUri ? [needs.redirectUri] : [],
       grant_types: needs.grantTypes,
       response_types: needs.redirectUri ? ['code'] : [],

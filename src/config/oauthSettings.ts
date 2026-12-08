@@ -17,9 +17,11 @@ export interface OAuthSettings {
   grant?: 'authorization_code'
   /**
    * How the user signs in: `auto` (a browser where one opens, the address
-   * printed either way), `browser`, `paste` or `device`.
+   * printed either way), `browser`, `paste` or `device`; or `hosted`, the
+   * gateway's connect page, which a server that signs in each user
+   * (`tokenSharing: "user"`) always uses.
    */
-  loginMethod?: 'auto' | 'browser' | 'paste' | 'device'
+  loginMethod?: 'auto' | 'browser' | 'paste' | 'device' | 'hosted'
   scopes?: string | string[]
   authServerMetadataUrl?: string
   issuer?: string | string[]
@@ -35,7 +37,12 @@ export interface OAuthSettings {
   loginTimeout?: number
   /** ms a request waits for a login before it is answered without one. */
   loginWait?: number
-  tokenSharing?: 'shared'
+  /**
+   * Whose account the server is reached as, when `jwt` lets in several
+   * users: one for them all (`shared`), or each user's own (`user`), which
+   * each signs in to through the gateway's connect page.
+   */
+  tokenSharing?: 'shared' | 'user'
 }
 
 /** What was read, and what was wrong with it. */
@@ -237,7 +244,7 @@ const READERS: Record<string, Read> = {
   },
   registration: oneOf('auto', 'cimd', 'dcr'),
   grant: oneOf('authorization_code'),
-  loginMethod: oneOf('auto', 'browser', 'paste', 'device'),
+  loginMethod: oneOf('auto', 'browser', 'paste', 'device', 'hosted'),
   scopes: (value) => (value === '' ? value : textOrList(value)),
   authServerMetadataUrl: url(false),
   issuer: textOrList,
@@ -261,7 +268,7 @@ const READERS: Record<string, Read> = {
   callbackListen: textValue,
   loginTimeout: ms,
   loginWait: ms,
-  tokenSharing: oneOf('shared'),
+  tokenSharing: oneOf('shared', 'user'),
 }
 
 const WANTED: Record<string, string> = {
@@ -274,7 +281,7 @@ const WANTED: Record<string, string> = {
   registration: 'one of "auto", "cimd", "dcr"',
   grant:
     '"authorization_code" (for a device login, set "loginMethod": "device")',
-  loginMethod: 'one of "auto", "browser", "paste", "device"',
+  loginMethod: 'one of "auto", "browser", "paste", "device", "hosted"',
   scopes: 'a string or a list of strings',
   authServerMetadataUrl: 'an http(s) URL',
   issuer: 'a string or a list of strings',
@@ -286,6 +293,5 @@ const WANTED: Record<string, string> = {
   callbackListen: 'an address',
   loginTimeout: 'a positive number of ms',
   loginWait: 'a positive number of ms',
-  tokenSharing:
-    '"shared" (per-user tokens, "user", are not supported in this version)',
+  tokenSharing: 'one of "shared", "user"',
 }

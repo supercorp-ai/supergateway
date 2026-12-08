@@ -10,6 +10,8 @@ import type { ServerSource } from './serverSource.js'
 import type { LoginEvent } from './loginDenial.js'
 import { withEnv } from './childCommand.js'
 import { type InboundAuth, authOf } from './inboundAuth.js'
+import { remoteFor } from './redirects.js'
+import type { Principal } from './principal.js'
 
 /**
  * The library's hooks, as one server sees them: bound to its name, with the
@@ -134,16 +136,65 @@ export const belongs = (session: object, request: object) =>
   owners.get(session) === ownerOf(request)
 
 /**
- * The server as a process for this request's client starts it: `source`
- * itself unless the library's `serverProcess` hook chose otherwise. Nothing
- * is kept per client: what is, is in the pool, with its processes.
+ * The server as this request's client gets it: a process started for it as
+ * the library's `serverProcess` hook chose, if it did; and, of a remote
+ * server that signs in each user (`tokenSharing: "user"`), the view of the
+ * request's user, with their own grant. Otherwise `source` itself. Nothing
+ * is kept per client: what is, is in the pool, with its processes, or the
+ * user's view.
  */
 export function forClient<S extends ServerSource>(
   source: S,
   request: object | undefined,
 ): S {
   const client = request && clients.get(request)
-  return client ? (sourceFor(source, client) as S) : source
+  const chosen = client ? (sourceFor(source, client) as S) : source
+  return request
+    ? (userSource(chosen, authOf(request)?.principal) as S)
+    : chosen
+}
+
+// Each user's view of a source with a server that signs in each user, the
+// same each time.
+const userViews = new WeakMap<ServerSource, Map<string, ServerSource>>()
+
+// A source as `principal` reaches it: itself, unless a remote server of it
+// signs in each user.
+function userSource(
+  source: ServerSource,
+  principal: Principal | undefined,
+): ServerSource {
+  if (!principal) return source
+  const view = userView(source, principal)
+  if (view === source) return source
+  let own = userViews.get(source)
+  if (!own) userViews.set(source, (own = new Map()))
+  const kept = own.get(principal.id)
+  if (kept) return kept
+  own.set(principal.id, view)
+  return view
+}
+
+function userView(source: ServerSource, principal: Principal): ServerSource {
+  if (source.upstream) {
+    const upstream = remoteFor(source.upstream, principal)
+    return upstream === source.upstream ? source : { ...source, upstream }
+  }
+  if (source.combined) {
+    const members = source.combined.members.map((member) =>
+      userView(member, principal),
+    )
+    return members.every((member, i) => member === source.combined!.members[i])
+      ? source
+      : {
+          ...source,
+          combined: {
+            ...source.combined,
+            members: members as typeof source.combined.members,
+          },
+        }
+  }
+  return source
 }
 
 export interface HookRequest {

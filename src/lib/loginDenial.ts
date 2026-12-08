@@ -29,13 +29,19 @@ export interface LoginDenial {
    * - `loginFailed`: signing in cannot start or did not work (`message`
    *   says why: a setting, the server's refusal);
    * - `tokenRejected`: the server refused the token its authorization server
-   *   just issued, which another login would not change.
+   *   just issued, which another login would not change;
+   * - `userRequired`: the server signs in each user (`tokenSharing:
+   *   "user"`), and the request came without one (with an API key, say):
+   *   only a request with a user's access token can reach it.
    *
    * More may be added: handle one you do not know as `loginRequired`.
    */
-  reason: 'loginRequired' | 'loginFailed' | 'tokenRejected'
+  reason: 'loginRequired' | 'loginFailed' | 'tokenRejected' | 'userRequired'
   message: string
-  /** Where to sign in. */
+  /**
+   * Where to sign in: the authorization server's page, or, for a server
+   * that signs in each user, the gateway's connect page for this user.
+   */
   url?: string
   /** A device login's code, to enter at `url`. */
   userCode?: string
@@ -93,25 +99,50 @@ export interface LoginStatus {
    * - `authorized`: a token is in use;
    * - `refreshing`: the token is being refreshed;
    * - `loginRequired`: someone has to sign in (at `url`, once known), or
-   *   signing in failed in a way another try would repeat (`error`).
+   *   signing in failed in a way another try would repeat (`error`);
+   * - `perUser`: the server signs in each user (`tokenSharing: "user"`):
+   *   how their logins stand is counted in `users`, never told one by one.
+   *
+   * More may be added: handle one you do not know as `none`.
    */
-  state: 'none' | 'authorized' | 'refreshing' | 'loginRequired'
+  state: 'none' | 'authorized' | 'refreshing' | 'loginRequired' | 'perUser'
   /** When the token in use expires, if the server said (ISO 8601). */
   expiresAt?: string
   url?: string
   userCode?: string
   error?: string
+  /**
+   * `perUser`: the users this gateway has served the server to since it
+   * started, and how many of them stand where; the rest are `none`.
+   */
+  users?: UserLogins
+}
+
+/** How a per-user server's logins stand, in counts of users. */
+export interface UserLogins {
+  total: number
+  authorized: number
+  refreshing: number
+  loginRequired: number
 }
 
 /** A login that needs the user: the library's `onLogin` is told. */
 export interface LoginEvent {
   /** The server's name in the gateway's configuration. */
   server: string
-  /** Where to sign in; for a device login, with the code filled in. */
+  /**
+   * Where to sign in; for a device login, with the code filled in; for a
+   * server that signs in each user, the gateway's connect page for them.
+   */
   url: string
   userCode?: string
   /** For a device login, the page to enter `userCode` at. */
   verificationUri?: string
   /** When the login stops waiting (ISO 8601). */
   expiresAt?: string
+  /**
+   * For a server that signs in each user: the user's principal id (see
+   * `SupergatewayPrincipal`), never a name, an email or a token.
+   */
+  principal?: string
 }

@@ -45,6 +45,8 @@ import {
 import { PerRequestHTTPServerTransport } from './modernSdk.js'
 import { type Reused, ModernRequest } from './modernRequest.js'
 import type { ServerSource } from './serverSource.js'
+import { remoteFor, remotesOf, signsInEachUser } from './redirects.js'
+import { authOf } from './inboundAuth.js'
 
 /** A local server as one request's client gets it. */
 type Local = {
@@ -63,6 +65,11 @@ export function createModernHttp(
     hook?: ServerHooks['message']
     children: OwnedChildProcesses
     logger: Logger
+    /**
+     * Servers combined of which one signs in each user: whether they speak
+     * the version is asked as each user.
+     */
+    eachUser?: boolean
   } & (
     | {
         stdioCmd: ChildCommand
@@ -82,7 +89,7 @@ export function createModernHttp(
         combined: CombinedModernEntry
         /**
          * The servers as one request's client gets them, when the library's
-         * serverProcess hook may choose.
+         * serverProcess hook may choose, or a server signs in each user.
          */
         combinedFor?: (req: Request) => CombinedModernEntry
         stdioCmd?: undefined
@@ -110,13 +117,35 @@ export function createModernHttp(
           processes: args.processes,
           supply: args.supply,
         })
+  // The remote server as a request's user reaches it: itself, unless it
+  // signs in each user.
+  const upstreamFor = (req: Request) =>
+    remoteFor(args.upstream!, authOf(req)?.principal)
   // A local server is sent whatever its client sends. A remote one, or
-  // several combined, are asked first whether they speak the version at all.
-  const speaks = args.combined
-    ? combinedSpeaksModern(args.combined, logger)
-    : args.upstream
-      ? remoteSpeaksModern(args.upstream, logger)
-      : () => true
+  // several combined, are asked first whether they speak the version at
+  // all: as each user, where a server signs in each, as it answers each
+  // with their own grant.
+  const asked = new Map<unknown, () => Promise<boolean>>()
+  const speaks = (req: Request) => {
+    if (args.stdioCmd !== undefined) return true
+    const key = args.upstream
+      ? upstreamFor(req)
+      : args.eachUser
+        ? (authOf(req)?.principal.id ?? '')
+        : ''
+    let ask = asked.get(key)
+    if (!ask)
+      asked.set(
+        key,
+        (ask = args.upstream
+          ? remoteSpeaksModern(key as RemoteServer, logger)
+          : combinedSpeaksModern(
+              args.eachUser ? args.combinedFor!(req) : args.combined,
+              logger,
+            )),
+      )
+    return ask()
+  }
   // The server one request is for: a process started for it, the remote
   // server, or the servers combined, told what the client's request declared.
   const childFor = (
@@ -138,7 +167,7 @@ export function createModernHttp(
           declared,
           logger,
         )
-      : new UpstreamModernChild(args.upstream!, declared, logger)
+      : new UpstreamModernChild(upstreamFor(req), declared, logger)
   }
   const active = new Set<() => Promise<void>>()
   const retained = new RetainedChildren({
@@ -154,7 +183,7 @@ export function createModernHttp(
     },
     async handle(req: Request, res: Response): Promise<boolean> {
       const value = headerValue(req)
-      const route = await admit(req, res, value, speaks)
+      const route = await admit(req, res, value, () => speaks(req))
       if (typeof route === 'boolean') return route
       const transport = new PerRequestHTTPServerTransport({
         classification: route.classification,
@@ -261,15 +290,18 @@ export function modernRelayFor(
       warned: combined.warned,
     })
     const entry = entryOf(source.combined, new Map())
+    const eachUser = remotesOf(source).some(signsInEachUser)
     return createModernHttp({
       combined: entry,
-      // Only the library's serverProcess hook chooses per client: each
-      // client's servers start with its env, and its tools are found from
-      // its own servers' lists, which its env may make different.
-      ...(source.hooks?.serverProcess && {
+      // Only the library's serverProcess hook, or a server that signs in
+      // each user, makes them differ per client: each client's servers
+      // start with its env, or send its user's grant, and its tools are
+      // found from its own servers' lists, which may differ.
+      ...((source.hooks?.serverProcess || eachUser) && {
         combinedFor: (req: Request) =>
           entryOf(forClient(source, req).combined!, new Map()),
       }),
+      eachUser,
       ...common,
     })
   }

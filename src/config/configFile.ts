@@ -37,6 +37,7 @@ import { isEnabled, readServer } from './configServers.js'
 import { checkProcesses } from './configProcesses.js'
 import { mergeOAuth, readOAuth, type OAuthBlock } from './oauthSettings.js'
 import type { JwtSettings } from './jwtSettings.js'
+import { isLoopback } from '../lib/loopbackHost.js'
 
 export {
   type Transport,
@@ -144,6 +145,7 @@ function readConfig(
       readEntry(name, value, fail, warnings, {
         oauth: topOAuth,
         jwt: defaults.jwt,
+        baseUrl: defaults.baseUrl,
       }),
     )
     .filter((entry): entry is Entry => entry !== undefined)
@@ -207,7 +209,11 @@ function readEntry(
   checkKeys(raw, path, ENTRY_KEYS, fail, warnings)
   if (!isEnabled(raw, path, fail)) return undefined
   const options = readSettings(raw, path, ENDPOINT_READERS, fail)
-  const inherited = { oauth: top.oauth, jwt: options.jwt ?? top.jwt }
+  const inherited = {
+    oauth: top.oauth,
+    jwt: options.jwt ?? top.jwt,
+    baseUrl: options.baseUrl ?? top.baseUrl,
+  }
   const urlPath =
     'path' in raw
       ? routePath(raw.path, [...path, 'path'], fail)
@@ -217,7 +223,7 @@ function readEntry(
       ? readCombined(raw, path, fail, warnings, inherited)
       : readServer(raw, path, fail, false)
   const oauth = remote ? mergeOAuth(top.oauth, own, ['oauth']) : undefined
-  checkSharing(oauth, inherited.jwt, own ? [...path, 'oauth'] : ['oauth'], fail)
+  checkSharing(oauth, inherited, own ? [...path, 'oauth'] : ['oauth'], fail)
   return { name, path: urlPath, ...options, server, ...(oauth && { oauth }) }
 }
 
@@ -227,24 +233,99 @@ interface Inherited {
   oauth: OAuthBlock | false | undefined
   /** The `jwt` clients of the entry are checked by, its own or the top's. */
   jwt?: JwtSettings
+  /** The URL people reach the entry at, its own or the top's. */
+  baseUrl?: string
 }
+
+// Where a login that comes back to this machine is set: a user's comes
+// back to the connect page instead.
+const LOOPBACK_SETTINGS = [
+  'callbackPort',
+  'callbackHost',
+  'callbackListen',
+  'redirectUrl',
+] as const
 
 /**
  * B5: `jwt` lets in everyone its issuers sign in. A remote server's `oauth`
  * would then reach it as one account for all of them, which must be asked
- * for, never a default no later version could change.
+ * for, never a default no later version could change; or as each user's
+ * own (`user`), through the gateway's connect page.
+ *
+ * Only an entry with `jwt` can be one no file that loads today has: what
+ * can't work there fails the load. Anywhere else, as for every `oauth`
+ * problem, the entry's login fails with it, when one starts.
  */
 function checkSharing(
   oauth: OAuthBlock | undefined,
-  jwt: JwtSettings | undefined,
+  { jwt, baseUrl }: Inherited,
   where: (string | number)[],
   fail: Fail,
 ) {
-  if (oauth && jwt && oauth.settings.tokenSharing === undefined)
+  if (!oauth) return
+  const { settings } = oauth
+  if (jwt && settings.tokenSharing === undefined)
     fail(
       where,
-      '"jwt" lets in everyone its issuer signs in, and this "oauth" would reach the remote server as one account for all of them. If that is meant, set "tokenSharing": "shared" here; an account per user ("user") is not supported in this version',
+      '"jwt" lets in everyone its issuer signs in, and this "oauth" would reach the remote server as one account for all of them. If that is meant, set "tokenSharing": "shared" here; for each user\'s own account, "user"',
     )
+  if (settings.tokenSharing !== 'user') {
+    if (settings.loginMethod === 'hosted')
+      oauth.problems.push(
+        `${pathText(where)}: "loginMethod": "hosted" (the connect page) signs in each user, with "tokenSharing": "user"; for one account, use "browser" or "device"`,
+      )
+    return
+  }
+  if (!jwt) {
+    oauth.problems.push(
+      `${pathText(where)}: "tokenSharing": "user" reaches the server as each user "jwt" lets in, and this server has no "jwt": set it, or use "tokenSharing": "shared"`,
+    )
+    return
+  }
+  const loopback = LOOPBACK_SETTINGS.find((key) => key in settings)
+  if (loopback)
+    fail(
+      where,
+      `"${loopback}" is for a login that comes back to this machine. With "tokenSharing": "user", each user's comes back to the connect page, at "baseUrl"`,
+    )
+  if (
+    settings.loginMethod !== undefined &&
+    settings.loginMethod !== 'auto' &&
+    settings.loginMethod !== 'hosted'
+  )
+    fail(
+      where,
+      `"loginMethod": "${settings.loginMethod}" signs in one account. With "tokenSharing": "user", each user signs in through the connect page ("hosted")`,
+    )
+  const problem = connectBase(baseUrl)
+  if (problem) fail(where, problem)
+}
+
+/**
+ * Why `baseUrl` can't be the connect page's, if it can't: its links and
+ * its sign-ins' return address are under it, and its cookie and the codes
+ * it is sent must not cross a network in the clear.
+ */
+function connectBase(baseUrl: string | undefined) {
+  if (baseUrl === undefined)
+    return '"tokenSharing": "user" sends each user a link to the gateway\'s connect page, which needs the URL people reach the gateway at: set "baseUrl" (such as "https://mcp.example.com")'
+  let url: URL | undefined
+  try {
+    url = new URL(baseUrl)
+  } catch {
+    // Said below.
+  }
+  if (
+    !url ||
+    !(
+      url.protocol === 'https:' ||
+      (url.protocol === 'http:' && isLoopback(url.hostname))
+    )
+  )
+    return `"baseUrl" must be an https URL (http only on this machine) for the connect page of "tokenSharing": "user": its sign-ins and cookie must not cross a network in the clear. It is ${baseUrl}`
+  if (url.username || url.password || url.search || url.hash)
+    return `"baseUrl" must have no user name, password, query or fragment for the connect page of "tokenSharing": "user". It is ${baseUrl}`
+  return undefined
 }
 
 // A remote server's own `oauth`, read and taken out before its keys are
@@ -340,7 +421,7 @@ function readInner(
   checkKeys(raw, path, INNER_KEYS, fail, warnings)
   if (!isEnabled(raw, path, fail)) return undefined
   const oauth = remote ? mergeOAuth(inherited.oauth, own, ['oauth']) : undefined
-  checkSharing(oauth, inherited.jwt, own ? [...path, 'oauth'] : ['oauth'], fail)
+  checkSharing(oauth, inherited, own ? [...path, 'oauth'] : ['oauth'], fail)
   return { name, ...readServer(raw, path, fail, true), ...(oauth && { oauth }) }
 }
 

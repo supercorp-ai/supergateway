@@ -6,6 +6,7 @@ import {
   ASYMMETRIC,
   CLOCK_SKEW,
   type JwtSettings,
+  type OidcSettings,
 } from '../config/jwtSettings.js'
 import type { Logger } from '../types.js'
 import { acceptsApiKey, requireApiKey } from './apiKey.js'
@@ -43,6 +44,8 @@ export interface InboundJwt {
   metadataPath: string
   /** That metadata's URL, as clients are told it. */
   metadataUrl: string
+  /** The gateway's own client at the issuer, for its connect page. */
+  oidc?: OidcSettings
 }
 
 /**
@@ -126,6 +129,7 @@ export function inboundJwtOf(
       clockSkew: settings.clockSkew ?? CLOCK_SKEW,
       metadataPath,
       metadataUrl: new URL(metadataPath, url.origin).href,
+      ...(settings.oidc && { oidc: settings.oidc }),
     },
   }
 }

@@ -43,9 +43,12 @@ import { openBrowser } from './openBrowser.js'
  * - `paste`: no browser is opened; the user opens the address anywhere and
  *   pastes back the one the browser ends at (the listener still takes it,
  *   if the browser is on this machine);
- * - `device`: the user enters a code on a page of the server's (RFC 8628).
+ * - `device`: the user enters a code on a page of the server's (RFC 8628);
+ * - `hosted`: the browser comes back to the gateway's own public page
+ *   (`redirectUrl`), which hands the answer over (`readAnswer`): the
+ *   per-user connect page. Nothing listens on this machine for it.
  */
-export type LoginMethod = 'browser' | 'paste' | 'device'
+export type LoginMethod = 'browser' | 'paste' | 'device' | 'hosted'
 
 /** Where the user is to sign in; it must be shown to them. */
 export interface LoginPrompt extends LoginFor {
@@ -129,7 +132,10 @@ export interface LoginContext {
    * Not called again for what it was already shown.
    */
   onPrompt(prompt: LoginPrompt): void | Promise<void>
-  /** paste: what the user pastes, the address the browser ended at. */
+  /**
+   * paste: what the user pastes, the address the browser ended at; hosted:
+   * the address the gateway's page was sent to.
+   */
   readAnswer?(signal: AbortSignal): Promise<string>
   /** browser: opens the address in a browser (by default, the system's). */
   openBrowser?(url: string): Promise<boolean>
@@ -284,6 +290,14 @@ export async function login(context: LoginContext): Promise<LoginResult> {
     throw new OAuthLoginError(
       'unsupported',
       'Signing in without a browser needs somewhere to paste the address into',
+    )
+  if (
+    context.method === 'hosted' &&
+    (!context.readAnswer || context.redirectUrl === undefined)
+  )
+    throw new OAuthLoginError(
+      'unsupported',
+      "Signing in through the gateway's own page needs that page's address, and what is sent to it",
     )
   for (const name of Object.keys(context.authorizationParams ?? {}))
     if (RESERVED.has(name))
@@ -711,7 +725,9 @@ async function listenAt(
   redirect: URL,
   state: string,
 ): Promise<Listener> {
-  if (!onThisMachine(redirect))
+  // A hosted login's answer goes to the gateway's own page, even on this
+  // machine, where its port is the gateway's.
+  if (!onThisMachine(redirect) || context.method === 'hosted')
     return {
       redirectUri: redirect.href,
       answer: new Promise(() => {}),
@@ -754,10 +770,15 @@ async function keptPorts(context: LoginContext) {
     .filter((port) => port !== undefined)
 }
 
-const codeNeeds = (context: LoginContext, redirectUri: string) => ({
+const codeNeeds = (
+  context: LoginContext,
+  redirectUri: string,
+): ClientNeeds => ({
   redirectUri,
   grantTypes: CODE_NEEDS,
   scope: context.scope,
+  // The gateway's public page is a web client's redirect, not a native one.
+  ...(context.method === 'hosted' && { applicationType: 'web' }),
 })
 
 // The parameters the authorization server sent back: through the listener,

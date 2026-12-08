@@ -57,7 +57,9 @@ import { busy, untilFree } from './busyFile.js'
  *   to MAX_LEASE), and its own if the owner file names none (as 4.5.0's
  *   pre-releases wrote it). So a later version may lengthen its lease, for
  *   a slow network volume, without older waiters taking its locks; it must
- *   still beat at least every 10 s, which those pre-releases expect;
+ *   still beat at least every 10 s, which those pre-releases expect. Past
+ *   its wait, a waiter goes on waiting for a holder with a longer lease
+ *   only while that holder has stopped beating, until it takes it over;
  * - a holder beats at least three times a lease, so a beat late by one
  *   interval never makes a live lock look abandoned.
  */
@@ -86,8 +88,9 @@ export interface HeldLock {
 
 /** Another holder kept the lock for as long as this one was to wait. */
 export class LockBusyError extends Error {
-  constructor(path: string, wait: number) {
-    super(`Waited ${wait} ms for the lock ${path}`)
+  /** `waited`: how long it was waited for, in ms. */
+  constructor(path: string, waited: number) {
+    super(`Waited ${waited} ms for the lock ${path}`)
     this.name = 'LockBusyError'
   }
 }
@@ -198,12 +201,13 @@ async function take<T>(
   while (!(await made(path, id, settings.lease))) {
     if (watch.abandoned(await ownerOf(path, settings.lease / 3)))
       await takeOver(path, watch.observed, settings)
-    // A holder with a longer lease is waited for longer too, as much longer
-    // as the wait is than one's own lease: else a waiter that gives up first
-    // would never take over its lock, should it be abandoned.
-    const longer = 2 * (watch.lease - settings.lease)
-    if (settings.clock() >= deadline + longer)
-      throw new LockBusyError(path, settings.wait)
+    // Past the wait, a holder with a longer lease is waited for only while
+    // it has stopped beating: else a waiter that gives up first would never
+    // take over its lock, should it be abandoned. One seen beating is live,
+    // and refused then.
+    const now = settings.clock()
+    if (now >= deadline && !watch.stopped(deadline))
+      throw new LockBusyError(path, Math.round(now - deadline + settings.wait))
     await delay(settings.poll, undefined, { signal }).catch(() => {
       throw signal!.reason
     })
@@ -252,6 +256,8 @@ class Watch {
   private seen: string | undefined
   private since = 0
   private last = 0
+  /** How many owners and counts it has seen, the first included. */
+  private states = 0
 
   constructor(private readonly settings: Settings) {
     this.lease = settings.lease
@@ -268,10 +274,21 @@ class Watch {
       this.observed = owner
       this.seen = seen
       this.since = now
+      this.states++
       this.lease = honoured(owner?.lease, this.settings.lease)
       return false
     }
     return now - this.since >= this.lease
+  }
+
+  // Whether a holder given a longer lease than the waiter's own had stopped
+  // beating by `deadline`: not seen to beat since the first look, or not
+  // for longer than it beats (three times a lease).
+  stopped(deadline: number) {
+    return (
+      this.lease > this.settings.lease &&
+      (this.states === 1 || this.since <= deadline - this.lease / 3)
+    )
   }
 }
 

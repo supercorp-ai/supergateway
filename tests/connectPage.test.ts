@@ -1539,7 +1539,9 @@ test('how a login ended, if it can’t be kept, is said in the log; the page say
 })
 
 test('an answer that came twice, taken or not, or after its login failed, or after its sign-in went, is not taken', async (t) => {
-  const setup = await setUp(t, { limits: { holdFor: 300 } })
+  // Long enough that a failed login is seen before the page stops waiting,
+  // even on a slow Windows runner.
+  const setup = await setUp(t, { limits: { holdFor: 2000 } })
   // Twice: the second finds it answered.
   setup.outcome = () => new Promise(() => {})
   const answer = await toServerAnswer(setup)

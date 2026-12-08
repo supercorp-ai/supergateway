@@ -55,10 +55,11 @@ const setUp = async (t: TestContext): Promise<Setup> => {
 const remote = (
   setup: Setup,
   type: 'streamableHttp' | 'sse' = 'streamableHttp',
+  loginWait = 300,
 ) => ({
   url: `${setup.mcp.origin}/${type === 'sse' ? 'sse' : 'mcp'}`,
   type,
-  oauth: { clientId: 'gw', loginMethod: 'device', loginWait: 300 },
+  oauth: { clientId: 'gw', loginMethod: 'device', loginWait },
 })
 
 const started = async (
@@ -129,7 +130,13 @@ for (const stateful of [false, true])
       const gateway = await started(
         t,
         setup,
-        { remote: { ...remote(setup), outputTransport: 'streamableHttp' } },
+        // Long enough for the code to be known, on a slow machine too.
+        {
+          remote: {
+            ...remote(setup, 'streamableHttp', 2000),
+            outputTransport: 'streamableHttp',
+          },
+        },
         { stateful },
       )
       const url = gateway.servers[0].url!

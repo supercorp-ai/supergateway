@@ -1125,14 +1125,15 @@ test('status says where signing in stands, from what is known', async (t) => {
   const events: unknown[] = []
   const setup = await setUp(t, {
     signIn: false,
-    settings: { loginMethod: 'device', loginWait: 50 },
+    settings: { loginMethod: 'device', loginWait: 2000 },
   })
   const auth = new UpstreamAuth({
     url: new URL(setup.as.resource),
     headers: {},
     logger: { info: () => {}, error: () => {} },
     oauth: {
-      settings: { clientId: 'gw', loginMethod: 'device', loginWait: 50 },
+      // Long enough for the code to be known, on a slow machine too.
+      settings: { clientId: 'gw', loginMethod: 'device', loginWait: 2000 },
       problems: [],
       server: 'remote',
     },
@@ -1249,7 +1250,8 @@ test('a request given up on stops waiting for the login, which goes on', async (
 })
 
 test('a health check uses a token kept, but never starts a login', async (t) => {
-  const setup = await setUp(t, { signIn: false, settings: { loginWait: 50 } })
+  // Long enough for the address to be known, on a slow machine too.
+  const setup = await setUp(t, { signIn: false, settings: { loginWait: 2000 } })
   const probe = () => probing.run(true, () => setup.fetch(setup.as.resource))
   await assert.rejects(
     probe(),

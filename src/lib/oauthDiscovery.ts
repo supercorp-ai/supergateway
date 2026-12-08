@@ -449,7 +449,11 @@ const withoutFragment = (url: URL) => {
   return copy.href
 }
 
-const withoutQuery = (url: URL) => {
+/**
+ * A server's resource identity when it publishes no metadata: its URL less
+ * query and fragment, as its grant is keyed.
+ */
+export const withoutQuery = (url: URL) => {
   const copy = new URL(url)
   copy.hash = ''
   copy.search = ''

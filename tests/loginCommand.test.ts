@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { GrantValue } from '../src/lib/oauthGrant.js'
+import { requestKey, type GrantValue } from '../src/lib/oauthGrant.js'
 import { OAuthHttpError } from '../src/lib/oauthHttp.js'
 import { OAuthLoginError } from '../src/lib/oauthLogin.js'
 import { FileOAuthStorage, type OAuthRecord } from '../src/lib/oauthStorage.js'
@@ -777,35 +777,103 @@ test('a grant that cannot be read is removed by logout, unrevoked', async (t) =>
   assert.ok(await grantOf(setup))
 })
 
-test('a server that cannot be asked has every login kept for its URL removed, unrevoked', async (t) => {
+test('a server that cannot be asked has the logins kept for its URL removed, unrevoked, and no other server’s', async (t) => {
   const setup = await setUp(t)
-  assert.equal(
-    await run(['login', 'remote', '--config', setup.config]).code,
-    EXIT.done,
-  )
-  // Another server's login, at the same issuer: not this one's to remove.
-  const other: OAuthRecord = {
-    ...setup.record,
-    key: { ...setup.record.key, resource: 'https://other.example/mcp' },
+  // Down; another server's metadata named it, by its origin, once.
+  const down = await answering(t, 503)
+  const origin = new URL(down.url).origin
+  const url = `${origin}/a/mcp`
+  const grant = {
+    accessToken: 'at',
+    refreshToken: 'rt',
+    tokenType: 'Bearer',
+    clientId: 'gw',
+    issuedAt: Date.now(),
   }
-  await setup.storage.write(other, (await grantOf(setup))!, 0)
-  await setup.mcp.close()
-  const out = run(['logout', 'remote', '--config', setup.config])
+  const at = (resource: string, more: Record<string, string> = {}) => ({
+    principal: 'local',
+    issuer: 'https://as.example',
+    resource,
+    ...more,
+  })
+  const mine: OAuthRecord[] = [
+    { kind: 'grant', key: at(url) },
+    { kind: 'pending', key: at(url) },
+  ]
+  const others: OAuthRecord[] = [
+    // The origin's (metadata named it so), another path's, one below it.
+    { kind: 'grant', key: at(origin) },
+    { kind: 'grant', key: at(`${origin}/b/mcp`) },
+    { kind: 'grant', key: at(`${url}/more`) },
+    // A client that is its own account, there.
+    { kind: 'grant', key: at(url, { clientId: 'svc' }) },
+  ]
+  for (const one of [...mine, ...others])
+    await setup.storage.write(one, grant, 0)
+  const env = { SUPERGATEWAY_TOKEN_DIR: setup.tokens }
+  // Its query is not part of what it is (and its value is not said).
+  const out = run(['logout', `${url}?session=1`], { env })
   assert.equal(await out.code, EXIT.done, out.said())
-  assert.match(
+  assert.equal(
     out.said(),
-    /^Warning: Could not reach \S+: .*: the logins kept for \S+ are removed without being revoked\nLogged out of remote\n$/,
+    `Warning: The MCP server at ${origin} answered 503: try again later: the logins kept for ${url}?session=redacted are removed without being revoked\nLogged out of ${url}?session=redacted\n`,
   )
-  assert.equal(await grantOf(setup), undefined)
-  assert.ok(await grantOf(setup, other))
+  for (const one of mine)
+    assert.equal(await setup.storage.read(one), undefined, one.kind)
+  for (const one of others)
+    assert.ok(await setup.storage.read(one), JSON.stringify(one.key))
   // Again, with nothing of its own left: nothing to remove.
-  const again = run(['logout', 'remote', '--config', setup.config])
+  const again = run(['logout', url], { env })
   assert.equal(await again.code, EXIT.done, again.said())
   assert.match(
     again.said(),
-    /removed without being revoked\nNot logged in to remote: nothing to remove\n$/,
+    /removed without being revoked\nNot logged in to \S+: nothing to remove\n$/,
   )
-  assert.ok(await grantOf(setup, other))
+  // A client that is its own account: its own client's, for what it asks.
+  const asks = { scopes: 'read' }
+  writeFileSync(
+    setup.config,
+    JSON.stringify({
+      tokenDir: setup.tokens,
+      mcpServers: {
+        remote: {
+          url,
+          type: 'streamableHttp',
+          oauth: {
+            grant: 'client_credentials',
+            issuer: 'https://as.example',
+            clientId: 'svc',
+            clientSecret: 's3cret',
+            ...asks,
+          },
+        },
+      },
+    }),
+  )
+  const request = requestKey({ scope: 'read' })!
+  const own: OAuthRecord = {
+    kind: 'grant',
+    key: at(url, { clientId: 'svc', request }),
+  }
+  const elses: OAuthRecord[] = [
+    { kind: 'grant', key: at(url, { clientId: 'svc' }) },
+    {
+      kind: 'grant',
+      key: at(url, { clientId: 'svc', request: '0'.repeat(32) }),
+    },
+    { kind: 'grant', key: at(url, { clientId: 'other', request }) },
+    { kind: 'grant', key: at(url) },
+  ]
+  // (Written unless still there from above.)
+  for (const one of [own, ...elses])
+    if (!(await setup.storage.read(one)))
+      await setup.storage.write(one, grant, 0)
+  const client = run(['logout', 'remote', '--config', setup.config])
+  assert.equal(await client.code, EXIT.done, client.said())
+  assert.match(client.said(), /\nLogged out of remote\n$/)
+  assert.equal(await setup.storage.read(own), undefined)
+  for (const one of elses)
+    assert.ok(await setup.storage.read(one), JSON.stringify(one.key))
   assert.deepEqual(setup.as.revocations, [])
 })
 
@@ -1373,21 +1441,24 @@ test('a server that does not answer in time is unreachable: logout removes its l
   assert.ok(Date.now() - loginStarted < 5000)
 })
 
-test('a server that answers only "not now" (5xx, 429) exits 75 and keeps the login, out or in', async (t) => {
+test('a server that answers only "not now" (5xx, 429): login exits 75; logout removes the login, unrevoked', async (t) => {
   const setup = await setUp(t)
   const env = { SUPERGATEWAY_TOKEN_DIR: setup.tokens }
   for (const status of [503, 429, 500]) {
     const down = await answering(t, status)
     const record = await keptFor(setup, down.url)
-    for (const command of ['logout', 'login']) {
-      const out = run([command, down.url], { env })
-      assert.equal(await out.code, EXIT.tryLater, `${command} ${status}`)
-      assert.equal(
-        out.said(),
-        `Error: The MCP server at ${new URL(down.url).origin} answered ${status}: try again later\n`,
-      )
-    }
+    const said = `The MCP server at ${new URL(down.url).origin} answered ${status}: try again later`
+    const login = run(['login', down.url], { env })
+    assert.equal(await login.code, EXIT.tryLater, String(status))
+    assert.equal(login.said(), `Error: ${said}\n`)
     assert.ok(await setup.storage.read(record))
+    const out = run(['logout', down.url], { env })
+    assert.equal(await out.code, EXIT.done, String(status))
+    assert.equal(
+      out.said(),
+      `Warning: ${said}: the logins kept for ${down.url} are removed without being revoked\nLogged out of ${down.url}\n`,
+    )
+    assert.equal(await setup.storage.read(record), undefined)
   }
   // A 404 is an answer: a server with nothing to sign in to.
   const plain = await answering(t, 404)
@@ -1669,4 +1740,52 @@ test('an authorization server that cannot be reached is "try later": exit 75, no
   const again = run(['login', 'remote', '--config', setup.config])
   assert.equal(await again.code, EXIT.tryLater, again.said())
   assert.equal(pinned.grants.authorization_code, undefined)
+})
+
+test('logout fails only if stopped, or the store fails: whatever the server says, its login is removed, unrevoked', async (t) => {
+  const setup = await setUp(t)
+  const env = { SUPERGATEWAY_TOKEN_DIR: setup.tokens }
+  // It asks, and names an authorization server that is down.
+  const asDown = await startOAuthServer({
+    clients: { gw: '' },
+    prmChange: (prm) => ({
+      ...prm,
+      authorization_servers: ['http://127.0.0.1:1'],
+    }),
+  })
+  t.after(() => asDown.close())
+  // It names one whose metadata cannot be used (another's issuer).
+  const unusable = await startOAuthServer({
+    clients: { gw: '' },
+    metadataChange: (metadata) => ({
+      ...metadata,
+      issuer: 'https://x.example',
+    }),
+  })
+  t.after(() => unusable.close())
+  // It no longer asks for a login at all.
+  const open = await answering(t, 200)
+  for (const [url, why] of [
+    [asDown.resource, /^Warning: Could not reach .*127\.0\.0\.1:1/],
+    [unusable.resource, /^Warning: .*https:\/\/x\.example/],
+    [open.url, /^Warning: .* does not ask for a login/],
+  ] as const) {
+    const record = await keptFor(setup, url)
+    const out = run(['logout', url], { env })
+    assert.equal(await out.code, EXIT.done, out.said())
+    assert.match(out.said(), why)
+    assert.match(
+      out.said(),
+      /are removed without being revoked\nLogged out of \S+\n$/,
+    )
+    assert.equal(await setup.storage.read(record), undefined)
+  }
+  // A store that cannot be used: the logout fails.
+  const notADirectory = join(setup.dir, 'file')
+  writeFileSync(notADirectory, '')
+  const broken = run(['logout', open.url], {
+    env: { SUPERGATEWAY_TOKEN_DIR: notADirectory },
+  })
+  assert.equal(await broken.code, EXIT.failed, broken.said())
+  assert.match(broken.said(), /^Error: /)
 })

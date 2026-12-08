@@ -13,9 +13,15 @@ import { OAuthHttpError } from '../src/lib/oauthHttp.js'
 import {
   defaultOAuthDir,
   FileOAuthStorage,
+  OAuthConflictError,
   type OAuthRecord,
 } from '../src/lib/oauthStorage.js'
-import { challengeOf, OPENS, UpstreamAuth } from '../src/lib/upstreamAuth.js'
+import {
+  challengeOf,
+  OPENS,
+  signOut,
+  UpstreamAuth,
+} from '../src/lib/upstreamAuth.js'
 import { upstreamFetch, type Fetch } from '../src/lib/upstreamFetch.js'
 import {
   startOAuthServer,
@@ -1477,4 +1483,79 @@ test('a token in use is never authorized with a reason: a check told more scope 
   assert.equal((await setup.fetch(setup.as.resource)).status, 200)
   assert.equal(setup.auth.status().state, 'authorized')
   assert.equal(setup.auth.status().reason, undefined)
+})
+
+test('signing out reads and removes a grant under its lock, and revokes what it removed once the lock is let go', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sign-out-'))
+  t.after(() => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+    } catch {}
+  })
+  const storage = new FileOAuthStorage(join(dir, 'oauth'), {
+    lock: { poll: 5 },
+  })
+  const record: OAuthRecord = {
+    kind: 'grant',
+    key: {
+      principal: 'local',
+      issuer: 'https://as.example',
+      resource: 'https://r.example/mcp',
+    },
+  }
+  const grant = (token: string): GrantValue => ({
+    accessToken: token,
+    tokenType: 'Bearer',
+    clientId: 'gw',
+    issuedAt: Date.now(),
+  })
+  const first = await storage.write(record, grant('at-1'), 0)
+  // A refresh by a holder that slept through its lease lands between the
+  // read and the removal: the removal's fence fails, and what it wrote is
+  // what goes, and is revoked.
+  const read = storage.read.bind(storage)
+  let reads = 0
+  storage.read = async (one) => {
+    const stored = await read(one)
+    if (reads++ === 0) await storage.write(record, grant('at-2'), first)
+    return stored
+  }
+  const revoked: string[] = []
+  const out = await signOut(storage, record, async (value) => {
+    revoked.push(value.accessToken)
+    // Let go by now: a gateway refreshing is not held up, and finds it gone.
+    assert.equal(
+      await storage.lock(record, async () => storage.read(record)),
+      undefined,
+    )
+    return []
+  })
+  storage.read = read
+  assert.deepEqual(out, { removed: true, warnings: [] })
+  assert.deepEqual(revoked, ['at-2'])
+  // A writer still acting on what it read before is fenced off: the grant
+  // stays gone.
+  await assert.rejects(
+    storage.write(record, grant('at-3'), first + 1),
+    OAuthConflictError,
+  )
+  assert.equal(await storage.read(record), undefined)
+  // Written over at every try: it gives up, after five.
+  const busy: OAuthRecord = {
+    ...record,
+    key: { ...record.key, resource: 'https://busy.example/mcp' },
+  }
+  await storage.write(busy, grant('at-4'), 0)
+  const remove = storage.remove.bind(storage)
+  let removes = 0
+  storage.remove = async () => {
+    removes++
+    throw new OAuthConflictError(busy, 0)
+  }
+  await assert.rejects(
+    signOut(storage, busy, async () => []),
+    OAuthConflictError,
+  )
+  assert.equal(removes, 5)
+  storage.remove = remove
 })

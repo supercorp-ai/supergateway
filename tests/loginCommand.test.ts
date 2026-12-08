@@ -937,10 +937,10 @@ test('logout --prune removes, and revokes, the logins of servers the file no lon
   )
   const pending: OAuthRecord = { ...gone, kind: 'pending' }
   await setup.storage.write(pending, { started: 1 }, 0)
-  // Not the gateway's own sign-in (another principal): never pruned.
+  // Not the gateway's own sign-in (a user's): never pruned.
   const others: OAuthRecord = {
     ...gone,
-    key: { ...gone.key, principal: 'someone-else' },
+    key: { ...gone.key, principal: userId(setup.as.issuer, 'carol') },
   }
   await setup.storage.write(others, (await grantOf(setup))!, 0)
   const out = run(['logout', '--prune', '--config', setup.config])
@@ -1034,6 +1034,51 @@ const users = async (setup: SetUp) => {
   })
   return { records, alice }
 }
+
+test('login and logout of a server that signs in each user say it is not theirs to do, and touch no user’s login', async (t) => {
+  const setup = await setUp(t)
+  const config = (setup: SetUp, tokenSharing: string) =>
+    writeFileSync(
+      setup.config,
+      JSON.stringify({
+        tokenDir: setup.tokens,
+        baseUrl: 'https://gw.example',
+        jwt: { issuer: setup.as.issuer },
+        mcpServers: {
+          remote: {
+            url: `${setup.mcp.origin}/mcp`,
+            type: 'streamableHttp',
+            oauth: { clientId: 'gw', tokenSharing },
+          },
+        },
+      }),
+    )
+  config(setup, 'user')
+  const alices: OAuthRecord = {
+    kind: 'grant',
+    key: {
+      principal: userId(setup.as.issuer, 'alice'),
+      issuer: setup.as.issuer,
+      resource: setup.mcp.origin,
+    },
+  }
+  await setup.storage.write(
+    alices,
+    { accessToken: 'at-alice', clientId: 'gw', scopes: [] },
+    0,
+  )
+  const ownEach =
+    'remote signs in each user with their own account ("tokenSharing": "user"), through the gateway\'s connect page: supergateway login and logout are for the gateway\'s own'
+  const login = run(['login', 'remote', '--config', setup.config])
+  assert.equal(await login.code, EXIT.failed)
+  assert.equal(login.said(), `Error: ${ownEach}\n`)
+  assert.deepEqual(login.opened, [])
+  const logout = run(['logout', 'remote', '--config', setup.config])
+  assert.equal(await logout.code, EXIT.done, logout.said())
+  assert.ok(logout.said().includes(`Warning: ${ownEach}`), logout.said())
+  assert.ok(await setup.storage.read(alices))
+  assert.equal(setup.as.revocations.length, 0)
+})
 
 test('logout --all --user removes one user’s logins of every server, revoking them, and their links; no one else’s', async (t) => {
   const setup = await setUp(t)

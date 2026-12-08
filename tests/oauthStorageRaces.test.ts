@@ -263,6 +263,16 @@ test('once a write is in place, failing to clear what it superseded does not fai
   refuse = true
   assert.equal(await storage.write(grant, rotated, 1), 2)
   assert.deepEqual(await storage.read(grant), { value: rotated, generation: 2 })
+  // The next write clears all it supersedes, the oldest first. (The
+  // temporary file the refused clearing left goes with the hourly sweep.)
+  refuse = false
+  assert.equal(await storage.write(grant, tokens, 2), 3)
+  assert.deepEqual(
+    readdirSync(storage.dir)
+      .filter((one) => !one.endsWith('.tmp'))
+      .map((one) => one.split('.').slice(1).join('.')),
+    ['3.json'],
+  )
 })
 
 test('a generation cleared between listing and reading it is read again from the newer one', async (t) => {

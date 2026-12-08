@@ -196,7 +196,15 @@ const noLinks = constants.O_RDONLY | constants.O_NOFOLLOW
  *   one would lose the grant.
  * - a removal is one more generation, saying the record is gone, forgotten
  *   a day later.
- * - older generations are removed once a newer one is in place.
+ * - older generations are removed once a newer one is in place, oldest
+ *   first, so the generations there are always a run up to the newest.
+ *
+ * The files are all in the one directory, under names made from the record
+ * (no format change from earlier versions). A record is read, written and
+ * removed by name, from the generation last found, with the run saying where
+ * it ends: what that costs does not grow with the number of records. The
+ * directory is listed only for a record not yet known here, a list, or what
+ * a name cannot say (a file half written).
  *
  * The directory must be this user's and writable by no one else, except a
  * group directory marked setgid (a Kubernetes volume with fsGroup, a
@@ -364,7 +372,6 @@ export class FileOAuthStorage implements OAuthStorage {
     // since cleared: then it is not the record, and its file goes, so that
     // what is left is a run of generations up to the newest.
     if (!(await this.newest(base, generation))) {
-      this.known.delete(base)
       await this.clear(base, generation).catch(ignore)
       throw new OAuthConflictError(record, expected)
     }
@@ -380,18 +387,15 @@ export class FileOAuthStorage implements OAuthStorage {
     return generation
   }
 
-  // Whether `generation`, just put in place, is the record's newest. Every
-  // generation is cleared only once a newer one is in place, oldest first,
-  // and only after the one before it: so the one before still there means
-  // none newer was cleared to make room for this one. The first has none
-  // before it, and the directory says.
+  // Whether `generation`, just put in place, followed the record's newest,
+  // and is not a name cleared long since. Every generation is cleared only
+  // once a newer one is in place, oldest first: so the one before still
+  // there means this name was not cleared to make room for a newer one.
+  // The first has none before it, and the directory says.
   private async newest(base: string, generation: number) {
     if (generation === 1)
       return (await this.generations(base))[0].generation === 1
-    return (
-      (await this.there(base, generation - 1)) &&
-      !(await this.there(base, generation + 1))
-    )
+    return this.there(base, generation - 1)
   }
 
   // Whether a generation's file is there, written or kept.

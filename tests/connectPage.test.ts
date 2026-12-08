@@ -2116,3 +2116,16 @@ test('the gateway’s own client document: public, asked of no hook, the one its
   assert.equal((await ask()).status, 200)
   assert.deepEqual(hooked, [])
 })
+
+test('a sign-in left part way holds the user’s place only until it expires', async (t) => {
+  let now = Date.now()
+  const setup = await setUp(t, { now: () => now, limits: { flowsPerUser: 1 } })
+  // Pressed, then left at the issuer.
+  await toIssuerAnswer(setup)
+  const again = await setup.connect.link(setup.login())
+  assert.equal((await press(setup, again.url)).status, 429)
+  // Once it has expired, the place is the user's again.
+  now += LIMITS.flowLife
+  const next = await setup.connect.link(setup.login())
+  assert.equal((await press(setup, next.url)).status, 303)
+})

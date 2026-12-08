@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { authServerAt, discover } from '../src/lib/oauthDiscovery.js'
-import { OAuthBusyError } from '../src/lib/oauthHttp.js'
+import { OAuthBusyError, OAuthHttpError } from '../src/lib/oauthHttp.js'
 import {
   startOAuthServer,
   type OAuthServerOptions,
@@ -252,19 +252,39 @@ test('of several authorization servers, the first that can be used is', async (t
     (await discover(new URL(as.resource))).authServer.issuer,
     as.issuer,
   )
-  // When none can, each says why.
+  // When none can, each says why; one that could not be reached is down,
+  // for now, not misconfigured.
   const none = await server(t, {
     prmChange: (prm) => ({
       ...prm,
-      authorization_servers: ['http://127.0.0.1:1'],
+      authorization_servers: ['https://as.example/?tenant=x'],
     }),
     metadata: 'none',
   })
   await assert.rejects(discover(new URL(none.resource)), {
     name: 'OAuthDiscoveryError',
     message:
-      /^No usable authorization server for .*http:\/\/127\.0\.0\.1:1: Could not reach/,
+      /^No usable authorization server for .*https:\/\/as\.example\/\?tenant=x: The issuer .* has a query/,
   })
+  const down = await server(t, {
+    prmChange: (prm) => ({
+      ...prm,
+      authorization_servers: ['http://127.0.0.1:1', 'https://as.example/?x'],
+    }),
+  })
+  await assert.rejects(
+    discover(new URL(down.resource)),
+    (error: Error) =>
+      error instanceof OAuthHttpError &&
+      error.unreachable &&
+      /^Could not reach .*127\.0\.0\.1:1/.test(error.message),
+  )
+  // The same for the one issuer configured, whose metadata is all there is.
+  const pinned = await server(t, { prm: 'none' })
+  await assert.rejects(
+    discover(new URL(pinned.resource), { issuer: 'http://127.0.0.1:1' }),
+    (error: Error) => error instanceof OAuthHttpError && error.unreachable,
+  )
   const silent = await server(t, { metadata: 'none' })
   await assert.rejects(discover(new URL(silent.resource)), {
     message: `No usable authorization server for ${silent.resource}. ${silent.issuer}: no metadata found`,

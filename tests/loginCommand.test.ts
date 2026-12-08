@@ -1635,3 +1635,38 @@ test('a server that cannot be reached has its logins removed under their locks: 
   assert.equal(await out.code, EXIT.done, out.said())
   assert.match(out.said(), /\nNot logged in to \S+: nothing to remove\n$/)
 })
+
+test('an authorization server that cannot be reached is "try later": exit 75, nothing signed in', async (t) => {
+  const setup = await setUp(t)
+  const env = { SUPERGATEWAY_TOKEN_DIR: setup.tokens }
+  // Named by the resource, or the one issuer configured.
+  const named = await startOAuthServer({
+    clients: { gw: '' },
+    prmChange: (prm) => ({
+      ...prm,
+      authorization_servers: ['http://127.0.0.1:1'],
+    }),
+  })
+  t.after(() => named.close())
+  const out = run(['login', named.resource], { env })
+  assert.equal(await out.code, EXIT.tryLater, out.said())
+  assert.match(out.said(), /^Error: Could not reach .*127\.0\.0\.1:1/)
+  const pinned = await startOAuthServer({ clients: { gw: '' }, prm: 'none' })
+  t.after(() => pinned.close())
+  writeFileSync(
+    setup.config,
+    JSON.stringify({
+      tokenDir: setup.tokens,
+      mcpServers: {
+        remote: {
+          url: pinned.resource,
+          type: 'streamableHttp',
+          oauth: { clientId: 'gw', issuer: 'http://127.0.0.1:1' },
+        },
+      },
+    }),
+  )
+  const again = run(['login', 'remote', '--config', setup.config])
+  assert.equal(await again.code, EXIT.tryLater, again.said())
+  assert.equal(pinned.grants.authorization_code, undefined)
+})

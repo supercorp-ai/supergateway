@@ -1,6 +1,7 @@
 import {
   getJson,
   OAuthBusyError,
+  OAuthHttpError,
   OAuthRedirectError,
   oauthUrl,
   type OAuthRequestOptions,
@@ -177,14 +178,19 @@ async function firstUsable(
   none: (problems: string) => string,
 ) {
   const problems: string[] = []
-  let later: OAuthBusyError | undefined
+  let later: OAuthHttpError | undefined
   const authServer = await firstFound(issuers, async (issuer) => {
     try {
       const found = await authServerMetadata(issuer, from, request)
       if (!found) problems.push(`${issuer}: no metadata found`)
       return found
     } catch (error) {
-      if (error instanceof OAuthBusyError) later = error
+      // Down, or busy, for now: try later, not "mend the configuration".
+      if (
+        error instanceof OAuthBusyError ||
+        (error instanceof OAuthHttpError && error.unreachable)
+      )
+        later = error
       problems.push(`${issuer}: ${(error as Error).message}`)
       return undefined
     }

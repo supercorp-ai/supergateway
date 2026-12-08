@@ -10,12 +10,7 @@ import { parseLoginArguments, unknownLoginOptions } from './loginArguments.js'
 import { headers as headersOf } from './lib/headers.js'
 import { authServerAt, covers } from './lib/oauthDiscovery.js'
 import type { GrantValue } from './lib/oauthGrant.js'
-import {
-  isLoopback,
-  OAuthBusyError,
-  OAuthHttpError,
-  REQUEST_TIMEOUT,
-} from './lib/oauthHttp.js'
+import { isLoopback, OAuthHttpError, REQUEST_TIMEOUT } from './lib/oauthHttp.js'
 import {
   OAuthLoginError,
   type LoginMethod,
@@ -27,6 +22,7 @@ import { openBrowser } from './lib/openBrowser.js'
 import { redirectSafeFetch } from './lib/redirects.js'
 import {
   localLogins,
+  mayPass,
   revokeGrant,
   signOut,
   UpstreamAuth,
@@ -459,21 +455,14 @@ export function exitCodeOf(error: unknown): number {
   if (error instanceof OAuthLoginError) {
     if (error.failure === 'denied' || error.failure === 'refused')
       return EXIT.refused
-    return error.failure === 'failed' && forNow(error.cause)
+    return error.failure === 'failed' && mayPass(error.cause)
       ? EXIT.tryLater
       : EXIT.failed
   }
   if (error instanceof OAuthTokenError)
-    return forNow(error) ? EXIT.tryLater : EXIT.refused
-  return forNow(error) ? EXIT.tryLater : EXIT.failed
+    return mayPass(error) ? EXIT.tryLater : EXIT.refused
+  return mayPass(error) ? EXIT.tryLater : EXIT.failed
 }
-
-// The server could not be reached, or could not answer: it may next time.
-const forNow = (error: unknown) =>
-  (error instanceof OAuthHttpError && error.unreachable) ||
-  error instanceof OAuthBusyError ||
-  (error instanceof OAuthTokenError &&
-    (error.failure === 'transient' || error.failure === 'unknown'))
 
 /**
  * Removes every login kept for a server the file no longer names (with

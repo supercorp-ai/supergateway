@@ -9,6 +9,7 @@ import type { OAuthSettings } from '../src/config/oauthSettings.js'
 import { LoginDenialError } from '../src/lib/loginDenial.js'
 import { probing } from '../src/lib/serverHealth.js'
 import type { GrantValue } from '../src/lib/oauthGrant.js'
+import { OAuthHttpError } from '../src/lib/oauthHttp.js'
 import {
   defaultOAuthDir,
   FileOAuthStorage,
@@ -461,9 +462,9 @@ test('a request whose body cannot be sent twice is answered as it came', async (
 })
 
 test('metadata that cannot be found fails the login, and is looked for again next time', async (t) => {
-  const setup = await setUp(t, {
-    settings: { authServerMetadataUrl: 'http://127.0.0.1:1/nothing' },
-  })
+  const setup = await setUp(t)
+  setup.auth['options'].oauth.settings.authServerMetadataUrl =
+    `${setup.as.origin}/nothing`
   await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
   await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
   // Twice: the resource's metadata was asked for each time.
@@ -472,6 +473,27 @@ test('metadata that cannot be found fails the login, and is looked for again nex
       .length,
     2,
   )
+  assert.equal(setup.auth.status().reason, 'loginFailed')
+})
+
+test('metadata that cannot be reached fails the request as a server that cannot be reached does, says nobody must sign in, and is looked for again', async (t) => {
+  const setup = await setUp(t, {
+    settings: { authServerMetadataUrl: 'http://127.0.0.1:1/nothing' },
+  })
+  const unreachable = (error: Error) =>
+    error instanceof OAuthHttpError &&
+    error.unreachable &&
+    !(error instanceof LoginDenialError)
+  await assert.rejects(setup.fetch(setup.as.resource), unreachable)
+  await assert.rejects(setup.fetch(setup.as.resource), unreachable)
+  assert.equal(
+    setup.as.requests.filter((one) => one.path.includes('protected-resource'))
+      .length,
+    2,
+  )
+  // Down for now: nothing to mend, nobody to sign in. Status stays as it
+  // was (nothing found yet, so nothing known of the resource).
+  assert.deepEqual(setup.auth.status(), { state: 'none' })
 })
 
 test('an authorization server configured that the resource does not name is warned about, and used', async (t) => {

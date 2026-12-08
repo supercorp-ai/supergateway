@@ -51,6 +51,7 @@ import {
   revokeToken,
   type TokenFailure,
 } from './oauthTokens.js'
+import { LockBusyError } from './fileLock.js'
 import { busy, OAuthBusyError, OAuthHttpError } from './oauthHttp.js'
 import { probing } from './serverHealth.js'
 import type { Fetch } from './upstreamFetch.js'
@@ -249,8 +250,10 @@ export class UpstreamAuth {
       this.reason = 'loginFailed'
     }
     if (this.lasting) throw new LoginDenialError(this.lasting)
+    // Not found for now (a server down, or busy): as a server that cannot
+    // be reached is, the request fails as it is. Asked again by the next.
     const found = await this.discovered(challenge).catch((error: unknown) => {
-      throw this.failure(error)
+      throw mayPass(error) ? error : this.failure(error)
     })
     if (this.isClient) return this.clientNext(found, challenge, sent)
     if (challenge.status === 401) {
@@ -879,8 +882,9 @@ export class UpstreamAuth {
   // the login.
   private failure(error: unknown): LoginDenialError {
     const { message } = error as Error
-    // Said by status() until a token is given.
-    this.reason = 'loginFailed'
+    // Said by status() until a token is given; one that may pass (a server
+    // down, or busy, the store held up) needs nobody, and is not.
+    if (!mayPass(error)) this.reason = 'loginFailed'
     if (error instanceof OAuthStorageError)
       return this.denial('loginFailed', `the token store: ${message}`)
     const failed = this.denial('loginFailed', message)
@@ -1000,6 +1004,17 @@ export async function revokeGrant(
  */
 export const pauseAfterRefusal = (failures: number) =>
   Math.min(60_000 * 2 ** (failures - 1), 3_600_000)
+
+/**
+ * Whether a failure may pass by itself, with nothing mended and nobody
+ * signing in: a server that could not be reached, or could not answer now
+ * (5xx, 429), or a store held up by another holder.
+ */
+export const mayPass = (error: unknown) =>
+  (error instanceof OAuthHttpError && error.unreachable) ||
+  error instanceof OAuthBusyError ||
+  error instanceof LockBusyError ||
+  (error instanceof OAuthTokenError && forNow(error.failure))
 
 // A failure that may pass: the server could not be reached, or answer.
 const forNow = (failure: TokenFailure) =>

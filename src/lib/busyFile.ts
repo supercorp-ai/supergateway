@@ -30,20 +30,3 @@ export async function untilFree<T>(
     }
   }
 }
-
-/**
- * `untilFree` for code that cannot wait for the event loop, such as what a
- * process does on its way out: the same retries, waited out in place.
- */
-export function untilFreeSync<T>(operation: () => T, budget: number): T {
-  const started = Date.now()
-  const sleeper = new Int32Array(new SharedArrayBuffer(4))
-  for (let pause = 10; ; pause = Math.min(pause * 2, 250)) {
-    try {
-      return operation()
-    } catch (error) {
-      if (!busy(error) || Date.now() - started >= budget) throw error
-      Atomics.wait(sleeper, 0, 0, pause)
-    }
-  }
-}

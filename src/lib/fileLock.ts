@@ -13,7 +13,7 @@ import {
 import { basename, dirname, join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
-import { busy, untilFree, untilFreeSync } from './busyFile.js'
+import { busy, untilFree } from './busyFile.js'
 
 /**
  * A lock across processes: the gateway, its per-connection children, replicas
@@ -331,18 +331,13 @@ function holdOnExit(path: string, id: string) {
  * Releases, at once, every lock this process holds and still owns: what it
  * does on its way out. Exported for tests, which cannot exit to see it.
  */
-// How long a process on its way out waits for a busy lock, in ms.
-const EXIT_BUDGET = 1000
-
 export function releaseHeld() {
   for (const [path, id] of held)
     try {
       if (parseOwner(readFileSync(join(path, 'owner'), 'utf8'))?.id !== id)
         continue
       const aside = `${path}.${id}.done`
-      // On Windows, a release this exit cut short may still hold a file in
-      // the lock open for a moment.
-      untilFreeSync(() => renameSync(path, aside), EXIT_BUDGET)
+      renameSync(path, aside)
       rmSync(aside, { recursive: true, force: true })
     } catch {
       // Exiting: a lock left behind is taken over after its lease.

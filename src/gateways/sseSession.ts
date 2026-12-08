@@ -119,6 +119,18 @@ export class SseSession {
     })
   }
 
+  /**
+   * The access token the stream was opened with has expired: it ends, for
+   * the client to open another with a new one.
+   */
+  expire() {
+    this.end(() =>
+      this.logger.info(
+        `The access token of session ${this.sessionId} has expired: closing it`,
+      ),
+    )
+  }
+
   // A child that fails with calls in flight used to end the session
   // silently, and the SSE client waited out its own timeout on each one (60
   // seconds by default). Answer them first, as stateful HTTP does, then end.

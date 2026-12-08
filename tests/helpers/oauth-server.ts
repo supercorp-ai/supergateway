@@ -4,6 +4,14 @@
 // so a test can say what was sent where.
 import { createHash, randomBytes } from 'node:crypto'
 import {
+  type CryptoKey,
+  type JWK,
+  type JWTPayload,
+  exportJWK,
+  generateKeyPair,
+  SignJWT,
+} from 'jose'
+import {
   createServer,
   type IncomingMessage,
   type ServerResponse,
@@ -69,6 +77,27 @@ export interface OAuthServerOptions {
   failing?: Record<string, number>
   /** Paths that redirect to another site (never followed there). */
   awayFrom?: string[]
+  /**
+   * Issues access tokens as signed JWTs, for a resource that checks them
+   * itself, and serves their keys at `/jwks` (named `jwks_uri` in the
+   * metadata). `aud` is the `resource` the client asked for, else
+   * `audience`, else this server's own resource.
+   */
+  jwt?: { audience?: string; subject?: string }
+  /** Answers `/jwks` gives before answering properly (as tokenFailures). */
+  jwksFailures?: Array<{ status?: number; body?: unknown; hang?: boolean }>
+  /**
+   * Holds the answer to a request for a path until what it gives settles
+   * (read each time): an answer that takes as long as the test says.
+   */
+  hold?: (path: string) => Promise<unknown> | undefined
+}
+
+/** A signing key the server has: its id, and both halves. */
+export interface SigningKey {
+  kid: string
+  privateKey: CryptoKey
+  publicJwk: JWK
 }
 
 export interface Recorded {
@@ -119,7 +148,47 @@ export interface OAuthServer {
   options: OAuthServerOptions
   /** The user approves every device code waiting. */
   approveDevices(): void
+  /** Its signing keys, the current one last; all of them served at /jwks. */
+  keys: SigningKey[]
+  /** How many times `/jwks` was asked for. */
+  jwksFetches: number
+  /**
+   * A new key, made current. Unless `keepOld`, the old ones are no longer
+   * served (tokens signed with them stop checking out).
+   */
+  rotateKeys(keepOld?: boolean): Promise<SigningKey>
+  /**
+   * Signs `claims` as an ES256 JWT with the current key (or `key`), with
+   * another `kid` or `typ` if a test needs one.
+   */
+  sign(
+    claims: JWTPayload,
+    header?: { kid?: string; typ?: string; key?: SigningKey },
+  ): Promise<string>
+  /**
+   * An access token as the token endpoint would issue it, with `changes`
+   * made to its claims (a claim set `undefined` is left out).
+   */
+  mint(changes?: Record<string, unknown>): Promise<string>
   close(): Promise<void>
+}
+
+/** A new ES256 key, with an id. */
+export async function signingKey(): Promise<SigningKey> {
+  const { privateKey, publicKey } = await generateKeyPair('ES256', {
+    extractable: true,
+  })
+  const kid = `k-${randomBytes(6).toString('hex')}`
+  return {
+    kid,
+    privateKey,
+    publicJwk: {
+      ...(await exportJWK(publicKey)),
+      kid,
+      alg: 'ES256',
+      use: 'sig',
+    },
+  }
 }
 
 export async function startOAuthServer(
@@ -149,8 +218,40 @@ export async function startOAuthServer(
     assertions: [],
     options,
     approveDevices: () => devices.forEach((device) => (device.approved = true)),
+    keys: [],
+    jwksFetches: 0,
+    rotateKeys: async (keepOld = false) => {
+      const key = await signingKey()
+      state.keys = keepOld ? [...state.keys, key] : [key]
+      return key
+    },
+    sign: (claims, header = {}) => {
+      const key = header.key ?? state.keys.at(-1)!
+      const { kid = key.kid, typ = 'at+jwt' } = header
+      return new SignJWT(claims)
+        .setProtectedHeader({ alg: 'ES256', kid, typ })
+        .sign(key.privateKey)
+    },
+    mint: (changes = {}) => {
+      const now = Math.floor(Date.now() / 1000)
+      const claims: Record<string, unknown> = {
+        iss: state.issuer,
+        sub: options.jwt?.subject ?? 'user-1',
+        aud: options.jwt?.audience ?? state.resource,
+        scope: 'read',
+        client_id: 'client-1',
+        iat: now,
+        exp: now + 3600,
+        jti: randomBytes(8).toString('hex'),
+        ...changes,
+      }
+      for (const [name, value] of Object.entries(claims))
+        if (value === undefined) delete claims[name]
+      return state.sign(claims)
+    },
     close: async () => {},
   }
+  if (options.jwt) await state.rotateKeys()
   const path = options.issuerPath ?? ''
 
   const json = (res: ServerResponse, status: number, body: unknown) => {
@@ -172,8 +273,19 @@ export async function startOAuthServer(
   }
   // The client each token was issued to: only it may revoke it.
   const owners = new Map<string, string>()
-  const tokens = (clientId: string, scope: string, family: string) => {
-    const accessToken = `at-${randomBytes(8).toString('hex')}`
+  const tokens = async (
+    clientId: string,
+    scope: string,
+    family: string,
+    resource?: string,
+  ) => {
+    const accessToken = options.jwt
+      ? await state.mint({
+          client_id: clientId,
+          scope,
+          ...(resource !== undefined && { aud: resource }),
+        })
+      : `at-${randomBytes(8).toString('hex')}`
     state.valid.add(accessToken)
     owners.set(accessToken, clientId)
     const body: Record<string, unknown> = {
@@ -277,6 +389,7 @@ export async function startOAuthServer(
     }
     if (options.registration ?? true)
       document.registration_endpoint = `${base}/register`
+    if (options.jwt) document.jwks_uri = `${base}/jwks`
     return options.metadataChange?.(document) ?? document
   }
   const prm = () => {
@@ -300,6 +413,7 @@ export async function startOAuthServer(
       body,
     })
     const at = url.pathname
+    await options.hold?.(at)
     const failing = options.failing?.[at]
     if (failing !== undefined) return res.writeHead(failing).end()
     if (options.awayFrom?.includes(at)) {
@@ -333,6 +447,20 @@ export async function startOAuthServer(
     if (kind !== 'none' && at === wellKnown[kind])
       return json(res, 200, metadata())
     if (at.startsWith('/.well-known/')) return json(res, 404, {})
+
+    if (at === `${path}/jwks` && options.jwt) {
+      state.jwksFetches++
+      // Read each time, so a test can set failures as it goes.
+      const failure = options.jwksFailures?.shift()
+      if (failure?.hang) return
+      if (failure)
+        return json(
+          res,
+          failure.status ?? 500,
+          'body' in failure ? failure.body : {},
+        )
+      return json(res, 200, { keys: state.keys.map((key) => key.publicJwk) })
+    }
 
     if (at === `${path}/register` && req.method === 'POST') {
       if (!(options.registration ?? true)) return json(res, 404, {})
@@ -477,7 +605,12 @@ export async function startOAuthServer(
         return tokenAnswer(
           res,
           200,
-          tokens(id, code.scope, randomBytes(4).toString('hex')),
+          await tokens(
+            id,
+            code.scope,
+            randomBytes(4).toString('hex'),
+            form.get('resource') ?? code.resource,
+          ),
         )
       }
 
@@ -491,7 +624,12 @@ export async function startOAuthServer(
           return tokenAnswer(res, 400, { error: 'invalid_grant' })
         }
         if (options.rotate ?? true) known.used = true
-        const answer = tokens(id, known.scope, known.family)
+        const answer = await tokens(
+          id,
+          known.scope,
+          known.family,
+          form.get('resource') ?? undefined,
+        )
         if (!(options.rotate ?? true)) {
           refreshes.delete(String(answer.refresh_token))
           delete answer.refresh_token
@@ -500,7 +638,16 @@ export async function startOAuthServer(
       }
 
       if (grant === 'client_credentials')
-        return tokenAnswer(res, 200, tokens(id, form.get('scope') ?? '', ''))
+        return tokenAnswer(
+          res,
+          200,
+          await tokens(
+            id,
+            form.get('scope') ?? '',
+            '',
+            form.get('resource') ?? undefined,
+          ),
+        )
 
       if (grant === 'urn:ietf:params:oauth:grant-type:device_code') {
         const device = devices.get(form.get('device_code') ?? '')
@@ -513,7 +660,7 @@ export async function startOAuthServer(
         return tokenAnswer(
           res,
           200,
-          tokens(id, device.scope, randomBytes(4).toString('hex')),
+          await tokens(id, device.scope, randomBytes(4).toString('hex')),
         )
       }
       return tokenAnswer(res, 400, { error: 'unsupported_grant_type' })

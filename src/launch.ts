@@ -23,6 +23,7 @@ import { onStdio } from './stdioOutput.js'
 import type { BridgeLifecycle } from './lib/stdioBridge.js'
 import { corsOrigin } from './lib/corsOrigin.js'
 import { type ServerHooks, hookedMount } from './lib/hooks.js'
+import { insecureResource } from './lib/inboundAuth.js'
 import { OwnedChildProcesses } from './lib/ownedChildProcesses.js'
 import { type ServerStatus, serverStatus } from './lib/serverStatus.js'
 import type { LoginStatus } from './lib/loginDenial.js'
@@ -96,7 +97,7 @@ export function prepare(
       checked.server === undefined ? logger : loggerFor(checked.server),
       checked.error,
     )
-  const servers = keyedServers(run, argv, logger, loggerFor, checked.apiKeys)
+  const servers = keyedServers(run, argv, logger, loggerFor, checked)
   announceStart(logger, run, argv, checked.host, checked.pid)
   const several = 'servers' in run
   return { run, argv, several, checked, servers, logger, warn }
@@ -130,11 +131,17 @@ export async function launch(
 ): Promise<Launched> {
   const { input } = checked
   const bridged = servers.find((server) => isOnStdio(server))
-  // The listening servers without a key. Their warning goes out even when
-  // regular logs are off: it is the one line nobody should miss.
+  // The listening servers without a key or `jwt`. Their warning goes out
+  // even when regular logs are off: it is the one line nobody should miss.
   const open = servers.filter(
-    (server) => !isOnStdio(server) && server.apiKeys.length === 0,
+    (server) =>
+      !isOnStdio(server) && server.apiKeys.length === 0 && !server.jwt,
   )
+  // As is the one for tokens sent where anyone on the way can read them,
+  // which names the server by its URL.
+  servers
+    .map((server) => server.jwt && insecureResource(server.jwt))
+    .forEach((insecure) => insecure && warn(insecure))
   const names = (list: KeyedServer[]) =>
     several ? list.map((server) => server.name) : undefined
   const warnUnauthenticated =
@@ -218,6 +225,7 @@ export async function launch(
         mountOf(argv, logger, {
           host: checked.host,
           apiKeys: server.apiKeys,
+          jwt: server.jwt,
           port: argv.port,
           hooks: host.hooksFor?.(server.name),
         }),
@@ -265,6 +273,7 @@ export async function launch(
         mountOf(server.argv, server.logger, {
           host: checked.host,
           apiKeys: server.apiKeys,
+          jwt: server.jwt,
           path: server.path,
           hooks: host.hooksFor?.(server.name),
         }),

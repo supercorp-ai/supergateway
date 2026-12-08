@@ -402,6 +402,22 @@ test('metadata that is incomplete or unsafe is refused, and says what is wrong',
   })
 })
 
+test('a jwks_uri is kept as written, never checked: signing in never uses it', async (t) => {
+  for (const jwks_uri of [
+    'http://keys.example.com/jwks',
+    'not a url',
+    7,
+    undefined,
+  ]) {
+    const as = await server(t, {
+      metadataChange: (metadata) => ({ ...metadata, jwks_uri }),
+    })
+    const found = await discover(new URL(as.resource))
+    assert.equal(found.authServer.jwksUri, jwks_uri)
+    assert.equal(found.authServer.tokenEndpoint.href, `${as.issuer}/token`)
+  }
+})
+
 test('what the metadata says it supports is read as lists, and only as lists', async (t) => {
   const as = await server(t, {
     iss: true,

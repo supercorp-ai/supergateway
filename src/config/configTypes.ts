@@ -1,4 +1,5 @@
 import type { OAuthBlock } from './oauthSettings.js'
+import type { JwtSettings } from './jwtSettings.js'
 import type { HealthCheck } from '../lib/serverHealth.js'
 
 /** What a `--config` file is once read: see configFile.ts for the rules. */
@@ -39,6 +40,7 @@ export type FileOnlySetting =
   | 'maxQueuedRequests'
   | 'queueTimeout'
   | 'requestTimeout'
+  | 'jwt'
 
 /** Settings for the URL an entry is served at; any of them may be top-level. */
 export interface EndpointOptions extends ProcessOptions {
@@ -58,6 +60,8 @@ export interface EndpointOptions extends ProcessOptions {
   oauth2Bearer?: string
   apiKey?: string[]
   apiKeyFile?: string
+  /** The access tokens clients may present instead of a key. */
+  jwt?: JwtSettings
   stateful?: boolean
   sessionTimeout?: number
   protocolVersion?: string

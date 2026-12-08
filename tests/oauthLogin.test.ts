@@ -114,6 +114,20 @@ const browse = async (url: string, change?: (back: URL) => void) => {
 }
 
 // The user signs in at whatever address they are shown.
+// A login left once its address was shown, its record kept for the next.
+const leftAtPrompt = async (setup: SetUp) => {
+  const controller = new AbortController()
+  const shown = setup.context.onPrompt
+  setup.context.signal = controller.signal
+  setup.context.onPrompt = (prompt) => {
+    shown(prompt)
+    controller.abort()
+  }
+  await assert.rejects(login(setup.context), rejects('cancelled'))
+  setup.context.signal = undefined
+  setup.context.onPrompt = shown
+}
+
 const signInWhenShown = (setup: SetUp) => {
   setup.context.onPrompt = (prompt) => {
     setup.prompts.push(prompt)
@@ -545,11 +559,10 @@ test('a kept login is started anew if it expired, or would ask for anything else
     const setup = await setUp(
       t,
       { clients: { gw: '', other: '' } },
-      { timeout: 50, openBrowser: async () => false },
+      { openBrowser: async () => false },
     )
-    await assert.rejects(login(setup.context), rejects('timeout'))
+    await leftAtPrompt(setup)
     await change(setup)
-    setup.context.timeout = undefined
     signInWhenShown(setup)
     await login(setup.context)
     assert.equal(setup.prompts[1].resumed, false, what)
@@ -567,17 +580,15 @@ test('a kept login is resumed at a configured redirect, and at a configured port
       {},
       {
         ...change,
-        timeout: 50,
         openBrowser: async () => false,
       },
     )
-    await assert.rejects(login(setup.context), rejects('timeout'))
+    await leftAtPrompt(setup)
     const kept = (await pendingOf(setup))!
     // The port listened on first is the one asked for now.
     const port = Number(new URL(kept.redirectUri!).port)
     if ('redirectUrl' in change) setup.context.redirectUrl = kept.redirectUri
     else setup.context.callbackPort = port
-    setup.context.timeout = undefined
     signInWhenShown(setup)
     await login(setup.context)
     assert.equal(setup.prompts[1].resumed, true)
@@ -585,12 +596,8 @@ test('a kept login is resumed at a configured redirect, and at a configured port
 })
 
 test('a kept login whose redirect is taken now, or whose client cannot be had, is not resumed', async (t) => {
-  const setup = await setUp(
-    t,
-    {},
-    { timeout: 50, openBrowser: async () => false },
-  )
-  await assert.rejects(login(setup.context), rejects('timeout'))
+  const setup = await setUp(t, {}, { openBrowser: async () => false })
+  await leftAtPrompt(setup)
   const kept = (await pendingOf(setup))!
   const { createServer } = await import('node:http')
   const taken = createServer()
@@ -598,7 +605,6 @@ test('a kept login whose redirect is taken now, or whose client cannot be had, i
     taken.listen(Number(new URL(kept.redirectUri!).port), '127.0.0.1', resolve),
   )
   t.after(() => new Promise((resolve) => taken.close(resolve)))
-  setup.context.timeout = undefined
   setup.context.openBrowser = async (url) => {
     void browse(url).catch(() => {})
     return true
@@ -611,11 +617,13 @@ test('a kept login whose redirect is taken now, or whose client cannot be had, i
     { clients: {} },
     {
       clientSettings: {},
-      timeout: 50,
+      // Long enough for slow runners to show the address first.
+      timeout: 2000,
       openBrowser: async () => false,
     },
   )
   await assert.rejects(login(dcr.context), rejects('timeout'))
+  assert.equal(dcr.prompts.length, 1)
   const port = new URL((await pendingOf(dcr))!.redirectUri!).port
   dcr.as.options.registration = false
   await assert.rejects(

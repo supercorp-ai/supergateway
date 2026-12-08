@@ -5,12 +5,13 @@ import { announceHost } from './listenHost.js'
 import { announceServer, type ServerSource } from './serverSource.js'
 import { serializeCorsOrigin } from './serializeCorsOrigin.js'
 import { logApiKeys } from './apiKey.js'
+import { type InboundJwt, logJwt } from './inboundAuth.js'
 import type { HealthCheck } from './serverHealth.js'
 
 /**
  * A listening gateway's startup listing, in the order every gateway prints
  * it: response headers, port and host, the server, the transport's own
- * settings, then CORS, health endpoints and API keys.
+ * settings, then CORS, health endpoints, API keys and access tokens.
  *
  * The port is listed only for a server that has it to itself; beside others,
  * the gateway lists it once for all of them.
@@ -27,6 +28,7 @@ export function announceGateway(
     healthEndpoints,
     healthCheck,
     apiKeys,
+    jwt,
   }: {
     /** Left out by WebSocket, which sets no response headers. */
     headers?: Record<string, string>
@@ -39,6 +41,7 @@ export function announceGateway(
     healthEndpoints: string[]
     healthCheck?: HealthCheck
     apiKeys: string[]
+    jwt?: InboundJwt
   },
 ) {
   if (headers) logger.info(`  - Headers: ${describeHeaders(headers)}`)
@@ -56,6 +59,7 @@ export function announceGateway(
     `  - Health endpoints: ${describeHealth(healthEndpoints, healthCheck)}`,
   )
   logApiKeys(logger, apiKeys)
+  logJwt(logger, jwt)
 }
 
 // The endpoints, and what they check when it is more than the gateway.

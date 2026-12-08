@@ -1,3 +1,4 @@
+import { createPrivateKey, randomUUID, type KeyObject } from 'node:crypto'
 import type { AuthServer } from './oauthDiscovery.js'
 import {
   oauthUrl,
@@ -10,11 +11,138 @@ import {
 export interface OAuthClientInfo {
   clientId: string
   clientSecret?: string
+  /** The key `private_key_jwt` signs its assertions with. */
+  privateKey?: ClientKey
   /** RFC 7591 names. Chosen by `authMethod()` when not given. */
   authMethod?: AuthMethod
 }
 
-export type AuthMethod = 'none' | 'client_secret_basic' | 'client_secret_post'
+export type AuthMethod =
+  'none' | 'client_secret_basic' | 'client_secret_post' | 'private_key_jwt'
+
+/** A client's private key, and how it signs. */
+export interface ClientKey {
+  key: KeyObject
+  /** The JWS algorithm: the JWK's own, else the one its type signs with. */
+  alg: string
+  /** The JWK's key id, sent so a server holding several keys finds it. */
+  kid?: string
+}
+
+/** A client's private key that cannot be used. */
+export class ClientKeyError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ClientKeyError'
+  }
+}
+
+// The algorithm each kind of key signs with, as servers expect it: an EC
+// key's kind is its curve.
+const SIGNS_WITH: Record<string, string> = {
+  rsa: 'RS256',
+  'rsa-pss': 'PS256',
+  prime256v1: 'ES256',
+  secp384r1: 'ES384',
+  secp521r1: 'ES512',
+  ed25519: 'EdDSA',
+}
+// The algorithms a JWK may name, by the kind of key that can make them: an
+// EC key only its own curve's (RFC 7518 §3.4).
+const ALGORITHMS: Record<string, string[]> = {
+  rsa: ['RS256', 'RS384', 'RS512', 'PS256', 'PS384', 'PS512'],
+  'rsa-pss': ['PS256', 'PS384', 'PS512'],
+  prime256v1: ['ES256'],
+  secp384r1: ['ES384'],
+  secp521r1: ['ES512'],
+  ed25519: ['EdDSA', 'Ed25519'],
+}
+// RFC 7518 §3.3: an RSA key signs with 2048 bits or more.
+const RSA_BITS = 2048
+
+/**
+ * A client's private key, from PEM (PKCS #8, PKCS #1 or SEC 1) or a JWK.
+ * What is wrong with it is said without any of it, naming the setting it
+ * came from (`what`).
+ */
+export function clientKey(text: string, what = 'clientPrivateKey'): ClientKey {
+  const trimmed = text.trim()
+  let key: KeyObject
+  let jwk: { alg?: unknown; kid?: unknown } | undefined
+  try {
+    if (trimmed.startsWith('{')) {
+      jwk = JSON.parse(trimmed) as { alg?: unknown; kid?: unknown }
+      key = createPrivateKey({ key: jwk as never, format: 'jwk' })
+    } else key = createPrivateKey(trimmed)
+  } catch {
+    throw new ClientKeyError(
+      `${what} is not a private key (PEM, or a JWK with its private part)`,
+    )
+  }
+  const type = String(key.asymmetricKeyType)
+  // Node gives every EC key its curve.
+  const kind =
+    type === 'ec' ? String(key.asymmetricKeyDetails!.namedCurve) : type
+  const own = SIGNS_WITH[kind]
+  if (!own)
+    throw new ClientKeyError(
+      `${what} is a ${kind} key, which private_key_jwt cannot sign with here: use RSA, EC P-256/384/521 or Ed25519`,
+    )
+  // Node gives every RSA key its size.
+  const bits = key.asymmetricKeyDetails!.modulusLength
+  if (bits !== undefined && bits < RSA_BITS)
+    throw new ClientKeyError(
+      `${what} is a ${bits}-bit RSA key; signing needs ${RSA_BITS} bits or more`,
+    )
+  const named = typeof jwk?.alg === 'string' ? jwk.alg : undefined
+  if (named !== undefined && !ALGORITHMS[kind].includes(named))
+    throw new ClientKeyError(
+      `${what} names the algorithm ${named}, which a ${kind} key cannot sign with`,
+    )
+  return {
+    key,
+    alg: named ?? own,
+    ...(typeof jwk?.kid === 'string' && { kid: jwk.kid }),
+  }
+}
+
+// How long an assertion is good for, in seconds: short, with room for a
+// server whose clock runs a little apart.
+const ASSERTION_LIFETIME = 300
+
+/**
+ * The client assertion (RFC 7523 §2.2) a `private_key_jwt` client proves
+ * itself with: about itself, for this server alone, once. Its audience is
+ * the server's issuer identifier, as its sole value: RFC 10070 (which
+ * updates RFC 7523) requires it, and servers must refuse the token endpoint
+ * URL. The looser audiences RFC 7523 allowed let an assertion made for one
+ * server be replayed at another (the audience-injection attack found in
+ * 2025). Servers with no metadata are known by their token endpoint, which
+ * is then the issuer.
+ */
+export async function clientAssertion(
+  client: OAuthClientInfo,
+  server: AuthServer,
+) {
+  const { key, alg, kid } = client.privateKey!
+  const { SignJWT } = await import('jose')
+  try {
+    return await new SignJWT({})
+      .setProtectedHeader({ alg, ...(kid !== undefined && { kid }) })
+      .setIssuer(client.clientId)
+      .setSubject(client.clientId)
+      .setAudience(server.issuer)
+      .setJti(randomUUID())
+      .setIssuedAt()
+      .setExpirationTime(`${ASSERTION_LIFETIME}s`)
+      .sign(key)
+  } catch (error) {
+    // The key, as configured, cannot sign: no request can mend that.
+    throw new ClientKeyError(
+      `The client's private key cannot sign with ${alg}: ${(error as Error).message}`,
+    )
+  }
+}
 
 /** Tokens as an authorization server granted them. */
 export interface TokenSet {
@@ -67,7 +195,15 @@ export class OAuthTokenError extends Error {
     super(message, options)
     this.name = 'OAuthTokenError'
   }
+
+  /**
+   * When asking is tried again, in ms since the epoch: set where a failure
+   * for now paused refreshing a grant.
+   */
+  retryAt?: number
 }
+
+const ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer'
 
 // The longest lifetime taken at its word: beyond it, a number is a mistake.
 const LONGEST = 10 * 365 * 24 * 3600
@@ -81,6 +217,7 @@ export function authMethod(
   server: AuthServer,
 ): AuthMethod {
   if (client.authMethod) return client.authMethod
+  if (client.privateKey) return 'private_key_jwt'
   if (!client.clientSecret) return 'none'
   // RFC 8414: client_secret_basic is the default when the server lists none.
   const listed = server.authMethods ?? ['client_secret_basic']
@@ -233,6 +370,10 @@ async function post(
     form.set('client_id', client.clientId)
     if (method === 'client_secret_post')
       form.set('client_secret', client.clientSecret ?? '')
+    if (method === 'private_key_jwt') {
+      form.set('client_assertion_type', ASSERTION_TYPE)
+      form.set('client_assertion', await clientAssertion(client, server))
+    }
   }
   try {
     return await postForm(endpoint, what, form, headers, options)

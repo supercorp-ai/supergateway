@@ -367,7 +367,11 @@ test(
       /Login required: sign in to .* for remote: a client's request starts the login$/,
     )
     assert.equal(setup.logins.length, 0)
-    assert.equal(first.status().servers[0].logins!.remote.state, 'none')
+    // Asked, with no login kept and none started: no address yet.
+    const login = first.status().servers[0].logins!.remote
+    assert.equal(login.state, 'loginRequired')
+    assert.equal(login.reason, 'notLoggedIn')
+    assert.equal(login.url, undefined)
     // A client starts the login, and someone signs in.
     await rpc(first.servers[0].url!, initialize())
     await signIn(setup)

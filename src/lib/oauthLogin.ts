@@ -499,7 +499,7 @@ async function codeLogin(run: Run): Promise<LoginResult> {
       if (iss !== null ? !sameIssuer(iss, server.issuer) : server.sendsIssuer)
         throw new OAuthLoginError(
           'mismatch',
-          `The sign-in came back from ${iss ?? 'an unnamed server'}, not ${server.issuer}`,
+          `The sign-in came back from ${iss ?? 'an unnamed server'}, not ${server.issuer}${server.issuerFromTokenUrl ? `: if ${iss} is the server configured, set its "issuer" to ${iss}` : ''}`,
         )
       const code = params.get('code')
       if (!code)

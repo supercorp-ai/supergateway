@@ -858,7 +858,7 @@ test(
     assert.ok(
       setup.lines.some((line) =>
         line.includes(
-          `Could not fetch the keys to check access tokens with from ${as.issuer}/jwks: it answered 500 without a key set`,
+          `Could not fetch the keys to check access tokens with from ${as.issuer}/jwks: The JWKS at ${new URL(as.issuer).origin} answered 500: try again later`,
         ),
       ),
     )

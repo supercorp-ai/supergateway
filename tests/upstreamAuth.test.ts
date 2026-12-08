@@ -9,12 +9,19 @@ import type { OAuthSettings } from '../src/config/oauthSettings.js'
 import { LoginDenialError } from '../src/lib/loginDenial.js'
 import { probing } from '../src/lib/serverHealth.js'
 import type { GrantValue } from '../src/lib/oauthGrant.js'
+import { OAuthHttpError } from '../src/lib/oauthHttp.js'
 import {
   defaultOAuthDir,
   FileOAuthStorage,
+  OAuthConflictError,
   type OAuthRecord,
 } from '../src/lib/oauthStorage.js'
-import { challengeOf, OPENS, UpstreamAuth } from '../src/lib/upstreamAuth.js'
+import {
+  challengeOf,
+  OPENS,
+  signOut,
+  UpstreamAuth,
+} from '../src/lib/upstreamAuth.js'
 import { upstreamFetch, type Fetch } from '../src/lib/upstreamFetch.js'
 import {
   startOAuthServer,
@@ -461,9 +468,9 @@ test('a request whose body cannot be sent twice is answered as it came', async (
 })
 
 test('metadata that cannot be found fails the login, and is looked for again next time', async (t) => {
-  const setup = await setUp(t, {
-    settings: { authServerMetadataUrl: 'http://127.0.0.1:1/nothing' },
-  })
+  const setup = await setUp(t)
+  setup.auth['options'].oauth.settings.authServerMetadataUrl =
+    `${setup.as.origin}/nothing`
   await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
   await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
   // Twice: the resource's metadata was asked for each time.
@@ -472,6 +479,89 @@ test('metadata that cannot be found fails the login, and is looked for again nex
       .length,
     2,
   )
+  assert.equal(setup.auth.status().reason, 'loginFailed')
+})
+
+test('metadata that cannot be reached fails the request as a server that cannot be reached does, says nobody must sign in, and is looked for again', async (t) => {
+  const setup = await setUp(t, {
+    settings: { authServerMetadataUrl: 'http://127.0.0.1:1/nothing' },
+  })
+  const unreachable = (error: Error) =>
+    error instanceof OAuthHttpError &&
+    error.unreachable &&
+    !(error instanceof LoginDenialError)
+  await assert.rejects(setup.fetch(setup.as.resource), unreachable)
+  await assert.rejects(setup.fetch(setup.as.resource), unreachable)
+  assert.equal(
+    setup.as.requests.filter((one) => one.path.includes('protected-resource'))
+      .length,
+    2,
+  )
+  // Down for now: nothing to mend. But the server asked, and nothing is
+  // kept for it: nobody is signed in, reachable or not. The resource its
+  // metadata named is known.
+  assert.deepEqual(setup.auth.status(), {
+    state: 'loginRequired',
+    reason: 'notLoggedIn',
+    resource: setup.as.resource,
+  })
+  // What is kept decides: another server's grant, a client's of its own,
+  // or a login under way, is not one; one under the resource its metadata
+  // named (its origin) may be, and whether it is still good cannot be told.
+  const value = {
+    accessToken: 'at',
+    tokenType: 'Bearer',
+    clientId: 'gw',
+    issuedAt: Date.now(),
+  }
+  const down = { authServerMetadataUrl: 'http://127.0.0.1:1/nothing' }
+  const svc = { ...down, grant: 'client_credentials', clientId: 'svc' }
+  for (const [records, state, settings] of [
+    [
+      [
+        { kind: 'grant', resource: '/other' },
+        { kind: 'grant', resource: '', clientId: 'svc' },
+        { kind: 'pending', resource: '' },
+      ],
+      { state: 'loginRequired', reason: 'notLoggedIn' },
+      down,
+    ],
+    [[{ kind: 'grant', resource: '' }], { state: 'none' }, down],
+    // A client that is its own account: only its own client's.
+    [
+      [{ kind: 'grant', resource: '' }],
+      { state: 'loginRequired', reason: 'notLoggedIn' },
+      svc,
+    ],
+    [
+      [{ kind: 'grant', resource: '', clientId: 'svc' }],
+      { state: 'none' },
+      svc,
+    ],
+  ] as const) {
+    const kept = await setUp(t, { settings })
+    const origin = new URL(kept.as.resource).origin
+    for (const { kind, resource, ...more } of records)
+      await kept.storage.write(
+        {
+          kind,
+          key: {
+            principal: 'local',
+            issuer: kept.as.issuer,
+            resource: `${origin}${resource}`,
+            ...more,
+          },
+        },
+        value,
+        0,
+      )
+    await assert.rejects(kept.fetch(kept.as.resource), unreachable)
+    assert.deepEqual(
+      kept.auth.status(),
+      { ...state, resource: kept.as.resource },
+      JSON.stringify(records),
+    )
+  }
 })
 
 test('an authorization server configured that the resource does not name is warned about, and used', async (t) => {
@@ -1219,7 +1309,11 @@ test('a server whose token says no expiry is authorized without one', async (t) 
         })
   }
   assert.equal((await auth.wrap(send)(setup.as.resource)).status, 200)
-  assert.deepEqual(auth.status(), { state: 'authorized' })
+  assert.deepEqual(auth.status(), {
+    state: 'authorized',
+    resource: setup.as.resource,
+    registration: 'preRegistered',
+  })
 })
 
 test('a login that cannot work is said in status, with why', async (t) => {
@@ -1256,12 +1350,19 @@ test('a health check uses a token kept, but never starts a login', async (t) => 
   // Long enough for the address to be known, on a slow machine too.
   const setup = await setUp(t, { signIn: false, settings: { loginWait: 2000 } })
   const probe = () => probing.run(true, () => setup.fetch(setup.as.resource))
+  // Not asked yet: nothing is needed, and there is no why.
+  assert.deepEqual(setup.auth.status(), { state: 'none' })
   await assert.rejects(
     probe(),
     denied('loginRequired', /: a client's request starts the login$/),
   )
   assert.equal(setup.opened.length, 0)
-  assert.deepEqual(setup.auth.status(), { state: 'none' })
+  // Asked, with nothing to give and no login under way: no address yet.
+  assert.deepEqual(setup.auth.status(), {
+    state: 'loginRequired',
+    reason: 'notLoggedIn',
+    resource: setup.as.resource,
+  })
   // A client's request starts one; a check is then told where, at once.
   await assert.rejects(setup.fetch(setup.as.resource), denied('loginRequired'))
   assert.equal(setup.opened.length, 1)
@@ -1303,15 +1404,16 @@ test('a login that has not shown its address yet is said without one', async (t)
   let release!: () => void
   const held = new Promise<void>((resolve) => (release = resolve))
   // The login's first look at the store waits.
-  storage.before = (record) =>
-    record.kind === 'grant' && setup.auth.status().state === 'loginRequired'
-      ? held
-      : undefined
+  storage.before = (record) => (record.kind === 'pending' ? held : undefined)
   await assert.rejects(
     setup.fetch(setup.as.resource),
     denied('loginRequired', /: the address is in the gateway's log$/),
   )
-  assert.deepEqual(setup.auth.status(), { state: 'loginRequired' })
+  assert.deepEqual(setup.auth.status(), {
+    state: 'loginRequired',
+    reason: 'notLoggedIn',
+    resource: setup.as.resource,
+  })
   release()
   for (let i = 0; i < 300 && !(await grantOf(setup)); i++) await delay(10)
   assert.equal((await setup.fetch(setup.as.resource)).status, 200)
@@ -1330,7 +1432,11 @@ test('a grant gone between its token and its expiry is authorized without one', 
   storage.gone = (record) => record.kind === 'grant' && ++reads === 3
   assert.equal((await setup.fetch(setup.as.resource)).status, 200)
   assert.equal(reads >= 3, true)
-  assert.deepEqual(setup.auth.status(), { state: 'authorized' })
+  // The grant was gone when its client was looked for: not said.
+  assert.deepEqual(setup.auth.status(), {
+    state: 'authorized',
+    resource: setup.as.resource,
+  })
 })
 
 test('a browser login is told to onLogin by its address alone', async (t) => {
@@ -1399,4 +1505,170 @@ test('a login the token store fails is a failure for now, and the next request s
   assert.equal(setup.opened.length, 0)
   assert.equal((await setup.fetch(setup.as.resource)).status, 200)
   assert.equal(setup.opened.length, 1)
+})
+
+test('a token in use is never authorized with a reason: a check told more scope is needed says loginRequired', async (t) => {
+  let scoped = false
+  const setup = await setUp(t, {
+    settings: { scopes: 'read' },
+    answer: (token) =>
+      token && scoped
+        ? new Response('no', {
+            status: 403,
+            headers: {
+              'www-authenticate':
+                'Bearer error="insufficient_scope", scope="admin"',
+            },
+          })
+        : undefined,
+  })
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  assert.deepEqual(Object.keys(setup.auth.status()).sort(), [
+    'expiresAt',
+    'registration',
+    'resource',
+    'state',
+  ])
+  assert.equal(setup.auth.status().state, 'authorized')
+  // The server now wants more: a check is told, and starts no login.
+  scoped = true
+  await assert.rejects(
+    probing.run(true, () => setup.fetch(setup.as.resource)),
+    denied('loginRequired'),
+  )
+  assert.equal(setup.opened.length, 1)
+  const status = setup.auth.status()
+  assert.equal(status.state, 'loginRequired')
+  assert.equal(status.reason, 'scopeRequired')
+  // A token given again clears it.
+  scoped = false
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  assert.equal(setup.auth.status().state, 'authorized')
+  assert.equal(setup.auth.status().reason, undefined)
+})
+
+test('signing out reads and removes a grant under its lock, and revokes every login it read once the lock is let go', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sign-out-'))
+  t.after(() => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+    } catch {}
+  })
+  const storage = new FileOAuthStorage(join(dir, 'oauth'), {
+    lock: { poll: 5 },
+  })
+  const record: OAuthRecord = {
+    kind: 'grant',
+    key: {
+      principal: 'local',
+      issuer: 'https://as.example',
+      resource: 'https://r.example/mcp',
+    },
+  }
+  const grant = (token: string, loggedInAt = 1): GrantValue => ({
+    accessToken: token,
+    tokenType: 'Bearer',
+    clientId: 'gw',
+    issuedAt: Date.now(),
+    loggedInAt,
+  })
+  // What lands between signOut's first read and its removal: no login
+  // takes the grant's lock, so the removal's fence is what catches it.
+  const read = storage.read.bind(storage)
+  const between = (land: () => Promise<unknown>) => {
+    let reads = 0
+    storage.read = async (one) => {
+      const stored = await read(one)
+      if (reads++ === 0) await land()
+      return stored
+    }
+  }
+  const revoked: string[] = []
+  const revoking = async (value: GrantValue) => {
+    revoked.push(value.accessToken)
+    // Let go by now: a gateway refreshing is not held up.
+    await storage.lock(record, async () => storage.read(record))
+    return []
+  }
+  // A refresh of the same login, by a holder that slept through its lease:
+  // removed too, and both the tokens read are revoked.
+  const first = await storage.write(record, grant('at-1'), 0)
+  between(() => storage.write(record, grant('at-2'), first))
+  const out = await signOut(storage, record, revoking)
+  storage.read = read
+  assert.deepEqual(out, { removed: true, warnings: [] })
+  assert.deepEqual(revoked, ['at-1', 'at-2'])
+  // A writer still acting on what it read before is fenced off: the grant
+  // stays gone.
+  await assert.rejects(
+    storage.write(record, grant('at-3'), first + 1),
+    OAuthConflictError,
+  )
+  assert.equal(await storage.read(record), undefined)
+  // A new login, finished between the read and the removal: the user's
+  // latest word, kept, and said; the one it replaced is still revoked.
+  revoked.length = 0
+  const old = await storage.write(record, grant('OLD', 1), 0)
+  between(() => storage.write(record, grant('FRESH', 2), old))
+  assert.deepEqual(await signOut(storage, record, revoking), {
+    removed: true,
+    warnings: [
+      'A login at https://as.example for https://r.example/mcp finished meanwhile: it is kept, and the one before it removed',
+    ],
+  })
+  storage.read = read
+  assert.deepEqual(revoked, ['OLD'])
+  assert.equal(
+    ((await storage.read(record))?.value as GrantValue).accessToken,
+    'FRESH',
+  )
+  // The same login finished before the read: it is the one read, removed
+  // and revoked.
+  revoked.length = 0
+  assert.deepEqual(await signOut(storage, record, revoking), {
+    removed: true,
+    warnings: [],
+  })
+  assert.deepEqual(revoked, ['FRESH'])
+  // Removed by another between the read and the removal: gone all the
+  // same, and what was read is revoked.
+  revoked.length = 0
+  await storage.write(record, grant('at-5'), 0)
+  between(() => storage.discard(record))
+  assert.deepEqual(await signOut(storage, record, revoking), {
+    removed: true,
+    warnings: [],
+  })
+  storage.read = read
+  assert.deepEqual(revoked, ['at-5'])
+  assert.equal(await storage.read(record), undefined)
+  // Written over at every try: it gives up, after five.
+  const busy: OAuthRecord = {
+    ...record,
+    key: { ...record.key, resource: 'https://busy.example/mcp' },
+  }
+  await storage.write(busy, grant('at-4'), 0)
+  const remove = storage.remove.bind(storage)
+  let removes = 0
+  storage.remove = async () => {
+    removes++
+    throw new OAuthConflictError(busy, 0)
+  }
+  await assert.rejects(
+    signOut(storage, busy, async () => []),
+    OAuthConflictError,
+  )
+  assert.equal(removes, 5)
+  // Anything else at once.
+  removes = 0
+  storage.remove = async () => {
+    removes++
+    throw new Error('disk full')
+  }
+  await assert.rejects(
+    signOut(storage, busy, async () => []),
+    /disk full/,
+  )
+  assert.equal(removes, 1)
+  storage.remove = remove
 })

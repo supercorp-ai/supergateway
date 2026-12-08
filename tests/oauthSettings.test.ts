@@ -3,7 +3,13 @@ import assert from 'node:assert/strict'
 import { loadConfig, type Config } from '../src/config/configFile.js'
 import { cliForEntry } from '../src/config/cliForEntry.js'
 import { servedEntries } from '../src/invocation.js'
-import { mergeOAuth, readOAuth } from '../src/config/oauthSettings.js'
+import {
+  conflicts,
+  mergeOAuth,
+  readOAuth,
+  type OAuthSettings,
+} from '../src/config/oauthSettings.js'
+import { printableConfig } from '../src/config/printableConfig.js'
 import type { InnerServer } from '../src/config/configTypes.js'
 
 // A remote server's `oauth` block in a config file. A file that loads today
@@ -29,12 +35,17 @@ test('every field is read as written, and true is all defaults', () => {
   const settings = {
     clientId: 'gw',
     clientSecret: 's',
+    clientSecretFile: 'secret.txt',
+    clientPrivateKey: '-----BEGIN PRIVATE KEY-----',
+    clientPrivateKeyFile: 'key.pem',
     tokenEndpointAuthMethod: 'client_secret_post',
     registration: 'dcr',
     grant: 'authorization_code',
     loginMethod: 'device',
     scopes: ['read', 'write'],
     authServerMetadataUrl: 'http://127.0.0.1:9/meta',
+    tokenUrl: 'https://as.example/token',
+    authorizationUrl: 'https://as.example/authorize',
     issuer: ['https://a', 'https://b'],
     resource: false,
     authorizationParams: { audience: 'api' },
@@ -46,10 +57,29 @@ test('every field is read as written, and true is all defaults', () => {
     loginWait: 1000,
     tokenSharing: 'shared',
   }
+  // Read as written: what conflicts is said once merged (see below).
   assert.deepEqual(read(settings), {
-    block: { settings, problems: [] },
+    block: {
+      settings,
+      problems: [],
+    },
     warnings: [],
   })
+  for (const grant of ['authorization_code', 'client_credentials'])
+    assert.deepEqual(read({ grant }).block, {
+      settings: { grant },
+      problems: [],
+    })
+  for (const method of [
+    'none',
+    'client_secret_basic',
+    'client_secret_post',
+    'private_key_jwt',
+  ])
+    assert.deepEqual(read({ tokenEndpointAuthMethod: method }).block, {
+      settings: { tokenEndpointAuthMethod: method },
+      problems: [],
+    })
   assert.deepEqual(
     read({
       scopes: '',
@@ -77,13 +107,17 @@ test('values that cannot be used are problems for the login, never for the load'
   const { block, warnings } = read({
     clientId: '',
     clientSecretFile: 7,
-    tokenEndpointAuthMethod: 'private_key_jwt',
+    clientPrivateKey: '',
+    clientPrivateKeyFile: false,
+    tokenEndpointAuthMethod: 'tls_client_auth',
     clientMetadataUrl: 'https://c.example/',
     registration: 'manual',
     grant: 'device_code',
     loginMethod: 'tv',
     scopes: [],
     authServerMetadataUrl: 'ftp://x',
+    tokenUrl: 'token',
+    authorizationUrl: 'ftp://x/authorize',
     issuer: [1],
     resource: true,
     authorizationParams: { n: 1 },
@@ -100,13 +134,17 @@ test('values that cannot be used are problems for the login, never for the load'
   assert.deepEqual((block as { problems: string[] }).problems, [
     'oauth.clientId must be a string',
     'oauth.clientSecretFile must be a file path',
-    'oauth.tokenEndpointAuthMethod must be one of "none", "client_secret_basic", "client_secret_post"',
+    'oauth.clientPrivateKey must be a PEM or JWK private key',
+    'oauth.clientPrivateKeyFile must be a file path',
+    'oauth.tokenEndpointAuthMethod must be one of "none", "client_secret_basic", "client_secret_post", "private_key_jwt"',
     'oauth.clientMetadataUrl must be an https URL with a path',
     'oauth.registration must be one of "auto", "cimd", "dcr"',
-    'oauth.grant must be "authorization_code" (for a device login, set "loginMethod": "device")',
+    'oauth.grant must be one of "authorization_code", "client_credentials" (for a device login, set "loginMethod": "device")',
     'oauth.loginMethod must be one of "auto", "browser", "paste", "device"',
     'oauth.scopes must be a string or a list of strings',
     'oauth.authServerMetadataUrl must be an http(s) URL',
+    'oauth.tokenUrl must be an http(s) URL',
+    'oauth.authorizationUrl must be an http(s) URL',
     'oauth.issuer must be a string or a list of strings',
     'oauth.resource must be a string, or false to name none',
     'oauth.authorizationParams must be an object of strings',
@@ -174,11 +212,11 @@ test('values that cannot be used are problems for the login, never for the load'
   )
 })
 
-test('reserved fields, the login’s own parameters and conflicting secrets are problems', () => {
+test('reserved fields and the login’s own parameters are problems; conflicting secrets wait for the merge', () => {
   const { block } = read({
     xaa: true,
     account: 'work',
-    tokenUrl: 'https://t',
+    audience: 'api',
     authorizationParams: { scope: 'x', prompt: 'consent' },
     clientSecret: 'a',
     clientSecretFile: 'b',
@@ -187,20 +225,9 @@ test('reserved fields, the login’s own parameters and conflicting secrets are 
   assert.deepEqual((block as { problems: string[] }).problems, [
     'oauth.xaa (enterprise-managed authorization) is not supported in this version',
     'oauth.account (several accounts at one server) is not supported in this version',
-    'oauth.tokenUrl (servers without metadata) is not supported in this version',
+    'oauth.audience (token exchange (for an Auth0 audience, use authorizationParams)) is not supported in this version',
     'oauth.authorizationParams cannot set scope; supergateway sets it',
-    'Set oauth.clientSecret or clientSecretFile, not both',
-    'oauth.clientMetadataUrl names a public client, which has no secret',
   ])
-  assert.deepEqual(
-    (
-      read({ clientSecretFile: 'b', clientMetadataUrl: 'https://c.example/id' })
-        .block as {
-        problems: string[]
-      }
-    ).problems,
-    ['oauth.clientMetadataUrl names a public client, which has no secret'],
-  )
 })
 
 test('unknown fields are warned about, with the name meant where another client uses it', () => {
@@ -345,4 +372,278 @@ test('oauth on a local or combined entry is set aside as before; remote servers 
     run.members!.map((member) => member.upstream?.oauth?.server),
     ['d/inner', 'd/plain', undefined, undefined],
   )
+})
+
+test('settings that cannot work together are problems once the top level’s and the entry’s are one', () => {
+  const key = '-----BEGIN PRIVATE KEY-----'
+  const said = (settings: OAuthSettings) => conflicts(settings)
+  assert.deepEqual(said({}), [])
+  // A private key, and how it is given.
+  assert.deepEqual(
+    said({ clientId: 'c', clientPrivateKey: key, clientPrivateKeyFile: 'k' }),
+    ['Set clientPrivateKey or clientPrivateKeyFile, not both'],
+  )
+  assert.deepEqual(said({ clientId: 'c', clientPrivateKeyFile: 'k' }), [])
+  assert.deepEqual(said({ clientId: 'c', clientPrivateKey: key }), [])
+  assert.deepEqual(
+    said({ clientId: 'c', clientPrivateKey: key, clientSecret: 's' }),
+    ['Set a client secret or a private key, not both'],
+  )
+  assert.deepEqual(
+    said({ clientId: 'c', clientPrivateKeyFile: 'k', clientSecretFile: 's' }),
+    ['Set a client secret or a private key, not both'],
+  )
+  assert.deepEqual(said({ clientId: 'c', clientSecret: 's' }), [])
+  assert.deepEqual(said({ clientSecret: 'a', clientSecretFile: 'b' }), [
+    'Set clientSecret or clientSecretFile, not both',
+  ])
+  assert.deepEqual(said({ clientSecretFile: 'b' }), [])
+  assert.deepEqual(said({ clientPrivateKey: key }), [
+    'clientPrivateKey is the key of a client registered in advance: set clientId too',
+  ])
+  assert.deepEqual(
+    said({
+      clientId: 'c',
+      clientPrivateKey: key,
+      tokenEndpointAuthMethod: 'client_secret_basic',
+    }),
+    [
+      'A private key authenticates with "tokenEndpointAuthMethod": "private_key_jwt", not "client_secret_basic"',
+    ],
+  )
+  assert.deepEqual(
+    said({
+      clientId: 'c',
+      clientPrivateKey: key,
+      tokenEndpointAuthMethod: 'private_key_jwt',
+    }),
+    [],
+  )
+  assert.deepEqual(said({ tokenEndpointAuthMethod: 'none' }), [])
+  assert.deepEqual(said({ tokenEndpointAuthMethod: 'private_key_jwt' }), [
+    '"tokenEndpointAuthMethod": "private_key_jwt" needs clientPrivateKey or clientPrivateKeyFile',
+  ])
+  // A metadata document names a public client: with no client registered
+  // in advance, it is the one used, and any client credential is refused
+  // the same way.
+  for (const credential of [
+    { clientSecret: 's' },
+    { clientSecretFile: 's' },
+    { clientPrivateKeyFile: 'k' },
+  ])
+    assert.ok(
+      said({
+        ...credential,
+        clientMetadataUrl: 'https://c.example/id',
+      }).includes(
+        'clientMetadataUrl names a public client, which has no secret or key',
+      ),
+      JSON.stringify(credential),
+    )
+  assert.deepEqual(said({ clientMetadataUrl: 'https://c.example/id' }), [])
+  // A client registered in advance comes first: the document is not used.
+  for (const credential of [
+    { clientSecret: 's' },
+    { clientSecretFile: 's' },
+    { clientPrivateKey: key },
+  ])
+    assert.deepEqual(
+      said({
+        clientId: 'c',
+        ...credential,
+        clientMetadataUrl: 'https://c.example/id',
+      }),
+      [],
+      JSON.stringify(credential),
+    )
+  const cimd = [
+    '"registration": "cimd" signs in as a public client, which has no secret or key',
+  ]
+  assert.deepEqual(said({ clientSecret: 's', registration: 'cimd' }), cimd)
+  assert.deepEqual(
+    said({ clientId: 'c', clientPrivateKey: key, registration: 'cimd' }),
+    cimd,
+  )
+  assert.deepEqual(said({ registration: 'cimd' }), [])
+  assert.deepEqual(said({ clientSecret: 's', registration: 'dcr' }), [])
+  // Endpoints given by hand.
+  assert.deepEqual(said({ authorizationUrl: 'https://a/authorize' }), [
+    'authorizationUrl needs tokenUrl too',
+  ])
+  assert.deepEqual(
+    said({ authorizationUrl: 'https://a/authorize', tokenUrl: 'https://a/t' }),
+    [],
+  )
+  assert.deepEqual(
+    said({ tokenUrl: 'https://a/t', authServerMetadataUrl: 'https://a/m' }),
+    [
+      'Set tokenUrl or authServerMetadataUrl, not both: tokenUrl is for a server without metadata',
+    ],
+  )
+  assert.deepEqual(said({ authServerMetadataUrl: 'https://a/m' }), [])
+  assert.deepEqual(said({ tokenUrl: 'https://a/t', issuer: ['x', 'y'] }), [
+    'With tokenUrl, issuer names the one server: give one',
+  ])
+  assert.deepEqual(said({ tokenUrl: 'https://a/t', issuer: ['x'] }), [])
+  assert.deepEqual(said({ tokenUrl: 'https://a/t', issuer: 'x' }), [])
+  assert.deepEqual(said({ issuer: ['x', 'y'] }), [])
+  // A client that is its own account.
+  const cc = { grant: 'client_credentials' as const }
+  assert.deepEqual(
+    said({ ...cc, issuer: 'x', clientId: 'c', clientSecret: 's' }),
+    [],
+  )
+  assert.deepEqual(
+    said({
+      ...cc,
+      tokenUrl: 'https://a/t',
+      clientId: 'c',
+      clientPrivateKey: key,
+    }),
+    [],
+  )
+  assert.deepEqual(said({ ...cc, clientId: 'c', clientSecretFile: 's' }), [
+    '"grant": "client_credentials" needs issuer or tokenUrl, so its credentials go only to the server meant',
+  ])
+  const credentials = [
+    '"grant": "client_credentials" needs clientId, and clientSecret or clientPrivateKey',
+  ]
+  assert.deepEqual(said({ ...cc, issuer: 'x', clientId: 'c' }), credentials)
+  assert.deepEqual(said({ ...cc, issuer: 'x', clientSecret: 's' }), credentials)
+  assert.deepEqual(
+    said({
+      ...cc,
+      issuer: 'x',
+      clientId: 'c',
+      clientSecret: 's',
+      loginMethod: 'auto',
+    }),
+    [
+      '"grant": "client_credentials" has no one to sign in: leave loginMethod out',
+    ],
+  )
+  assert.deepEqual(
+    said({ grant: 'authorization_code', loginMethod: 'device' }),
+    [],
+  )
+  // Across the top level and the entry.
+  assert.deepEqual(
+    mergeOAuth(
+      { settings: { grant: 'client_credentials', issuer: 'x' }, problems: [] },
+      { settings: { clientId: 'c' }, problems: [] },
+      ['oauth'],
+    )!.problems,
+    credentials,
+  )
+  // A metadata document at the top level and a secret or key on the
+  // entry: said the same way as when written together. (A credential at the
+  // top level is one server's, and said so as well.)
+  const metadataUrl = { clientMetadataUrl: 'https://c.example/id' }
+  const publicClient =
+    'clientMetadataUrl names a public client, which has no secret or key'
+  const misplaced = (key: string) =>
+    `oauth.${key} is one server's: set it on the entry`
+  for (const [top, own, said] of [
+    [metadataUrl, { clientSecret: 's' }, [publicClient]],
+    [metadataUrl, { clientSecretFile: 's' }, [publicClient]],
+    // An entry's own confidential client, beside a default document.
+    [metadataUrl, { clientId: 'c', clientSecret: 's' }, []],
+    [metadataUrl, { clientId: 'c', clientPrivateKeyFile: 'k' }, []],
+    [
+      { clientSecretFile: 's' },
+      metadataUrl,
+      [misplaced('clientSecretFile'), publicClient],
+    ],
+    [
+      { clientSecret: 's' },
+      { clientSecretFile: 'f' },
+      [
+        misplaced('clientSecret'),
+        'Set clientSecret or clientSecretFile, not both',
+      ],
+    ],
+  ] as const)
+    assert.deepEqual(
+      mergeOAuth(
+        { settings: top, problems: [] },
+        { settings: own, problems: [] },
+        ['oauth'],
+      )!.problems,
+      said,
+      JSON.stringify([top, own]),
+    )
+})
+
+test('--printConfig shows oauth as written, its secrets hidden', () => {
+  const { config } = loaded({
+    oauth: { scopes: 'read' },
+    mcpServers: {
+      a: {
+        ...remote,
+        outputTransport: 'streamableHttp',
+        path: '/a',
+        oauth: {
+          clientId: 'c',
+          clientSecret: 'SECRET-1',
+          authorizationParams: { audience: 'api' },
+        },
+      },
+      b: {
+        ...remote,
+        url: 'https://b.example/mcp',
+        outputTransport: 'streamableHttp',
+        path: '/b',
+        oauth: { clientId: 'k', clientPrivateKey: 'PRIVATE-KEY-2' },
+      },
+      combo: {
+        outputTransport: 'streamableHttp',
+        path: '/combo',
+        mcpServers: {
+          m: {
+            ...remote,
+            url: 'https://m.example/mcp',
+            oauth: { clientId: 'm', clientSecret: 'SECRET-3' },
+          },
+        },
+      },
+    },
+  })
+  type Printed = {
+    mcpServers: Record<
+      string,
+      { oauth?: unknown; mcpServers?: Record<string, { oauth?: unknown }> }
+    >
+  }
+  const printed = printableConfig(config) as Printed
+  const text = JSON.stringify(printed)
+  for (const secret of ['SECRET-1', 'PRIVATE-KEY-2', 'SECRET-3'])
+    assert.ok(!text.includes(secret), secret)
+  assert.deepEqual(printed.mcpServers.a.oauth, {
+    scopes: 'read',
+    clientId: 'c',
+    clientSecret: '<redacted>',
+    authorizationParams: { audience: 'api' },
+  })
+  assert.deepEqual(printed.mcpServers.b.oauth, {
+    scopes: 'read',
+    clientId: 'k',
+    clientPrivateKey: '<redacted>',
+  })
+  assert.deepEqual(printed.mcpServers.combo.mcpServers!.m.oauth, {
+    scopes: 'read',
+    clientId: 'm',
+    clientSecret: '<redacted>',
+  })
+  // The library's own config, whose caller gave the secrets, keeps them.
+  const own = printableConfig(config, false) as Printed
+  assert.equal(
+    (own.mcpServers.a.oauth as { clientSecret: string }).clientSecret,
+    'SECRET-1',
+  )
+  // The top level's own oauth is kept for `supergateway login <url>`.
+  assert.deepEqual(config.oauth, {
+    settings: { scopes: 'read' },
+    problems: [],
+  })
+  assert.equal(loaded({ mcpServers: { a: remote } }).config.oauth, undefined)
 })

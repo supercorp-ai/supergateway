@@ -1,6 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { discover } from '../src/lib/oauthDiscovery.js'
+import { authServerAt, discover } from '../src/lib/oauthDiscovery.js'
+import { OAuthBusyError, OAuthHttpError } from '../src/lib/oauthHttp.js'
 import {
   startOAuthServer,
   type OAuthServerOptions,
@@ -251,19 +252,39 @@ test('of several authorization servers, the first that can be used is', async (t
     (await discover(new URL(as.resource))).authServer.issuer,
     as.issuer,
   )
-  // When none can, each says why.
+  // When none can, each says why; one that could not be reached is down,
+  // for now, not misconfigured.
   const none = await server(t, {
     prmChange: (prm) => ({
       ...prm,
-      authorization_servers: ['http://127.0.0.1:1'],
+      authorization_servers: ['https://as.example/?tenant=x'],
     }),
     metadata: 'none',
   })
   await assert.rejects(discover(new URL(none.resource)), {
     name: 'OAuthDiscoveryError',
     message:
-      /^No usable authorization server for .*http:\/\/127\.0\.0\.1:1: Could not reach/,
+      /^No usable authorization server for .*https:\/\/as\.example\/\?tenant=x: The issuer .* has a query/,
   })
+  const down = await server(t, {
+    prmChange: (prm) => ({
+      ...prm,
+      authorization_servers: ['http://127.0.0.1:1', 'https://as.example/?x'],
+    }),
+  })
+  await assert.rejects(
+    discover(new URL(down.resource)),
+    (error: Error) =>
+      error instanceof OAuthHttpError &&
+      error.unreachable &&
+      /^Could not reach .*127\.0\.0\.1:1/.test(error.message),
+  )
+  // The same for the one issuer configured, whose metadata is all there is.
+  const pinned = await server(t, { prm: 'none' })
+  await assert.rejects(
+    discover(new URL(pinned.resource), { issuer: 'http://127.0.0.1:1' }),
+    (error: Error) => error instanceof OAuthHttpError && error.unreachable,
+  )
   const silent = await server(t, { metadata: 'none' })
   await assert.rejects(discover(new URL(silent.resource)), {
     message: `No usable authorization server for ${silent.resource}. ${silent.issuer}: no metadata found`,
@@ -598,5 +619,206 @@ test('issuers may be pinned as a list, any of which the resource names; what it 
       })
     ).listed,
     undefined,
+  )
+})
+
+// Explicit endpoints: an authorization server without metadata (GitHub
+// apps, Slack, Salesforce), configured by its token and login addresses.
+
+test('a server configured by its endpoints is not looked up, and is known by its issuer, else its token endpoint', async (t) => {
+  const as = await server(t, { prm: 'none', metadata: 'none' })
+  const endpoints = {
+    tokenUrl: 'https://login.example/oauth/token/?v=1',
+    authorizationUrl: 'https://login.example/oauth/authorize',
+  }
+  const found = await discover(new URL(`${as.resource}?q=1`), { endpoints })
+  assert.deepEqual(found.authServer, {
+    // Known by its token endpoint, less its query and one trailing
+    // slash, so the same server configured either way is one login.
+    issuer: 'https://login.example/oauth/token',
+    authorizationEndpoint: new URL(endpoints.authorizationUrl),
+    tokenEndpoint: new URL(endpoints.tokenUrl),
+    codeChallengeMethods: [],
+    sendsIssuer: false,
+    acceptsClientUrl: false,
+    guessed: false,
+    issuerFromTokenUrl: true,
+  })
+  const plain = await discover(new URL(as.resource), {
+    endpoints: { tokenUrl: 'https://login.example/oauth/token' },
+  })
+  assert.equal(plain.authServer.issuer, 'https://login.example/oauth/token')
+  // Only one slash goes: a path that ends in two keeps one.
+  const doubled = await discover(new URL(as.resource), {
+    endpoints: { tokenUrl: 'https://login.example/oauth/token//' },
+  })
+  assert.equal(doubled.authServer.issuer, 'https://login.example/oauth/token/')
+  // At the root, the origin alone.
+  const root = await discover(new URL(as.resource), {
+    endpoints: { tokenUrl: 'https://login.example/' },
+  })
+  assert.equal(root.authServer.issuer, 'https://login.example')
+  assert.equal(found.resource, `${as.resource}?q=1`)
+  assert.equal(found.resourceId, as.resource)
+  assert.equal(found.scopesSupported, undefined)
+  assert.equal(found.listed, undefined)
+  // Only the resource's metadata was looked for; no server's.
+  assert.ok(paths(as).every((path) => path.includes('protected-resource')))
+
+  // An issuer configured names it; a token endpoint alone is enough.
+  const named = await discover(new URL(as.resource), {
+    endpoints: { tokenUrl: endpoints.tokenUrl },
+    issuer: 'https://login.example',
+  })
+  assert.equal(named.authServer.issuer, 'https://login.example')
+  assert.equal(named.authServer.authorizationEndpoint, undefined)
+  assert.equal(named.authServer.issuerFromTokenUrl, undefined)
+})
+
+test('a server configured by its endpoints still reads what the resource says of itself', async (t) => {
+  const as = await server(t)
+  const found = await discover(new URL(as.resource), {
+    endpoints: { tokenUrl: `${as.issuer}/token` },
+  })
+  assert.deepEqual(found.scopesSupported, ['read', 'write'])
+  assert.deepEqual(found.listed, [as.issuer])
+  assert.equal(found.authServer.issuer, `${as.issuer}/token`)
+  assert.equal(found.authServer.revocationEndpoint, undefined)
+  assert.deepEqual(paths(as), ['/.well-known/oauth-protected-resource/mcp'])
+})
+
+test('endpoints that are not safe to send credentials to are refused, by name', async (t) => {
+  const as = await server(t, { prm: 'none' })
+  const refused = async (
+    endpoints: { tokenUrl: string; authorizationUrl?: string },
+    message: RegExp,
+  ) =>
+    assert.rejects(discover(new URL(as.resource), { endpoints }), {
+      name: 'OAuthHttpError',
+      message,
+    })
+  await refused(
+    { tokenUrl: 'http://login.example/token' },
+    /^The tokenUrl must use https \(http only on this machine\)/,
+  )
+  await refused({ tokenUrl: 'not a url' }, /^The tokenUrl is not a URL/)
+  await refused(
+    {
+      tokenUrl: 'https://login.example/token',
+      authorizationUrl: 'https://u:p@login.example/authorize',
+    },
+    /^The authorizationUrl must not carry a user name/,
+  )
+})
+
+test('a grant’s server is looked up by its issuer alone', async (t) => {
+  const as = await server(t)
+  const found = await authServerAt(as.issuer)
+  assert.equal(found?.issuer, as.issuer)
+  assert.equal(found?.revocationEndpoint?.href, `${as.issuer}/revoke`)
+  const bare = await server(t, { metadata: 'none' })
+  assert.equal(await authServerAt(bare.issuer), undefined)
+})
+
+test('an address guessed at that cannot answer now is passed over; if none has it, it is busy', async (t) => {
+  // A proxy in front of the path answers 502; the root has the metadata.
+  const root = await server(t, {
+    prm: 'root',
+    failing: { '/.well-known/oauth-protected-resource/mcp': 502 },
+  })
+  const found = await discover(new URL(root.resource))
+  assert.equal(found.authServer.issuer, root.issuer)
+  // The same for the issuer's: OpenID Connect's place, after RFC 8414's.
+  const oidc = await server(t, {
+    metadata: 'oidc',
+    failing: { '/.well-known/oauth-authorization-server': 429 },
+  })
+  assert.equal(
+    (await discover(new URL(oidc.resource))).authServer.issuer,
+    oidc.issuer,
+  )
+  // Nowhere has it, and none could say: busy, not missing. Several could
+  // not: the first is said.
+  const both = await server(t, {
+    metadata: 'oidc',
+    failing: {
+      '/.well-known/oauth-authorization-server': 503,
+      '/.well-known/openid-configuration': 429,
+    },
+  })
+  await assert.rejects(
+    discover(new URL(both.resource)),
+    (error: Error) =>
+      error instanceof OAuthBusyError && / answered 503: /.test(error.message),
+  )
+  const prmBusy = await server(t, {
+    prm: 'root',
+    failing: {
+      '/.well-known/oauth-protected-resource/mcp': 502,
+      '/.well-known/oauth-protected-resource': 503,
+    },
+  })
+  await assert.rejects(
+    discover(new URL(prmBusy.resource)),
+    (error: Error) =>
+      error instanceof OAuthBusyError && / answered 502: /.test(error.message),
+  )
+  // One answered "not here" (or sent the gateway elsewhere): the server
+  // has none, as if none could not say.
+  for (const [failing, awayFrom] of [
+    [{ '/.well-known/openid-configuration': 404 }, []],
+    [{}, ['/.well-known/openid-configuration']],
+  ] as const) {
+    const none = await server(t, {
+      metadata: 'oidc',
+      failing: { '/.well-known/oauth-authorization-server': 503, ...failing },
+      awayFrom: [...awayFrom],
+    })
+    await assert.rejects(
+      discover(new URL(none.resource)),
+      (error: Error) =>
+        error.name === 'OAuthDiscoveryError' &&
+        /: no metadata found$/.test(error.message),
+    )
+  }
+  // So a resource whose metadata is nowhere is one from before it: its
+  // origin's authorization server is used.
+  const prmNone = await server(t, {
+    prm: 'root',
+    failing: {
+      '/.well-known/oauth-protected-resource/mcp': 502,
+      '/.well-known/oauth-protected-resource': 404,
+    },
+  })
+  const legacy = await discover(new URL(prmNone.resource))
+  assert.equal(legacy.listed, undefined)
+  assert.equal(legacy.resourceId, prmNone.resource)
+  assert.equal(legacy.authServer.issuer, prmNone.issuer)
+})
+
+test('an address the server pointed to, or the configuration named, that cannot answer now is busy', async (t) => {
+  const as = await server(t, {
+    prm: 'root',
+    failing: {
+      '/.well-known/oauth-protected-resource/mcp': 503,
+      '/.well-known/oauth-authorization-server': 503,
+    },
+  })
+  // Its 401 pointed at the path; the root, which has it, is not looked at.
+  await assert.rejects(
+    discover(new URL(as.resource), {
+      resourceMetadataUrl: `${as.origin}/.well-known/oauth-protected-resource/mcp`,
+    }),
+    OAuthBusyError,
+  )
+  assert.ok(
+    !paths(as).includes('/.well-known/oauth-protected-resource'),
+    paths(as).join(' '),
+  )
+  await assert.rejects(
+    discover(new URL(as.resource), {
+      authServerMetadataUrl: `${as.origin}/.well-known/oauth-authorization-server`,
+    }),
+    OAuthBusyError,
   )
 })

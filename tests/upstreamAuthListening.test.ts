@@ -141,7 +141,6 @@ test(
         port: 0,
         tokenDir: setup.tokens,
         oauthClientId: 'gw',
-        oauthLoginWait: 2000,
         oauthLoginMethod: 'device',
       },
       {
@@ -154,15 +153,14 @@ test(
     assert.deepEqual(gateway.status().servers[0].logins, {
       [server]: { state: 'none' },
     })
-    const denied = await rpc(url, initialize())
-    const error = errorOf(denied.messages[0])
-    assert.equal(error.code, -31401)
-    assert.equal(error.data.supergateway.server, server)
-    assert.equal(error.data.supergateway.userCode, 'ABCD-EFGH')
+    // The request waits for the login (loginWait is a file's only), which
+    // is a device login named by the URL; signed in, it goes through.
+    const waiting = rpc(url, initialize())
     // Kept where --tokenDir says.
     await signIn(setup)
     assert.equal(setup.logins[0].server, server)
-    const ready = await rpc(url, initialize(2))
+    assert.equal(setup.logins[0].userCode, 'ABCD-EFGH')
+    const ready = await waiting
     assert.equal(
       (ready.messages[0].result as { serverInfo: { name: string } }).serverInfo
         .name,

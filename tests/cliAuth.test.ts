@@ -63,70 +63,27 @@ test('each --oauth<Field> is that field of "oauth", and turns it on', () => {
     'gw',
     '--oauthClientSecretFile',
     '/run/secret',
-    '--oauthClientPrivateKeyFile',
-    '/run/key.pem',
-    '--oauthTokenEndpointAuthMethod',
-    'client_secret_post',
-    '--oauthClientMetadataUrl',
-    'https://gw.example/client.json',
-    '--oauthRegistration',
-    'dcr',
     '--oauthGrant',
     'authorization_code',
     '--oauthLoginMethod',
     'browser',
     '--oauthScopes',
     'read write',
-    '--oauthAuthServerMetadataUrl',
-    'https://as.example/.well-known/oauth-authorization-server',
-    '--oauthTokenUrl',
-    'https://as.example/token',
-    '--oauthAuthorizationUrl',
-    'https://as.example/authorize',
-    '--oauthIssuer',
-    'https://as.example',
     '--oauthResource',
     'https://mcp.example',
-    '--oauthRedirectUrl',
-    'http://127.0.0.1:9000/callback',
     '--oauthCallbackPort',
     '9000',
-    '--oauthCallbackHost',
-    '127.0.0.1',
-    '--oauthCallbackListen',
-    '0.0.0.0',
-    '--oauthLoginTimeout',
-    '60000',
-    '--oauthLoginWait',
-    '2000',
-    '--oauthTokenSharing',
-    'shared',
     '--tokenDir',
     '/srv/tokens',
   ]
   const written = {
     clientId: 'gw',
     clientSecretFile: '/run/secret',
-    clientPrivateKeyFile: '/run/key.pem',
-    tokenEndpointAuthMethod: 'client_secret_post',
-    clientMetadataUrl: 'https://gw.example/client.json',
-    registration: 'dcr',
     grant: 'authorization_code',
     loginMethod: 'browser',
     scopes: 'read write',
-    authServerMetadataUrl:
-      'https://as.example/.well-known/oauth-authorization-server',
-    tokenUrl: 'https://as.example/token',
-    authorizationUrl: 'https://as.example/authorize',
-    issuer: 'https://as.example',
     resource: 'https://mcp.example',
-    redirectUrl: 'http://127.0.0.1:9000/callback',
     callbackPort: 9000,
-    callbackHost: '127.0.0.1',
-    callbackListen: '0.0.0.0',
-    loginTimeout: 60000,
-    loginWait: 2000,
-    tokenSharing: 'shared',
   }
   const auth = read(args)
   assert.ok(!('error' in auth))
@@ -135,12 +92,7 @@ test('each --oauth<Field> is that field of "oauth", and turns it on', () => {
   // Named by its URL, as `supergateway login <url>` names it.
   assert.equal(auth.oauth!.server, 'https://mcp.example/mcp')
   assert.equal(auth.oauth!.tokenDir, '/srv/tokens')
-  // What a file with these settings would find wrong: one is both.
-  assert.deepEqual(auth.oauth!.problems, [
-    'Set a client secret or a private key, not both',
-    'A private key authenticates with "tokenEndpointAuthMethod": "private_key_jwt", not "client_secret_post"',
-    'Set tokenUrl or authServerMetadataUrl, not both: tokenUrl is for a server without metadata',
-  ])
+  assert.deepEqual(auth.oauth!.problems, [])
   const file = printed(args)
   assert.equal(file.tokenDir, '/srv/tokens')
   assert.deepEqual(file.mcpServers.default.oauth, written)
@@ -148,6 +100,27 @@ test('each --oauth<Field> is that field of "oauth", and turns it on', () => {
   const resolved = resolve(args)
   assert.ok('run' in resolved && 'argv' in resolved.run)
   assert.deepEqual(resolved.run.argv.signIn, auth.oauth)
+})
+
+test('a setting with no flag is an unknown option, as on 4.4.0, and turns nothing on', () => {
+  for (const flag of [
+    '--oauthTokenUrl',
+    '--oauthIssuer',
+    '--oauthRedirectUrl',
+    '--oauthTokenSharing',
+    '--jwtJwksUrl',
+    '--jwtRequiredScopes',
+    '--noBrowser',
+    '--deviceCode',
+  ]) {
+    const args = [...remote, flag, 'x']
+    assert.deepEqual(read(args), { warnings: [] }, flag)
+    assert.deepEqual(
+      unknownArguments(args, parseCli(args)),
+      [`Ignored unknown option ${flag} (see --help)`],
+      flag,
+    )
+  }
 })
 
 test('--oauth alone is "oauth": {}; false, or a local server, has none, and says what it ignores', () => {
@@ -305,39 +278,11 @@ test('each --jwt<Field> is that field of "jwt"', () => {
     '--jwtIssuer',
     'https://idp.example',
     '--jwtAudience',
-    'https://gw.example/mcp',
-    '--jwtJwksUrl',
-    'https://idp.example/jwks',
-    '--jwtRequiredScopes',
-    'mcp:use',
-    '--jwtResource',
-    'https://gw.example/mcp',
-    '--jwtAuthorizationServers',
-    'https://idp.example',
-    '--jwtResourceName',
-    'Tools',
-    '--jwtResourceDocumentation',
-    'https://gw.example/docs',
-    '--jwtAlgorithms',
-    'RS256',
-    'ES256',
-    '--jwtClockSkew',
-    '1000',
-    '--jwtPrincipalClaim',
-    'oid',
+    'api://tools',
   ]
   const jwt = {
     issuer: 'https://idp.example',
-    audience: 'https://gw.example/mcp',
-    jwksUrl: 'https://idp.example/jwks',
-    requiredScopes: 'mcp:use',
-    resource: 'https://gw.example/mcp',
-    authorizationServers: 'https://idp.example',
-    resourceName: 'Tools',
-    resourceDocumentation: 'https://gw.example/docs',
-    algorithms: ['RS256', 'ES256'],
-    clockSkew: 1000,
-    principalClaim: 'oid',
+    audience: 'api://tools',
   }
   assert.deepEqual(read(args), { warnings: [], jwt })
   assert.deepEqual(printed(args).mcpServers.default.jwt, jwt)
@@ -373,11 +318,10 @@ test('what is wrong with --jwt stops the gateway, naming the flag', () => {
       [
         '--jwtIssuer',
         'https://idp.example',
-        '--jwtAlgorithms',
-        'RS256',
-        'HS256',
+        '--jwtIssuer',
+        'http://other.example',
       ],
-      'Error: --jwtAlgorithms[1]: "HS256" is refused: tokens are checked only against the issuer\'s published public keys, so one signed with a shared secret is never accepted',
+      'Error: --jwtIssuer[1]: Must use https (http only on this machine): http://other.example/',
     ],
   ] as const) {
     const auth = read([...listening, ...args])
@@ -403,7 +347,7 @@ test('a failure that is not about a flag is not taken for one', () => {
   )
 })
 
-test('--jwt with --oauth asks whose account the server is reached as, as a file does', () => {
+test('--jwtIssuer with --oauth is refused: whose account the server is reached as is a file\'s "tokenSharing"', () => {
   const both = [
     '--sse',
     'https://mcp.example/sse',
@@ -415,27 +359,15 @@ test('--jwt with --oauth asks whose account the server is reached as, as a file 
     'https://idp.example',
     '--oauth',
   ]
-  const refused = read(both)
-  assert.ok('error' in refused)
-  assert.match(
-    refused.error,
-    /^Error: --oauth: "jwt" lets in everyone its issuer signs in/,
-  )
-  const shared = read([...both, '--oauthTokenSharing', 'shared'])
-  assert.ok(!('error' in shared))
-  assert.deepEqual(shared.oauth!.settings, { tokenSharing: 'shared' })
-  // Each user's own needs the URL people reach the gateway at: none is
-  // the command line's default, an empty --baseUrl.
-  const users = read([
-    ...both.filter((arg, i) => i < 4 || i > 5),
-    '--oauthTokenSharing',
-    'user',
-  ])
-  assert.ok('error' in users)
-  assert.match(users.error, /^Error: --oauth: "tokenSharing": "user" sends/)
-  const user = read([...both, '--oauthTokenSharing', 'user'])
-  assert.ok(!('error' in user))
-  assert.deepEqual(user.oauth!.problems, [])
+  assert.deepEqual(read(both), {
+    warnings: [],
+    error:
+      'Error: --oauth: --jwtIssuer lets in everyone its issuer signs in, and --oauth would reach the remote server as one account for all of them. Whose account is meant ("tokenSharing") is set in a config file: use --config',
+  })
+  // The connect page, which only "tokenSharing": "user" has, fails the login.
+  const hosted = read([...remote, '--oauthLoginMethod', 'hosted'])
+  assert.ok(!('error' in hosted))
+  assert.match(hosted.oauth!.problems[0], /"loginMethod": "hosted"/)
 })
 
 test('a URL that cannot be read is named as given, and refused as the gateway starts', () => {

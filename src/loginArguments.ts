@@ -2,7 +2,7 @@ import { Parser } from 'yargs/helpers'
 import { OAUTH_FLAGS } from './config/cliAuth.js'
 
 // The `--oauth<Field>` flags whose values are numbers; the rest are strings.
-const NUMBERS = ['oauthCallbackPort', 'oauthLoginTimeout', 'oauthLoginWait']
+const NUMBERS = ['oauthCallbackPort']
 
 /**
  * What `supergateway login` and `logout` take, besides one name or URL. A
@@ -18,12 +18,11 @@ export const LOGIN_OPTIONS = {
     ...Object.keys(OAUTH_FLAGS).filter((flag) => !NUMBERS.includes(flag)),
   ],
   number: NUMBERS,
-  boolean: ['noBrowser', 'deviceCode', 'prune', 'all', 'help', 'oauth'],
+  boolean: ['prune', 'all', 'help', 'oauth'],
 }
 
 /** The arguments after `login` or `logout`, read as those commands do. */
 export function parseLoginArguments(rest: string[]) {
-  // `--no-browser` is `--noBrowser`, not "browser: false".
   return Parser(rest, {
     ...LOGIN_OPTIONS,
     // `--user <issuer> <subject>`.

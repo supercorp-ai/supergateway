@@ -8,8 +8,8 @@ test('login or logout is the command only first, and with nothing after it the c
     ['login', 'myname', '--config', 'c.json'],
     ['login', 'https://r.example/mcp', '--config', 'f.json'],
     ['login', 'x', '--config', 'f'],
-    ['login', 'x', '--noBrowser', '--deviceCode', '--tokenDir', 'd'],
-    ['login', 'x', '--no-browser', '--device-code', '--token-dir=d'],
+    ['login', 'x', '--oauthLoginMethod', 'paste', '--tokenDir', 'd'],
+    ['login', 'x', '--oauth-login-method=device', '--token-dir=d'],
     ['logout', '--prune', '--config', 'f'],
     ['login', '-h'],
     ['login', '--help'],
@@ -25,7 +25,7 @@ test('login or logout is the command only first, and with nothing after it the c
     ['login', 'https://r.example/mcp', '--oauthCallbackPort', '8765'],
     ['login', 'https://r.example/mcp', '--oauthClientId', 'gw', '--oauth'],
     // Taken by the command, which says what is wrong with it.
-    ['logout', 'x', '--noBrowser'],
+    ['logout', 'x', '--oauthLoginMethod', 'paste'],
     ['login', 'x', '--prune'],
     ['logout', '--prune'],
   ]
@@ -37,7 +37,11 @@ test('login or logout is the command only first, and with nothing after it the c
     ['login', '--config', 'c.json'],
     ['login', '--config=c.json'],
     ['logout', '--config', 'c.json', '--tokenDir', 'd'],
-    ['login', '--noBrowser'],
+    ['login', '--oauthLoginMethod', 'paste'],
+    // Not login's: unknown options, so the gateway's command line.
+    ['login', 'x', '--noBrowser'],
+    ['login', 'x', '--deviceCode'],
+    ['login', 'x', '--oauthTokenUrl', 'https://as.example/token'],
     // --prune is logout's; so is --all.
     ['login', '--prune', '--config', 'c.json'],
     ['login', '--all', '--user', 'https://idp.example', 'alice'],

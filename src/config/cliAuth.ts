@@ -8,9 +8,9 @@ import { mergeOAuth, readOAuth } from './oauthSettings.js'
 
 /**
  * The command line's `oauth` and `jwt`: `--oauth` and the field's name,
- * `--jwt` and the field's name. A file's nested settings (`authorizationParams`,
- * `jwt.oidc`) have no flag; nor has a private key, which a command line can't
- * hold, only its file.
+ * `--jwt` and the field's name, for the fields a single server's command
+ * line needs. The others are a config file's only: they can be added later,
+ * which a flag removed could not.
  *
  * Read as a file's are: what is wrong with `oauth` is the login's failure
  * when one starts, never a refusal to start; what is wrong with `jwt`, a
@@ -20,39 +20,16 @@ export const OAUTH_FLAGS = {
   oauthClientId: 'clientId',
   oauthClientSecret: 'clientSecret',
   oauthClientSecretFile: 'clientSecretFile',
-  oauthClientPrivateKeyFile: 'clientPrivateKeyFile',
-  oauthTokenEndpointAuthMethod: 'tokenEndpointAuthMethod',
-  oauthClientMetadataUrl: 'clientMetadataUrl',
-  oauthRegistration: 'registration',
   oauthGrant: 'grant',
   oauthLoginMethod: 'loginMethod',
   oauthScopes: 'scopes',
-  oauthAuthServerMetadataUrl: 'authServerMetadataUrl',
-  oauthTokenUrl: 'tokenUrl',
-  oauthAuthorizationUrl: 'authorizationUrl',
-  oauthIssuer: 'issuer',
   oauthResource: 'resource',
-  oauthRedirectUrl: 'redirectUrl',
   oauthCallbackPort: 'callbackPort',
-  oauthCallbackHost: 'callbackHost',
-  oauthCallbackListen: 'callbackListen',
-  oauthLoginTimeout: 'loginTimeout',
-  oauthLoginWait: 'loginWait',
-  oauthTokenSharing: 'tokenSharing',
 } as const
 
 export const JWT_FLAGS = {
   jwtIssuer: 'issuer',
   jwtAudience: 'audience',
-  jwtJwksUrl: 'jwksUrl',
-  jwtRequiredScopes: 'requiredScopes',
-  jwtResource: 'resource',
-  jwtAuthorizationServers: 'authorizationServers',
-  jwtResourceName: 'resourceName',
-  jwtResourceDocumentation: 'resourceDocumentation',
-  jwtAlgorithms: 'algorithms',
-  jwtClockSkew: 'clockSkew',
-  jwtPrincipalClaim: 'principalClaim',
 } as const
 
 /**
@@ -206,12 +183,14 @@ export function authFromCli(
       ['oauth'],
     )!
     block.problems = flagProblems(block.problems)
-    checkSharing(
-      block,
-      { jwt, baseUrl: argv.baseUrl || undefined },
-      ['oauth'],
-      fail,
-    )
+    // Whose account the server is reached as, with many users let in, is a
+    // file's "tokenSharing": no flag says it.
+    if (jwt)
+      fail(
+        ['oauth'],
+        '--jwtIssuer lets in everyone its issuer signs in, and --oauth would reach the remote server as one account for all of them. Whose account is meant ("tokenSharing") is set in a config file: use --config',
+      )
+    checkSharing(block, {}, ['oauth'], fail)
     return {
       warnings,
       oauth: {
@@ -220,7 +199,6 @@ export function authFromCli(
         tokenDir: argv.tokenDir,
       },
       oauthAsWritten: written,
-      ...(jwt && { jwt }),
     }
   } catch (error) {
     if (error instanceof CliAuthError) return { error: error.message, warnings }

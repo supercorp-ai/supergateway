@@ -102,7 +102,7 @@ const said = async (child: Child, text: RegExp) => {
 test('a login that needs a terminal exits 3 when there is none', async (t) => {
   const setup = await setUp(t)
   for (const args of [
-    ['remote', '--config', setup.config, '--noBrowser'],
+    ['remote', '--config', setup.config, '--oauthLoginMethod', 'paste'],
     [
       `${setup.mcp.origin}/mcp`,
       '--tokenDir',
@@ -148,7 +148,8 @@ test('a login made with the command is the one the gateway uses, without asking 
     'remote',
     '--config',
     setup.config,
-    '--deviceCode',
+    '--oauthLoginMethod',
+    'device',
   ])
   await said(login, /and check that it shows the code ABCD-EFGH/)
   setup.as.approveDevices()
@@ -215,7 +216,8 @@ test('logout removes what login kept, and is done again when there is nothing; a
     'remote',
     '--config',
     setup.config,
-    '--deviceCode',
+    '--oauthLoginMethod',
+    'device',
   ])
   await said(login, /ABCD-EFGH/)
   setup.as.approveDevices()
@@ -255,7 +257,8 @@ test(
       'remote',
       '--config',
       setup.config,
-      '--deviceCode',
+      '--oauthLoginMethod',
+      'device',
     ])
     await said(first, /ABCD-EFGH/)
     first.kill('SIGTERM')
@@ -268,7 +271,8 @@ test(
       'remote',
       '--config',
       setup.config,
-      '--deviceCode',
+      '--oauthLoginMethod',
+      'device',
     ])
     await said(second, /ABCD-EFGH/)
     assert.doesNotMatch(second.stderr(), /Another supergateway/)
@@ -287,7 +291,8 @@ test(
       'remote',
       '--config',
       setup.config,
-      '--deviceCode',
+      '--oauthLoginMethod',
+      'device',
     ])
     await said(first, /ABCD-EFGH/)
     // Both signals reach it together: held while it is stopped.
@@ -303,7 +308,8 @@ test(
       'remote',
       '--config',
       setup.config,
-      '--deviceCode',
+      '--oauthLoginMethod',
+      'device',
     ])
     await said(second, /ABCD-EFGH/)
     assert.doesNotMatch(second.stderr(), /Another supergateway/)

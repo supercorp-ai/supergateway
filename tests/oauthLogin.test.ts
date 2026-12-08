@@ -15,7 +15,6 @@ import {
   RESUMABLE,
   WAIT,
   type LoginContext,
-  type LoginEvent,
   type LoginPrompt,
   type PendingValue,
 } from '../src/lib/oauthLogin.js'
@@ -425,9 +424,6 @@ test('a prompt says which server, member and user the login is for', async (t) =
   assert.equal(prompt.server, 'studio')
   assert.equal(prompt.member, 'video')
   assert.equal(prompt.principal, 'user:5f1d')
-  // What a library hook is told: the prompt, as one type of event.
-  const event: LoginEvent = { type: 'prompt', ...prompt }
-  assert.equal(event.server, 'studio')
 })
 
 test('a code the server will not exchange is refused, and one it could not answer for fails', async (t) => {

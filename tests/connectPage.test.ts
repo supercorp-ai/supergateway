@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import {
   mkdtempSync,
@@ -16,6 +16,7 @@ import {
   ConnectPage,
   LIMITS,
   claimFor,
+  hostedClientUrl,
   type Connect,
   type ConnectLimits,
   type LoginChallenge,
@@ -1981,4 +1982,137 @@ test('a browser with many sign-ins is looked at for its newest few, as many as a
   // Among the five newest, it is found.
   const response = await send([...bogus(4), `${name}=${value}`])
   assert.equal(response.status, 200)
+})
+
+test('where the gateway’s own client document is: https, and not this machine', () => {
+  assert.equal(
+    hostedClientUrl('https://gw.example'),
+    'https://gw.example/.supergateway/client.json',
+  )
+  assert.equal(
+    hostedClientUrl('https://gw.example:8443/team'),
+    'https://gw.example:8443/team/.supergateway/client.json',
+  )
+  for (const base of [
+    'http://gw.example',
+    'https://localhost',
+    'https://127.0.0.1:8443',
+    'https://[::1]',
+    'https://app.localhost',
+  ])
+    assert.equal(hostedClientUrl(base), undefined, base)
+})
+
+test('the gateway’s own client document: public, asked of no hook, the one its URL names', async (t) => {
+  const page = new ConnectPage({ info: () => {}, error: () => {} })
+  t.after(() => page.close())
+  const server = createServer((req, res) =>
+    page.handle(req, res, () => {
+      res.writeHead(418)
+      res.end()
+    }),
+  )
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(
+    () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections()
+        server.close(() => resolve())
+      }),
+  )
+  const { port } = server.address() as AddressInfo
+  const ask = (method = 'GET', host = 'gw.example') =>
+    new Promise<{
+      status: number
+      headers: Record<string, unknown>
+      body: string
+    }>((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: '127.0.0.1',
+          port,
+          method,
+          path: '/.supergateway/client.json',
+          headers: { host },
+        },
+        (res) => {
+          let body = ''
+          res.on('data', (chunk) => (body += chunk))
+          res.on('end', () =>
+            resolve({ status: res.statusCode!, headers: res.headers, body }),
+          )
+        },
+      )
+      req.on('error', reject)
+      req.end()
+    })
+  const dir = mkdtempSync(join(tmpdir(), 'connect-page-client-'))
+  t.after(() => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+    } catch {}
+  })
+  const hooked: string[] = []
+  const site = (server: string, baseUrl: string) =>
+    page.site({
+      server,
+      baseUrl,
+      jwt: { algorithms: ['ES256'], clockSkew: 60_000 },
+      tokenDir: dir,
+      start: async () => assert.fail('no sign-in'),
+      // A hook that refuses whatever has no token would refuse the
+      // authorization server: it is not asked.
+      request: async (req) => {
+        hooked.push(req.url!)
+        return { status: 401, message: 'no token' }
+      },
+    })
+  // Served nowhere yet; nor at a base no authorization server can reach.
+  assert.equal((await ask()).status, 404)
+  const local = site('local', 'http://127.0.0.1:8000')
+  assert.equal(local.clientMetadataUrl, undefined)
+  assert.equal((await ask()).status, 404)
+  // One served at https: its own, whatever the host asked for.
+  const files = site('files', 'https://gw.example/')
+  const url = 'https://gw.example/.supergateway/client.json'
+  assert.equal(files.clientMetadataUrl, url)
+  assert.equal(
+    files.redirectUri,
+    'https://gw.example/.supergateway/oauth/callback',
+  )
+  const got = await ask('GET', 'proxy.internal')
+  assert.equal(got.status, 200)
+  assert.equal(got.headers['content-type'], 'application/json')
+  assert.equal(got.headers['cache-control'], 'public, max-age=3600')
+  assert.deepEqual(JSON.parse(got.body), {
+    client_id: url,
+    client_name: 'supergateway',
+    client_uri: 'https://github.com/supercorp-ai/supergateway',
+    application_type: 'web',
+    redirect_uris: [files.redirectUri],
+    grant_types: ['authorization_code', 'refresh_token'],
+    response_types: ['code'],
+    token_endpoint_auth_method: 'none',
+  })
+  const head = await ask('HEAD')
+  assert.equal(head.status, 200)
+  assert.equal(head.body, '')
+  for (const method of ['POST', 'PUT', 'OPTIONS'])
+    assert.equal((await ask(method)).status, 405, method)
+  // Another server at the same base: still the one document.
+  site('notes', 'https://gw.example')
+  assert.equal((await ask('GET', 'proxy.internal')).status, 200)
+  // At another host too: each host its own; a host it is not, none.
+  site('mail', 'https://mail.example')
+  assert.equal(
+    JSON.parse((await ask('GET', 'mail.example')).body).client_id,
+    'https://mail.example/.supergateway/client.json',
+  )
+  assert.equal(JSON.parse((await ask()).body).client_id, url)
+  assert.equal((await ask('GET', 'proxy.internal')).status, 404)
+  // Two at one host, under two paths: the host does not say which.
+  site('team', 'https://mail.example/team')
+  assert.equal((await ask('GET', 'mail.example')).status, 404)
+  assert.equal((await ask()).status, 200)
+  assert.deepEqual(hooked, [])
 })

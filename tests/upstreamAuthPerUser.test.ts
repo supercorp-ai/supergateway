@@ -898,3 +898,59 @@ test('what fails a user’s login for every user: the gateway’s own client ref
   assert.equal(told.reason, 'loginFailed')
   assert.match(told.message, /signing in fails for every user/)
 })
+
+test('with no client configured, users sign in as the gateway’s own client document, where the server takes one; else as one registered, as ever', async (t) => {
+  const setup = await setUp(t)
+  const url = `${BASE}/.supergateway/client.json`
+  assert.equal(setup.connect.clientMetadataUrl, url)
+  // The authorization server takes documents: it fetches the gateway's.
+  setup.as.options.clientDocuments = async (at) =>
+    (await fetch(at.replace(BASE, setup.local))).json()
+  const alice = setup.userOf('alice', { clientId: undefined })
+  await setup.browser('alice').connect((await denialOf(alice.fetch(BASE))).url!)
+  assert.equal(await whoami(alice), 'alice@up')
+  assert.deepEqual(setup.as.documents, [url])
+  assert.equal((await grantOf(setup, alice))?.clientId, url)
+  assert.equal(alice.auth.status().registration, 'cimd')
+  assert.equal(setup.as.grants.client_credentials, undefined)
+  assert.ok(!setup.as.requests.some((one) => one.path.endsWith('/register')))
+  // Refreshed as that client, a public one.
+  setup.as.valid.delete((await grantOf(setup, alice))!.accessToken)
+  assert.equal(await whoami(alice), 'alice@up')
+  assert.equal(setup.as.grants.refresh_token, 1)
+  assert.equal((await grantOf(setup, alice))?.clientId, url)
+  // What is configured wins: a client, a document, or registering.
+  const configured = async (settings: OAuthSettings) =>
+    (
+      await (
+        setup.userOf('bob', settings).auth as unknown as {
+          clientSettings(): Promise<{ clientMetadataUrl?: string }>
+        }
+      ).clientSettings()
+    ).clientMetadataUrl
+  assert.equal(await configured({}), undefined)
+  assert.equal(
+    await configured({
+      clientId: undefined,
+      clientMetadataUrl: 'https://cimd.example/c.json',
+    }),
+    'https://cimd.example/c.json',
+  )
+  assert.equal(
+    await configured({ clientId: undefined, registration: 'dcr' }),
+    undefined,
+  )
+  for (const registration of ['auto', 'cimd'] as const)
+    assert.equal(await configured({ clientId: undefined, registration }), url)
+})
+
+test('an authorization server that does not take client documents: users’ client is registered, as ever', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice', { clientId: undefined })
+  await setup.browser('alice').connect((await denialOf(alice.fetch(BASE))).url!)
+  assert.equal(await whoami(alice), 'alice@up')
+  assert.deepEqual(setup.as.documents, [])
+  const clientId = (await grantOf(setup, alice))?.clientId
+  assert.ok(clientId && !clientId.startsWith('https://'), clientId)
+  assert.equal(alice.auth.status().registration, 'dcr')
+})

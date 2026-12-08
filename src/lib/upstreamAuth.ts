@@ -394,8 +394,16 @@ export class UpstreamAuth {
       this.current = token
       const grant = await this.grant(await this.found!)
       this.expiresAt = grant?.expiresAt
+      const { settings } = this.options.oauth
       this.registration =
-        grant && registeredBy(this.options.oauth.settings, grant.clientId)
+        grant &&
+        registeredBy(
+          {
+            clientId: settings.clientId,
+            clientMetadataUrl: this.clientDocument(),
+          },
+          grant.clientId,
+        )
     }
     this.retryAt = undefined
     this.failedWith = undefined
@@ -1029,9 +1037,25 @@ export class UpstreamAuth {
           : (await readFile(settings.clientSecretFile, 'utf8')).trim()),
       ...(privateKey && { privateKey }),
       authMethod: settings.tokenEndpointAuthMethod,
-      clientMetadataUrl: settings.clientMetadataUrl,
+      clientMetadataUrl: this.clientDocument(),
       registration: settings.registration,
     }
+  }
+
+  // The client metadata document configured; else the gateway's own, at its
+  // https baseUrl: the client users sign in as, where their server signs in each user (only
+  // those are given the connect page) and no client is configured, nor
+  // registering insisted on. Taken only where the authorization server
+  // takes documents (clientFor); else the client is registered, as ever.
+  // Not in `requested()`: a grant names the client it was issued to, and
+  // is refreshed as that one (grantClient), whatever the baseUrl is now.
+  private clientDocument() {
+    const { settings } = this.options.oauth
+    if (settings.clientMetadataUrl !== undefined)
+      return settings.clientMetadataUrl
+    return settings.clientId === undefined && settings.registration !== 'dcr'
+      ? this.options.connect?.clientMetadataUrl
+      : undefined
   }
 
   private requested(): GrantRequest {

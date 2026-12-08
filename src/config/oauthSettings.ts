@@ -18,7 +18,19 @@ export interface OAuthSettings {
   clientPrivateKeyFile?: string
   tokenEndpointAuthMethod?:
     'none' | 'client_secret_basic' | 'client_secret_post' | 'private_key_jwt'
+  /**
+   * The client's metadata document (CIMD): its URL is the client_id. Where
+   * each user signs in (`tokenSharing: "user"`) at an https `baseUrl`, the
+   * gateway serves its own, at `<baseUrl>/.supergateway/client.json`, and
+   * signs users in as it unless this, `clientId` or `registration: "dcr"`
+   * is set.
+   */
   clientMetadataUrl?: string
+  /**
+   * How a client is had without `clientId`: `auto` (a metadata document
+   * where the authorization server takes one, else registered, RFC 7591),
+   * `cimd` or `dcr`.
+   */
   registration?: 'auto' | 'cimd' | 'dcr'
   /**
    * `authorization_code`: a user signs in. `client_credentials`: the client

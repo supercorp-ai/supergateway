@@ -39,6 +39,12 @@ export interface OAuthServerOptions {
   /** Clients registered in advance: id → secret ('' for a public client). */
   clients?: Record<string, string>
   /**
+   * Takes clients named by a metadata document (CIMD): an https client_id
+   * it has not seen is fetched with this (the document's body, as JSON),
+   * and taken, as a public client, if it names itself and the redirect.
+   */
+  clientDocuments?: (url: string) => Promise<unknown>
+  /**
    * Clients registered in advance with a public key, which authenticate
    * with `private_key_jwt` (RFC 7523): id → their public JWK.
    */
@@ -167,6 +173,8 @@ export interface OAuthServer {
   revocations: Array<{ token: string; hint: string | null; client?: string }>
   /** The client assertions taken, in order. */
   assertions: Assertion[]
+  /** The client metadata documents fetched, in order. */
+  documents: string[]
   options: OAuthServerOptions
   /** The user approves every device code waiting. */
   approveDevices(): void
@@ -240,6 +248,7 @@ export async function startOAuthServer(
     revoked: new Set(),
     revocations: [],
     assertions: [],
+    documents: [],
     options,
     approveDevices: () => devices.forEach((device) => (device.approved = true)),
     keys: [],
@@ -396,6 +405,25 @@ export async function startOAuthServer(
     return id
   }
 
+  // A client its metadata document names, if it is one.
+  const fromDocument = async (id: string) => {
+    if (!options.clientDocuments || !id.startsWith('https://')) return undefined
+    state.documents.push(id)
+    const document = (await options.clientDocuments(id)) as {
+      client_id?: string
+      redirect_uris?: string[]
+      token_endpoint_auth_method?: string
+    }
+    if (
+      document?.client_id !== id ||
+      document.token_endpoint_auth_method !== 'none'
+    )
+      return undefined
+    const client = { secret: '', redirectUris: document.redirect_uris ?? [] }
+    clients.set(id, client)
+    return client
+  }
+
   const metadata = () => {
     const base = `${state.origin}${path}`
     const document: Record<string, unknown> = {
@@ -422,6 +450,8 @@ export async function startOAuthServer(
     }
     if (options.registration ?? true)
       document.registration_endpoint = `${base}/register`
+    if (options.clientDocuments)
+      document.client_id_metadata_document_supported = true
     if (options.jwt) document.jwks_uri = `${base}/jwks`
     return options.metadataChange?.(document) ?? document
   }
@@ -528,7 +558,7 @@ export async function startOAuthServer(
       const q = url.searchParams
       const redirect = new URL(q.get('redirect_uri') ?? '')
       const id = q.get('client_id') ?? ''
-      const known = clients.get(id)
+      const known = clients.get(id) ?? (await fromDocument(id))
       if (
         !known ||
         (known.redirectUris.length &&

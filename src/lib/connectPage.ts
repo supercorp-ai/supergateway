@@ -24,6 +24,7 @@ import {
   type IdentityRequest,
 } from './oidcLogin.js'
 import type { Refusal } from './hooks.js'
+import { isLoopback } from './loopbackHost.js'
 import { CONNECT_PATH } from './serve.js'
 
 /**
@@ -124,8 +125,10 @@ export class ConnectPage {
     }
     // The latest settings of a server are the ones its users sign in with.
     this.sites.set(server, site)
+    const clientMetadataUrl = hostedClientUrl(site.base)
     return {
       redirectUri: `${site.base}${CONNECT_PATH}/oauth/callback`,
+      ...(clientMetadataUrl && { clientMetadataUrl }),
       link: (login) => this.link(site, login),
       answer: (state, signal) => this.answer(state, signal),
       underWay: (principal) => this.underWay(site, principal),
@@ -154,6 +157,13 @@ export class ConnectPage {
     if (path !== CONNECT_PATH && !path.startsWith(`${CONNECT_PATH}/`))
       return next()
     const rest = path.slice(CONNECT_PATH.length)
+    // Public, and fetched by authorization servers, not users: no request
+    // hook is asked, as none is for the resource metadata.
+    if (rest === '/client.json') {
+      if (req.method !== 'GET' && req.method !== 'HEAD')
+        return void page(res, 405, NOT_ALLOWED)
+      return void this.clientDocument(req, res)
+    }
     const linkId = /^\/login\/([\w-]{43})$/.exec(rest)?.[1]
     const step =
       rest === '/oidc/callback'
@@ -170,6 +180,39 @@ export class ConnectPage {
     ;(linkId !== undefined ? this.landing(req, res, linkId) : step!()).catch(
       this.failed(res),
     )
+  }
+
+  // The gateway's client metadata document (CIMD), whose client_id is the
+  // URL it is fetched at: the only one of the servers served here at an
+  // https baseUrl; of several, the only one at the host asked for. Where
+  // that does not say which, none: one naming another URL is refused by
+  // the authorization server anyway.
+  private clientDocument(req: IncomingMessage, res: ServerResponse) {
+    const documents = new Map<string, string>()
+    for (const site of this.sites.values()) {
+      const url = hostedClientUrl(site.base)
+      if (url) documents.set(url, site.base)
+    }
+    const urls = [...documents.keys()]
+    const atHost = urls.filter((one) => new URL(one).host === req.headers.host)
+    const url =
+      urls.length === 1 ? urls[0] : atHost.length === 1 ? atHost[0] : undefined
+    if (url === undefined) return void page(res, 404, NOT_FOUND)
+    const body = JSON.stringify({
+      client_id: url,
+      client_name: 'supergateway',
+      client_uri: 'https://github.com/supercorp-ai/supergateway',
+      application_type: 'web',
+      redirect_uris: [`${documents.get(url)}${CONNECT_PATH}/oauth/callback`],
+      grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'],
+      token_endpoint_auth_method: 'none',
+    })
+    res.writeHead(200, {
+      'content-type': 'application/json',
+      'cache-control': 'public, max-age=3600',
+    })
+    res.end(req.method === 'HEAD' ? undefined : body)
   }
 
   // Refused by the server's request hook, as a request to its routes would
@@ -1001,6 +1044,13 @@ export interface Connect {
   link(login: UserLogin): Promise<MadeLink>
   /** Where the server's authorization server sends the browser back to. */
   redirectUri: string
+  /**
+   * The gateway's own client metadata document, naming `redirectUri`: the
+   * client users sign in to the server as, where the server takes one and
+   * no other is configured. Only at an https `baseUrl` an authorization
+   * server can fetch from (not loopback).
+   */
+  clientMetadataUrl?: string
   /** What came back to `redirectUri` for `state`, once it does. */
   answer(state: string, signal: AbortSignal): Promise<string>
   /**
@@ -1191,6 +1241,22 @@ export async function forgetUser(
       if (!(error instanceof OAuthConflictError) || attempt === 4) throw error
     }
   }
+}
+
+/**
+ * Where the gateway serves its client metadata document for `base` (its
+ * `baseUrl`, without a last /), or undefined where an authorization server
+ * could not fetch it: plain http, or this machine.
+ */
+export function hostedClientUrl(base: string) {
+  const { protocol, hostname } = new URL(base)
+  if (
+    protocol !== 'https:' ||
+    isLoopback(hostname) ||
+    hostname.endsWith('.localhost')
+  )
+    return undefined
+  return `${base}${CONNECT_PATH}/client.json`
 }
 
 const linkRecord = (id: string): OAuthRecord => ({

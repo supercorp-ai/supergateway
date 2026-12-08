@@ -12,7 +12,11 @@ import {
   RETRY_AFTER,
   bearerOf,
 } from '../src/lib/jwtVerifier.js'
-import { inboundJwtOf, type InboundJwt } from '../src/lib/inboundAuth.js'
+import {
+  inboundJwtOf,
+  type InboundJwt,
+  type TokenVerdict,
+} from '../src/lib/inboundAuth.js'
 import type { JwtSettings } from '../src/config/jwtSettings.js'
 import {
   signingKey,
@@ -82,6 +86,53 @@ const fetched = (as: OAuthServer) => as.requests.map((request) => request.path)
 const b64 = (value: object) =>
   Buffer.from(JSON.stringify(value)).toString('base64url')
 
+// A gate the test opens: an answer held on it waits until then.
+const gate = () => {
+  let open!: () => void
+  const shut = new Promise<void>((resolve) => (open = resolve))
+  return { shut, open }
+}
+
+// Waits for what happens in the background, polling with a bound generous
+// enough for the slowest runner: a test fails by it only if it never does.
+const eventually = async (ready: () => boolean | Promise<boolean>) => {
+  for (let i = 0; i < 2000 && !(await ready()); i++)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.ok(await ready(), 'never happened')
+}
+
+// How many requests for `path` the server has had: counted as they come,
+// before any held answer.
+const asked = (as: OAuthServer, path: string) =>
+  as.requests.filter((request) => request.path.endsWith(path)).length
+
+// A verdict, or a failure if it waits on what the test holds, which is
+// never let go while this waits.
+const promptly = (verdict: Promise<TokenVerdict>) => {
+  let timer!: ReturnType<typeof setTimeout>
+  return Promise.race([
+    verdict.finally(() => clearTimeout(timer)),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error('waited on the held fetch')),
+        20000,
+      )
+    }),
+  ])
+}
+
+// A token signed by a key the issuer has never published.
+const fromStranger = async (as: OAuthServer) =>
+  as.sign(
+    {
+      iss: as.issuer,
+      sub: 'mallory',
+      aud: as.resource,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    },
+    { key: await signingKey() },
+  )
+
 test('a valid token passes, as its user, with its scopes and client', async (t) => {
   const setup = await setUp(t)
   const token = await setup.as.mint({ scope: 'read write', sub: 'alice' })
@@ -106,6 +157,12 @@ test('a valid token passes, as its user, with its scopes and client', async (t) 
   assert.equal(principal.claims?.aud, setup.as.resource)
   assert.deepEqual(scopes, ['read', 'write'])
   assert.equal(clientId, 'client-1')
+  // Taken until its expiry, the skew past: when a connection it opened ends.
+  assert.equal(
+    verdict.expires,
+    (principal.claims!.exp as number) * 1000 + setup.jwt.clockSkew,
+  )
+  assert.ok(setup.jwt.clockSkew > 0)
   // The issuer's metadata, then its keys: once, for every token after.
   assert.deepEqual(fetched(setup.as), [
     '/.well-known/oauth-authorization-server',
@@ -489,10 +546,115 @@ test('keys are fetched again when older than their age, single-flight', async (t
   await setup.verifier.verify(bearer(token))
   assert.equal(setup.as.jwksFetches, 1)
   setup.at.now += 1
-  await Promise.all(
+  // Used meanwhile, and fetched again once, in the background.
+  const meanwhile = await Promise.all(
     Array.from({ length: 5 }, () => setup.verifier.verify(bearer(token))),
   )
+  assert.ok(meanwhile.every((verdict) => 'auth' in verdict))
+  await eventually(() => setup.as.jwksFetches === 2)
+  await setup.verifier.verify(bearer(token))
   assert.equal(setup.as.jwksFetches, 2)
+})
+
+test('a token with a key it has is never held up by a fetch, however slow', async (t) => {
+  const held = gate()
+  const setup = await setUp(
+    t,
+    {},
+    { hold: (path) => (path.endsWith('/jwks') ? held.shut : undefined) },
+  )
+  t.after(held.open)
+  const good = await setup.as.mint()
+  // The first fetch, with no keys yet, is waited for.
+  const first = setup.verifier.verify(bearer(good))
+  await eventually(() => asked(setup.as, '/jwks') === 1)
+  held.open()
+  assert.ok('auth' in (await first))
+  // Anyone can send a token naming a key not seen: it is fetched for, and
+  // only that token waits.
+  const slow = gate()
+  setup.as.options.hold = (path) =>
+    path.endsWith('/jwks') ? slow.shut : undefined
+  t.after(slow.open)
+  setup.at.now += KEYS_COOLDOWN
+  const stranger = setup.verifier.verify(bearer(await fromStranger(setup.as)))
+  await eventually(() => asked(setup.as, '/jwks') === 2)
+  assert.ok('auth' in (await promptly(setup.verifier.verify(bearer(good)))))
+  slow.open()
+  assert.deepEqual(
+    ((await stranger) as { refusal: unknown }).refusal,
+    invalid('the token is signed with a key the issuer does not publish'),
+  )
+  // Keys past their age, fetched again: used meanwhile, the new ones after.
+  const later = gate()
+  setup.as.options.hold = (path) =>
+    path.endsWith('/jwks') ? later.shut : undefined
+  t.after(later.open)
+  setup.at.now += KEYS_MAX_AGE
+  assert.ok('auth' in (await promptly(setup.verifier.verify(bearer(good)))))
+  await eventually(() => asked(setup.as, '/jwks') === 3)
+  assert.ok('auth' in (await promptly(setup.verifier.verify(bearer(good)))))
+  await setup.as.rotateKeys()
+  later.open()
+  await eventually(
+    async () => 'refusal' in (await setup.verifier.verify(bearer(good))),
+  )
+  assert.equal(asked(setup.as, '/jwks'), 3)
+})
+
+test('the next try is timed from when a fetch failed, not from when it began', async (t) => {
+  const status = async (verdict: Promise<TokenVerdict>) => {
+    const answered = await verdict
+    return 'refusal' in answered ? answered.refusal.status : 200
+  }
+  const held = gate()
+  const setup = await setUp(
+    t,
+    {},
+    {
+      jwksFailures: [{}, {}, {}],
+      hold: (path) => (path.endsWith('/jwks') ? held.shut : undefined),
+    },
+  )
+  t.after(held.open)
+  const token = await setup.as.mint()
+  const first = setup.verifier.verify(bearer(token))
+  await eventually(() => asked(setup.as, '/jwks') === 1)
+  // As long as a fetch that hangs until its timeout takes.
+  setup.at.now += 2 * KEYS_RETRY
+  held.open()
+  assert.equal(await status(first), 503)
+  setup.at.now += KEYS_RETRY - 1
+  await refusal(setup, bearer(token))
+  assert.equal(asked(setup.as, '/jwks'), 1)
+  setup.at.now += 1
+  await refusal(setup, bearer(token))
+  assert.equal(asked(setup.as, '/jwks'), 2)
+
+  // The same for the issuer's metadata.
+  const where = '/.well-known/oauth-authorization-server'
+  const slow = gate()
+  const bare = await setUp(
+    t,
+    {},
+    {
+      metadataChange: (m) => ({ ...m, jwks_uri: undefined }),
+      hold: (path) => (path === where ? slow.shut : undefined),
+    },
+  )
+  t.after(slow.open)
+  const unkeyed = await bare.as.mint()
+  const looking = bare.verifier.verify(bearer(unkeyed))
+  await eventually(() => asked(bare.as, where) === 1)
+  bare.at.now += 2 * KEYS_RETRY
+  slow.open()
+  assert.equal(await status(looking), 503)
+  bare.at.now += KEYS_RETRY - 1
+  await refusal(bare, bearer(unkeyed))
+  assert.equal(asked(bare.as, where), 1)
+  bare.at.now += 1
+  await refusal(bare, bearer(unkeyed))
+  assert.equal(asked(bare.as, where), 2)
 })
 
 test('keys that can’t be had: 503 with Retry-After, said once, never let in; retried after a while', async (t) => {
@@ -500,7 +662,7 @@ test('keys that can’t be had: 503 with Retry-After, said once, never let in; r
   const token = await setup.as.mint()
   const down = {
     status: 503,
-    reason: "the issuer's keys can't be had: it answered 500 without a key set",
+    reason: "the issuer's keys can't be had",
     retryAfter: RETRY_AFTER,
   }
   assert.deepEqual(await refusal(setup, bearer(token)), down)
@@ -509,7 +671,8 @@ test('keys that can’t be had: 503 with Retry-After, said once, never let in; r
   setup.at.now += KEYS_RETRY
   assert.deepEqual(await refusal(setup, bearer(token)), down)
   assert.equal(setup.as.jwksFetches, 2)
-  // Said once, with where, and nothing of the token.
+  // Said once, with where and why, and nothing of the token; the client is
+  // told neither.
   assert.deepEqual(setup.lines, [
     `Could not fetch the keys to check access tokens with from ${setup.as.issuer}/jwks: it answered 500 without a key set`,
   ])
@@ -524,7 +687,7 @@ test('keys that can’t be had: 503 with Retry-After, said once, never let in; r
   setup.at.now += KEYS_MAX_AGE
   setup.as.options.jwksFailures = [{ status: 200 }]
   assert.ok('auth' in (await setup.verifier.verify(bearer(token))))
-  assert.equal(setup.lines.length, 3)
+  await eventually(() => setup.lines.length === 3)
 })
 
 test('keys past their age are used while the issuer can’t be reached, for a day', async (t) => {
@@ -537,6 +700,7 @@ test('keys past their age are used while the issuer can’t be reached, for a da
   setup.as.options.jwksFailures = Array.from({ length: 50 }, () => ({}))
   setup.at.now = start + KEYS_MAX_AGE
   assert.ok('auth' in (await setup.verifier.verify(bearer(token))))
+  await eventually(() => setup.lines.length === 1)
   assert.equal(setup.as.jwksFetches, 2)
   setup.at.now = start + KEYS_STALE - 1
   assert.ok('auth' in (await setup.verifier.verify(bearer(token))))
@@ -557,7 +721,7 @@ test('keys past their age are used while the issuer can’t be reached, for a da
   assert.deepEqual(await refusal(setup, bearer(stranger)), {
     status: 503,
     reason:
-      "the token is signed with a key not yet seen, and the issuer's keys can't be had: it answered 500 without a key set",
+      "the token is signed with a key not yet seen, and the issuer's keys can't be had",
     retryAfter: RETRY_AFTER,
   })
 })
@@ -570,16 +734,16 @@ test('an issuer whose metadata names no keys, or that has none: 503, said once',
   )
   const token = await setup.as.mint()
   const refused = await refusal(setup, bearer(token))
-  assert.equal(refused.status, 503)
-  assert.match(
-    refused.reason,
-    /the issuer's keys can't be had: the metadata of http:\/\/127\.0\.0\.1:\d+ names no jwks_uri; set "jwksUrl" in "jwt"/,
-  )
+  assert.deepEqual(refused, {
+    status: 503,
+    reason: "the issuer's keys can't be had",
+    retryAfter: RETRY_AFTER,
+  })
   await refusal(setup, bearer(token))
   assert.equal(setup.lines.length, 1)
   assert.match(
     setup.lines[0],
-    /^Could not find the keys of http:\/\/127\.0\.0\.1:\d+ to check access tokens with: the metadata/,
+    /^Could not find the keys of http:\/\/127\.0\.0\.1:\d+ to check access tokens with: the metadata of http:\/\/127\.0\.0\.1:\d+ names no jwks_uri; set "jwksUrl" in "jwt"$/,
   )
   // Looked for again only after a while.
   const asked = setup.as.requests.length
@@ -591,11 +755,37 @@ test('an issuer whose metadata names no keys, or that has none: 503, said once',
 
   const bare = await setUp(t, {}, { metadata: 'none' })
   const none = await refusal(bare, bearer(await bare.as.mint()))
-  assert.equal(none.status, 503)
+  assert.equal(none.reason, "the issuer's keys can't be had")
   assert.match(
-    none.reason,
-    /publishes no metadata to find its keys by; set "jwksUrl" in "jwt"/,
+    bare.lines[0],
+    /publishes no metadata to find its keys by; set "jwksUrl" in "jwt"$/,
   )
+})
+
+test('a jwks_uri the gateway may not fetch: 503, and said, as discovery never does', async (t) => {
+  for (const [jwks_uri, why] of [
+    [
+      'http://keys.example.com/jwks',
+      'The jwks_uri must use https (http only on this machine): http://keys.example.com/jwks',
+    ],
+    ['not a url', 'The jwks_uri is not a URL: not a url'],
+  ]) {
+    const setup = await setUp(
+      t,
+      {},
+      { metadataChange: (m) => ({ ...m, jwks_uri }) },
+    )
+    assert.deepEqual(await refusal(setup, bearer(await setup.as.mint())), {
+      status: 503,
+      reason: "the issuer's keys can't be had",
+      retryAfter: RETRY_AFTER,
+    })
+    assert.equal(
+      setup.lines[0],
+      `Could not find the keys of ${setup.as.issuer} to check access tokens with: ${why}`,
+    )
+    assert.equal(setup.as.jwksFetches, 0)
+  }
 })
 
 test('a configured jwksUrl is used as it is, with no metadata asked for', async (t) => {
@@ -695,6 +885,30 @@ test('the client: client_id, else azp, else none', async (t) => {
   assert.equal(await clientOf({ client_id: 7, azp: 'z' }), 'z')
 })
 
+test('a service: a token whose sub is its client_id (RFC 9068), with the id a user would have', async (t) => {
+  const setup = await setUp(t)
+  const principalOf = async (changes: Record<string, unknown>) => {
+    const verdict = await setup.verifier.verify(
+      bearer(await setup.as.mint(changes)),
+    )
+    assert.ok('auth' in verdict)
+    return verdict.auth.principal
+  }
+  const service = await principalOf({ sub: 'bot', client_id: 'bot' })
+  assert.equal(service.type, 'service')
+  // Whatever the type, one issuer and subject are one id: a claim that
+  // changes never changes who someone is.
+  const asUser = await principalOf({ sub: 'bot', client_id: 'other' })
+  assert.equal(asUser.type, 'user')
+  assert.equal(service.id, asUser.id)
+  assert.match(service.id, /^user:[0-9a-f]{64}$/)
+  // azp is the client a user signed in to; only client_id says it is one.
+  assert.equal(
+    (await principalOf({ sub: 'bot', client_id: undefined, azp: 'bot' })).type,
+    'user',
+  )
+})
+
 test('no refusal says anything of the token itself', async (t) => {
   const setup = await setUp(t, { requiredScopes: 'admin' })
   const secret = 'SECRET-subject-and-scope'
@@ -731,10 +945,10 @@ test('a key set that is not one: null, or keys not a list', async (t) => {
     const setup = await setUp(t, {}, { jwksFailures: [{ status: 200, body }] })
     assert.deepEqual(await refusal(setup, bearer(await setup.as.mint())), {
       status: 503,
-      reason:
-        "the issuer's keys can't be had: it answered 200 without a key set",
+      reason: "the issuer's keys can't be had",
       retryAfter: RETRY_AFTER,
     })
+    assert.match(setup.lines[0], /: it answered 200 without a key set$/)
   }
 })
 

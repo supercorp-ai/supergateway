@@ -9,7 +9,7 @@ import {
 } from 'jose'
 import type { Logger } from '../types.js'
 import type { InboundJwt, Refusal, TokenVerdict } from './inboundAuth.js'
-import { getJson } from './oauthHttp.js'
+import { getJson, oauthUrl } from './oauthHttp.js'
 import { authServerMetadata, sameIssuer } from './oauthDiscovery.js'
 import { userId } from './principal.js'
 
@@ -55,7 +55,11 @@ const unavailable = (reason: string): { refusal: Refusal } => ({
   refusal: { status: 503, reason, retryAfter: RETRY_AFTER },
 })
 
-/** A key set could not be had, and none is kept that may still be used. */
+/**
+ * A key set could not be had, and none is kept that may still be used. Why
+ * is logged where it happened, and never told to the client: it names the
+ * issuer's URLs and what they answered.
+ */
 class KeysUnavailable extends Error {}
 
 /** A token refused by a check of ours, for the reason given. */
@@ -69,6 +73,8 @@ type Keys = ReturnType<typeof createLocalJWKSet>
  */
 class KeySet {
   private keys?: { set: Keys; at: number }
+  // When the last fetch ended, not began: one that hung until its timeout
+  // is not tried again at once.
   private tried = -Infinity
   private fetching?: Promise<void>
   /** Why the last fetch failed; undefined after one that worked. */
@@ -77,39 +83,43 @@ class KeySet {
   constructor(
     private readonly url: URL,
     private readonly logger: Logger,
+    private readonly now: () => number,
   ) {}
 
   /**
-   * The keys to check with: fetched again when older than their age, or
-   * when a token names a key not among them (`unknown`), but never sooner
-   * than the cooldown since the last try, however many tokens ask; kept
-   * past their age while fetching fails, for a day.
+   * The keys to check with. They are fetched again when older than their
+   * age, or when a token names a key not among them (`unknown`), but never
+   * sooner than the cooldown since the last fetch ended, however many
+   * tokens ask; and kept past their age while fetching fails, for a day.
+   * Keys that may still be used are, at once, any fetch going on meanwhile:
+   * only a token naming a key not among them waits for one, so no token,
+   * however made, can hold up the others.
    */
   async lookup(now: number, unknown = false): Promise<Keys> {
-    const fresh = this.keys && now - this.keys.at < KEYS_MAX_AGE
+    const age = this.keys ? now - this.keys.at : Infinity
     const wait = this.keys ? KEYS_COOLDOWN : KEYS_RETRY
-    if ((!fresh || unknown) && now - this.tried >= wait) {
-      this.tried = now
-      this.fetching ??= this.fetch(now).finally(() => {
+    if ((age >= KEYS_MAX_AGE || unknown) && now - this.tried >= wait)
+      this.fetching ??= this.fetch().finally(() => {
+        this.tried = this.now()
         this.fetching = undefined
       })
-    }
+    if (age < KEYS_STALE && !unknown) return this.keys!.set
     await this.fetching
-    // Only after a fetch that failed: one is always tried without keys, and
-    // keys a day old are always past the cooldown.
+    // Only after a fetch that failed: keys that worked are newer than the
+    // cooldown since it, and one is always tried with none.
     if (!this.keys || now - this.keys.at >= KEYS_STALE)
-      throw new KeysUnavailable(this.failure!)
+      throw new KeysUnavailable()
     return this.keys.set
   }
 
-  private async fetch(now: number) {
+  private async fetch() {
     try {
       const answer = await getJson(this.url, 'JWKS')
       if (answer.status !== 200 || !Array.isArray(answer.body?.keys))
         throw new Error(`it answered ${answer.status} without a key set`)
       this.keys = {
         set: createLocalJWKSet(answer.body as unknown as JSONWebKeySet),
-        at: now,
+        at: this.now(),
       }
       this.failure = undefined
     } catch (error) {
@@ -178,21 +188,26 @@ export class JwtVerifier {
     let payload: JWTPayload
     try {
       set = await this.keySet(issuer, now)
-      payload = await this.checked(token, await set.lookup(now), now)
+      payload = await this.checked(token, await set.lookup(now), issuer, now)
     } catch (error) {
       if (error instanceof KeysUnavailable)
-        return unavailable(`the issuer's keys can't be had: ${error.message}`)
+        return unavailable("the issuer's keys can't be had")
       if (!(error instanceof errors.JWKSNoMatchingKey))
         return invalid(said(error))
       // A key not seen yet, as when the issuer rotates: fetched once more.
       try {
-        payload = await this.checked(token, await set!.lookup(now, true), now)
+        payload = await this.checked(
+          token,
+          await set!.lookup(now, true),
+          issuer,
+          now,
+        )
       } catch (again) {
         // The keys found a moment ago are still there: only the fetch for
         // the new one can have failed, and then the key may well be good.
         if (set!.failure !== undefined)
           return unavailable(
-            `the token is signed with a key not yet seen, and the issuer's keys can't be had: ${set!.failure}`,
+            "the token is signed with a key not yet seen, and the issuer's keys can't be had",
           )
         return invalid(said(again))
       }
@@ -217,8 +232,10 @@ export class JwtVerifier {
       let known = this.issuerKeys.get(issuer)
       if (!known || now - known.failedAt >= KEYS_RETRY) {
         const entry = { found: jwksUriOf(issuer), failedAt: Infinity }
+        // From when it failed: a lookup that hung until its timeout is
+        // not tried again at once.
         entry.found.catch(() => {
-          entry.failedAt = now
+          entry.failedAt = this.now()
         })
         this.issuerKeys.set(issuer, (known = entry))
       }
@@ -233,12 +250,12 @@ export class JwtVerifier {
             `Could not find the keys of ${issuer} to check access tokens with: ${failure}`,
           )
         this.told.set(issuer, failure)
-        throw new KeysUnavailable(failure)
+        throw new KeysUnavailable()
       }
     }
     let set = this.keySets.get(url.href)
     if (!set) {
-      set = new KeySet(url, this.logger)
+      set = new KeySet(url, this.logger, this.now)
       this.keySets.set(url.href, set)
     }
     return set
@@ -246,9 +263,19 @@ export class JwtVerifier {
 
   // The token's claims, if its signature and times hold. Its algorithm,
   // issuer and audience were checked before its keys were fetched, on the
-  // very header and claims the signature covers.
-  private async checked(token: string, keys: Keys, now: number) {
+  // very header and claims the signature covers; jose checks them again,
+  // so that nothing rests on that order alone.
+  private async checked(
+    token: string,
+    keys: Keys,
+    issuer: string,
+    now: number,
+  ) {
+    const bare = issuer.replace(/\/$/, '')
     const { payload } = await jwtVerify(token, keys, {
+      algorithms: this.jwt.algorithms,
+      issuer: [bare, `${bare}/`],
+      audience: this.jwt.audiences,
       clockTolerance: this.jwt.clockSkew / 1000,
       requiredClaims: ['exp', 'sub'],
       currentDate: new Date(now),
@@ -285,7 +312,8 @@ export class JwtVerifier {
       auth: {
         principal: {
           id: userId(payload.iss!, payload.sub!),
-          type: 'user',
+          // RFC 9068 §2.2: a token with no user names its client as `sub`.
+          type: payload.sub === payload.client_id ? 'service' : 'user',
           issuer: payload.iss!,
           subject: payload.sub!,
           claims: payload,
@@ -293,6 +321,7 @@ export class JwtVerifier {
         scopes,
         ...(clientId !== undefined && { clientId }),
       },
+      expires: payload.exp! * 1000 + this.jwt.clockSkew,
     }
   }
 }
@@ -326,11 +355,13 @@ async function jwksUriOf(issuer: string): Promise<URL> {
     throw new Error(
       `${issuer} publishes no metadata to find its keys by; set "jwksUrl" in "jwt"`,
     )
-  if (!found.jwksUri)
+  if (found.jwksUri === undefined)
     throw new Error(
       `the metadata of ${issuer} names no jwks_uri; set "jwksUrl" in "jwt"`,
     )
-  return found.jwksUri
+  // Checked here, not by discovery, which signing in to upstream servers
+  // shares and which a jwks_uri it never uses must not break.
+  return oauthUrl(found.jwksUri, 'jwks_uri', new URL(issuer))
 }
 
 // What was wrong, in words that hold nothing of the token's own.

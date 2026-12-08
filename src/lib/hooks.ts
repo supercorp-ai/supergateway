@@ -292,16 +292,25 @@ export class HookedModernChild implements ModernChild {
   }
 }
 
+// Frozen all the way down.
+const frozen = <T>(value: T): T => {
+  if (typeof value === 'object' && value !== null)
+    for (const inner of Object.values(Object.freeze(value))) frozen(inner)
+  return value
+}
+
 const requestOf = (
   req: IncomingMessage,
   auth: InboundAuth | undefined,
 ): HookRequest => ({
   method: req.method!,
   path: req.url!.split('?')[0],
-  // Copies: what a hook does with them never changes the request.
+  // A copy: what a hook does with it never changes the request.
   headers: structuredClone(req.headers),
   remoteAddress: req.socket.remoteAddress,
-  ...(auth && { auth: structuredClone(auth) }),
+  // Who sent it is the gateway's to say: no hook can change it, for the
+  // next hook or for the session it opens.
+  ...(auth && { auth: frozen(structuredClone(auth)) }),
 })
 
 // What a refused request is answered: JSON-RPC, as the gateway's own refusals.
@@ -329,17 +338,16 @@ export function hookedMount(
   // gateway's own: a hook that refuses what has no token would hide it.
   const open = (req: express.Request) =>
     (req.method === 'GET' && healthEndpoints.includes(req.path)) ||
-    ((req.method === 'GET' || req.method === 'OPTIONS') &&
+    (['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
       mount.metadataPaths?.includes(req.path))
   // Whether the request goes on: refused by the request hook, or by a
   // serverProcess hook that failed; otherwise its answer is kept for it.
   const check = async (req: IncomingMessage) => {
-    const auth = await mount.authenticate?.(req)
-    const refusal = await request(requestOf(req, auth))
+    const asked = requestOf(req, await mount.authenticate?.(req))
+    const refusal = await request(asked)
     if (refusal || !serverProcess) return refusal
     try {
-      // Its own copy: what the request hook did to its own is not this one's.
-      const choice = serverProcess(requestOf(req, auth))
+      const choice = serverProcess(asked)
       const client = choice && clientOf(choice)
       if (client) clients.set(req, client)
       return undefined

@@ -189,20 +189,80 @@ for (const stateful of [false, true])
     },
   )
 
-test('a 2026-07-28 request is checked as any other', options, async (t) => {
-  const as = await issuerOf(t, `${BASE}/mcp`)
-  const setup = await started(t, as, {
-    baseUrl: BASE,
-    mcpServers: { files: { ...mock, path: '/', jwt: jwtFor(as) } },
-  })
-  const response = await post(
-    `${setup.url}/mcp`,
-    { jsonrpc: '2.0', id: 1, method: 'server/discover', params: {} },
-    { 'mcp-method': 'server/discover', 'mcp-protocol-version': '2026-07-28' },
-  )
-  assert.equal(response.status, 401)
-  assert.equal(response.headers.get('www-authenticate'), challenge('/mcp'))
-})
+test(
+  'a 2026-07-28 request is checked as any other; its continuation is its user’s',
+  options,
+  async (t) => {
+    const as = await issuerOf(t, `${BASE}/mcp`)
+    const setup = await started(t, as, {
+      baseUrl: BASE,
+      mcpServers: {
+        files: {
+          command: process.execPath,
+          args: ['tests/helpers/signed-continuation-peer.mjs'],
+          path: '/',
+          jwt: jwtFor(as),
+        },
+      },
+    })
+    const call = async (headers: Record<string, string>, more: object = {}) =>
+      post(
+        `${setup.url}/mcp`,
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            _meta: {
+              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+              'io.modelcontextprotocol/clientInfo': {
+                name: 'jwt',
+                version: '1',
+              },
+              'io.modelcontextprotocol/clientCapabilities': { roots: {} },
+            },
+            name: 'roots',
+            arguments: {},
+            ...more,
+          },
+        },
+        {
+          'mcp-protocol-version': '2026-07-28',
+          'mcp-method': 'tools/call',
+          'mcp-name': 'roots',
+          ...headers,
+        },
+      )
+    const refused = await call({})
+    assert.equal(refused.status, 401)
+    assert.equal(refused.headers.get('www-authenticate'), challenge('/mcp'))
+    // With a token: served, and the server asks for more.
+    const alice = bearer(await as.mint({ sub: 'alice' }))
+    const first = await call(alice)
+    assert.equal(first.status, 200)
+    const [asked] = await messagesOf(first)
+    const { requestState } = asked.result
+    assert.equal(typeof requestState, 'string', JSON.stringify(asked))
+    const next = {
+      inputResponses: {
+        locations: { roots: [{ uri: 'file:///scratch', name: 'scratch' }] },
+      },
+      requestState,
+    }
+    // Another user, with a good token of their own, can't take it up.
+    const [stolen] = await messagesOf(
+      await call(bearer(await as.mint({ sub: 'mallory' })), next),
+    )
+    assert.match(
+      stolen.error.message,
+      /Continuation expired or backend unavailable/,
+    )
+    const [own] = await messagesOf(
+      await call(bearer(await as.mint({ sub: 'alice', jti: 'next' })), next),
+    )
+    assert.ok(own.result.content, JSON.stringify(own))
+  },
+)
 
 test(
   'the health endpoint stays open; the body of a request with no token is never read',
@@ -623,6 +683,8 @@ test(
     const as = await issuerOf(t, `${BASE}/mcp`)
     const requests: { path: string; auth?: SupergatewayAuth }[] = []
     const processes: (SupergatewayAuth | undefined)[] = []
+    const tenants: unknown[] = []
+    const changes: string[] = []
     const setup = await started(
       t,
       as,
@@ -635,11 +697,18 @@ test(
       {
         onRequest: (request) => {
           requests.push({ path: request.path, auth: request.auth })
-          // What a hook does with it changes nothing for the gateway.
-          if (request.auth) request.auth.principal.id = 'changed'
+          request.headers['x-tenant'] = 'chosen'
+          // Who sent it is the gateway's to say: no hook can change it.
+          if (request.auth)
+            try {
+              request.auth.principal.id = 'changed'
+            } catch (error) {
+              changes.push((error as Error).name)
+            }
         },
         serverProcess: (request) => {
           processes.push(request.auth)
+          tenants.push(request.headers['x-tenant'])
           return request.auth ? { key: request.auth.principal.id } : undefined
         },
       },
@@ -649,6 +718,7 @@ test(
     await post(`${setup.url}/mcp`, initialize(), { 'x-api-key': 'k' })
     await post(`${setup.url}/mcp`, initialize())
     await fetch(`${setup.url}${WELL_KNOWN}/mcp`)
+    await fetch(`${setup.url}${WELL_KNOWN}/mcp`, { method: 'HEAD' })
     await fetch(`${setup.url}${WELL_KNOWN}`, { method: 'OPTIONS' })
     assert.deepEqual(
       requests.map(({ path }) => path),
@@ -657,9 +727,12 @@ test(
     const [withToken, withKey, without] = requests
     assert.equal(withKey.auth, undefined)
     assert.equal(without.auth, undefined)
-    assert.equal(withToken.auth!.principal.id, 'changed')
-    // serverProcess has its own copy, untouched by what onRequest did.
+    assert.deepEqual(changes, ['TypeError'])
+    // One request for both hooks, as always: serverProcess sees what
+    // onRequest added, and who sent it as the token said.
+    assert.deepEqual(tenants, ['chosen', 'chosen', 'chosen'])
     const told = processes[0]!
+    assert.equal(told, withToken.auth)
     assert.match(told.principal.id, /^user:[0-9a-f]{64}$/)
     assert.deepEqual(
       { ...told, principal: { ...told.principal, id: '', claims: undefined } },
@@ -776,6 +849,12 @@ test(
     const down = await post(`${setup.url}/mcp`, initialize(), bearer(token))
     assert.equal(down.status, 503)
     assert.equal(down.headers.get('retry-after'), '30')
+    // Why is the log's: the client is told nothing of the issuer's URLs.
+    assert.deepEqual((await down.json()).error, {
+      code: -32000,
+      message:
+        "The access token could not be checked: the issuer's keys can't be had",
+    })
     assert.ok(
       setup.lines.some((line) =>
         line.includes(
@@ -783,10 +862,12 @@ test(
         ),
       ),
     )
-    // The retry comes after a few seconds.
+    // The retry comes after a few seconds: waited for with room to spare,
+    // however slow the runner.
     let status = 503
-    for (let i = 0; i < 100 && status === 503; i++) {
-      await delay(100)
+    const until = Date.now() + 45000
+    while (status === 503 && Date.now() < until) {
+      await delay(250)
       const response = await post(
         `${setup.url}/mcp`,
         initialize(),
@@ -796,5 +877,189 @@ test(
       await response.text()
     }
     assert.equal(status, 200)
+  },
+)
+
+test(
+  'the hooks share one request, as always: a header onRequest sets reaches serverProcess',
+  options,
+  async (t) => {
+    const as = await issuerOf(t)
+    const tenants: unknown[] = []
+    const setup = await started(
+      t,
+      as,
+      { mcpServers: { files: { ...mock, path: '/' } } },
+      {
+        onRequest: (request) => {
+          request.headers['x-tenant'] = 'chosen'
+        },
+        serverProcess: (request) => {
+          tenants.push(request.headers['x-tenant'])
+          return undefined
+        },
+      },
+    )
+    const opened = await post(`${setup.url}/mcp`, initialize())
+    assert.equal(opened.status, 200)
+    await opened.text()
+    assert.deepEqual(tenants, ['chosen'])
+  },
+)
+
+test(
+  'CORS: with jwt, a page can read the challenge; without, the headers it always could',
+  options,
+  async (t) => {
+    const as = await issuerOf(t)
+    const page = 'https://app.example'
+    for (const [outputTransport, stateful, path, before] of [
+      ['streamableHttp', false, '/mcp', null],
+      ['streamableHttp', true, '/mcp', 'Mcp-Session-Id'],
+      ['sse', false, '/sse', null],
+      ['ws', false, '/elsewhere', null],
+    ] as const) {
+      const exposed = async (guard: object) => {
+        const setup = await started(t, as, {
+          baseUrl: BASE,
+          outputTransport,
+          stateful,
+          cors: [page],
+          mcpServers: { files: { ...mock, path: '/', ...guard } },
+        })
+        const response = await fetch(`${setup.url}${path}`, {
+          method: outputTransport === 'streamableHttp' ? 'POST' : 'GET',
+          headers: { origin: page },
+        })
+        assert.equal(response.status, 401, outputTransport)
+        await response.text()
+        return response.headers.get('access-control-expose-headers')
+      }
+      assert.equal(
+        await exposed({ jwt: jwtFor(as) }),
+        before ? `${before},WWW-Authenticate` : 'WWW-Authenticate',
+        outputTransport,
+      )
+      assert.equal(await exposed({ apiKey: 'k' }), before, outputTransport)
+    }
+  },
+)
+
+// A token that expires in a few seconds, with no skew to wait out: minted
+// once the gateway is up, so a slow start can't use it up.
+const shortLived = (as: OAuthServer) =>
+  as.mint({ exp: Math.floor(Date.now() / 1000) + 4 })
+
+test(
+  'SSE: the stream ends when the token that opened it expires',
+  options,
+  async (t) => {
+    const as = await issuerOf(t, `${BASE}/sse`)
+    const setup = await started(t, as, {
+      baseUrl: BASE,
+      outputTransport: 'sse',
+      mcpServers: {
+        files: { ...mock, path: '/', jwt: jwtFor(as, { clockSkew: 0 }) },
+      },
+    })
+    const token = await shortLived(as)
+    const controller = new AbortController()
+    t.after(() => controller.abort())
+    const stream = await fetch(`${setup.url}/sse`, {
+      headers: bearer(token),
+      signal: controller.signal,
+    })
+    assert.equal(stream.status, 200)
+    const reader = stream.body!.getReader()
+    let text = ''
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      text += new TextDecoder().decode(value)
+    }
+    assert.match(text, /sessionId=/)
+    assert.ok(Date.now() >= JSON.parse(atob(token.split('.')[1])).exp * 1000)
+    assert.ok(
+      setup.lines.some((line) =>
+        /The access token of session \S+ has expired: closing it/.test(line),
+      ),
+      setup.lines.join('\n'),
+    )
+  },
+)
+
+test(
+  'WebSocket: the connection is closed when the token that opened it expires',
+  options,
+  async (t) => {
+    const as = await issuerOf(t, `${BASE}/message`)
+    const setup = await started(t, as, {
+      baseUrl: BASE,
+      outputTransport: 'ws',
+      mcpServers: {
+        files: { ...mock, path: '/', jwt: jwtFor(as, { clockSkew: 0 }) },
+      },
+    })
+    const token = await shortLived(as)
+    const socket = new WebSocket(`${setup.url.replace('http', 'ws')}/message`, {
+      headers: bearer(token),
+    })
+    t.after(() => socket.close())
+    const [code, reason] = await new Promise<[number, string]>(
+      (resolve, reject) => {
+        socket.on('error', reject)
+        socket.on('close', (closed, why) => resolve([closed, String(why)]))
+      },
+    )
+    assert.deepEqual([code, reason], [1008, 'The access token has expired'])
+    assert.ok(Date.now() >= JSON.parse(atob(token.split('.')[1])).exp * 1000)
+    assert.ok(
+      setup.lines.some((line) =>
+        /The access token of client \S+ has expired: closing its connection/.test(
+          line,
+        ),
+      ),
+      setup.lines.join('\n'),
+    )
+  },
+)
+
+test(
+  'a stateful session checks the token on every request: one expired is refused, a new one goes on',
+  options,
+  async (t) => {
+    const as = await issuerOf(t, `${BASE}/mcp`)
+    const setup = await started(t, as, {
+      baseUrl: BASE,
+      stateful: true,
+      mcpServers: {
+        files: { ...mock, path: '/', jwt: jwtFor(as, { clockSkew: 0 }) },
+      },
+    })
+    const token = await shortLived(as)
+    const endpoint = `${setup.url}/mcp`
+    const opened = await post(endpoint, initialize(), bearer(token))
+    assert.equal(opened.status, 200)
+    const session = { 'mcp-session-id': opened.headers.get('mcp-session-id')! }
+    await opened.text()
+    let late: Response | undefined
+    const until = Date.now() + 45000
+    while (Date.now() < until) {
+      late = await post(endpoint, listTools(), { ...bearer(token), ...session })
+      await late.text()
+      if (late.status !== 200) break
+      await delay(250)
+    }
+    assert.equal(late!.status, 401)
+    assert.match(
+      late!.headers.get('www-authenticate')!,
+      /error_description="the token has expired"/,
+    )
+    const again = await post(endpoint, listTools(), {
+      ...bearer(await as.mint()),
+      ...session,
+    })
+    assert.equal(again.status, 200)
+    assert.ok((await messagesOf(again))[0].result.tools.length > 0)
   },
 )

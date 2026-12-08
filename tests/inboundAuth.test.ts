@@ -6,6 +6,7 @@ import express from 'express'
 import {
   JwtGuard,
   authOf,
+  corsOptionsOf,
   guardedMount,
   inboundJwtOf,
   insecureResource,
@@ -13,6 +14,7 @@ import {
   logJwt,
   metadataDocument,
   metadataPaths,
+  onExpiry,
   requireAuth,
   serveMetadata,
   type InboundAuth,
@@ -23,6 +25,7 @@ import {
 } from '../src/lib/inboundAuth.js'
 import { ASYMMETRIC, CLOCK_SKEW } from '../src/config/jwtSettings.js'
 import { metadataOwners, type Mount } from '../src/lib/serve.js'
+import type { HookRequest } from '../src/lib/hooks.js'
 
 // The `jwt` check around a server, with a verifier the test answers for:
 // how a server's settings resolve, its resource metadata, the challenges,
@@ -58,6 +61,12 @@ const auth: InboundAuth = {
   scopes: ['read'],
   clientId: 'c',
 }
+
+// A verdict letting `auth` in, with an hour to go.
+const letIn = (who: InboundAuth = auth): TokenVerdict => ({
+  auth: who,
+  expires: Date.now() + 3600000,
+})
 
 test('no jwt: nothing to resolve', () => {
   assert.deepEqual(inboundJwtOf({ outputTransport: 'sse' }), {})
@@ -460,7 +469,7 @@ test('keys that can’t be had: 503 with Retry-After and no challenge', async (t
   const { guard } = guarded(jwt, [], {
     refusal: {
       status: 503,
-      reason: "the issuer's keys can't be had: x",
+      reason: "the issuer's keys can't be had",
       retryAfter: 30,
     },
   })
@@ -475,7 +484,7 @@ test('keys that can’t be had: 503 with Retry-After and no challenge', async (t
   assert.deepEqual((await response.json()).error, {
     code: -32000,
     message:
-      "The access token could not be checked: the issuer's keys can't be had: x",
+      "The access token could not be checked: the issuer's keys can't be had",
   })
 })
 
@@ -523,7 +532,7 @@ test('a verifier that fails, or can’t be loaded: 500, never let in', async (t)
 
 test('a token let in: on to the route, which knows who sent it', async (t) => {
   const jwt = jwtAt()
-  const { guard, asked } = guarded(jwt, [], { auth })
+  const { guard, asked } = guarded(jwt, [], letIn())
   const url = await served(t, jwt, guard.require)
   const response = await fetch(`${url}/mcp`, {
     method: 'POST',
@@ -536,7 +545,7 @@ test('a token let in: on to the route, which knows who sent it', async (t) => {
 
 test('an API key or a token: a key is taken first, with no verifier loaded and no principal', async (t) => {
   const jwt = jwtAt()
-  const { guard, asked, loads } = guarded(jwt, ['the-key'], { auth })
+  const { guard, asked, loads } = guarded(jwt, ['the-key'], letIn())
   const url = await served(t, jwt, guard.require)
   for (const headers of [
     { authorization: 'Bearer the-key' },
@@ -561,14 +570,14 @@ test('an API key or a token: a key is taken first, with no verifier loaded and n
 
 test('each request is checked once, however many ask', async () => {
   const jwt = jwtAt()
-  const { guard, asked } = guarded(jwt, [], { auth })
+  const { guard, asked } = guarded(jwt, [], letIn())
   const req = { headers: { authorization: 'Bearer a.b.c' } } as IncomingMessage
   const [a, b, c] = await Promise.all([
     guard.verdict(req),
     guard.authenticate(req),
     guard.verdict(req),
   ])
-  assert.deepEqual(a, { auth })
+  assert.equal((a as { auth: InboundAuth }).auth, auth)
   assert.deepEqual(b, auth)
   assert.equal(a, c)
   assert.equal(asked.length, 1)
@@ -599,7 +608,7 @@ test('a WebSocket upgrade: let in, or refused with the same answer', async () =>
         (...args: unknown[]) => resolve(args),
       ),
     )
-  assert.deepEqual(await upgrade(guarded(jwt, [], { auth }).guard), [true])
+  assert.deepEqual(await upgrade(guarded(jwt, [], letIn()).guard), [true])
   const refused = guarded(jwt, [], {
     refusal: {
       status: 401,
@@ -694,7 +703,7 @@ test('a session is its opener’s: the same principal, in the same partition', a
   })
   const request = async (who?: string) => {
     const req = { headers: {} } as IncomingMessage
-    if (who) await guarded(jwt, [], { auth: as(who) }).guard.verdict(req)
+    if (who) await guarded(jwt, [], letIn(as(who))).guard.verdict(req)
     return req
   }
   const session = {}
@@ -713,14 +722,22 @@ test('a session is its opener’s: the same principal, in the same partition', a
 test('the hooks around a mount: told who, and never shown its metadata', async (t) => {
   const { hookedMount } = await import('../src/lib/hooks.js')
   const jwt = jwtAt()
-  const { guard } = guarded(jwt, [], async () => ({ auth }))
+  const who: InboundAuth = {
+    ...auth,
+    principal: {
+      ...auth.principal,
+      claims: { sub: 'alice', groups: ['a', { b: null }], roles: [] },
+    },
+  }
+  const { guard } = guarded(jwt, [], async () => letIn(who))
   const inner = express()
   serveMetadata(inner, jwt)
   inner.use((_req, res) => {
     res.send('served')
   })
   const seen: { method: string; path: string; auth?: InboundAuth }[] = []
-  const chosen: (InboundAuth | undefined)[] = []
+  const chosen: HookRequest[] = []
+  const tries: string[] = []
   const mount = hookedMount(
     {
       app: inner,
@@ -733,11 +750,29 @@ test('the hooks around a mount: told who, and never shown its metadata', async (
     {
       request: async (request) => {
         seen.push(request)
-        if (request.auth) request.auth.scopes.push('mutated')
+        request.headers['x-chosen'] = 'by the request hook'
+        // Who sent it can't be changed, however deep.
+        if (request.auth)
+          for (const change of [
+            () => (request.auth!.principal.id = 'user:mallory'),
+            () => request.auth!.scopes.push('admin'),
+            () =>
+              ((request.auth!.principal.claims!.groups as string[])[0] = 'x'),
+            () => {
+              ;(
+                (request.auth!.principal.claims!.groups as object[])[1] as {
+                  b: unknown
+                }
+              ).b = 1
+            },
+          ])
+            tries.push(
+              assert.throws(change, TypeError) === undefined ? 'refused' : '',
+            )
         return undefined
       },
       serverProcess: (request) => {
-        chosen.push(request.auth)
+        chosen.push(request)
         return undefined
       },
     },
@@ -748,8 +783,10 @@ test('the hooks around a mount: told who, and never shown its metadata', async (
     ['GET', '/healthz'],
     ['POST', '/healthz'],
     ['GET', `${WELL_KNOWN}/mcp`],
+    ['HEAD', `${WELL_KNOWN}/mcp`],
     ['OPTIONS', `${WELL_KNOWN}/mcp`],
     ['GET', WELL_KNOWN],
+    ['HEAD', WELL_KNOWN],
     ['POST', WELL_KNOWN],
     ['POST', '/mcp'],
   ])
@@ -758,8 +795,56 @@ test('the hooks around a mount: told who, and never shown its metadata', async (
     seen.map(({ method, path }) => `${method} ${path}`),
     ['POST /healthz', `POST ${WELL_KNOWN}`, 'POST /mcp'],
   )
-  assert.deepEqual(seen[2].auth?.scopes, ['read', 'mutated'])
-  // The serverProcess hook's copy is its own; the guard's is untouched.
-  assert.deepEqual(chosen[2], auth)
-  assert.deepEqual(auth.scopes, ['read'])
+  assert.deepEqual(tries, Array(12).fill('refused'))
+  // One request for both hooks, as always: what the request hook added
+  // reaches the serverProcess hook; who sent it is as the token said.
+  assert.equal(chosen[2], seen[2])
+  assert.equal(chosen[2].headers['x-chosen'], 'by the request hook')
+  assert.deepEqual(chosen[2].auth, who)
+  assert.notEqual(chosen[2].auth, who)
+})
+
+test('a token’s connection ends when the token expires, the skew past; never without one', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000000 })
+  const jwt = jwtAt()
+  const ended: string[] = []
+  const opened = async (expires: number, name: string) => {
+    const req = { headers: {} } as IncomingMessage
+    await guarded(jwt, [], { auth, expires }).guard.verdict(req)
+    return onExpiry(req, () => ended.push(name))
+  }
+  await opened(1000000 + 5000, 'soon')
+  const cancel = await opened(1000000 + 5000, 'cancelled')
+  // Past setTimeout's longest wait, which would otherwise fire at once.
+  await opened(1000000 + 2 ** 31 + 5000, 'late')
+  // No token, as with an API key: nothing.
+  onExpiry({}, () => ended.push('no token'))
+  cancel()
+  t.mock.timers.tick(4999)
+  assert.deepEqual(ended, [])
+  t.mock.timers.tick(1)
+  assert.deepEqual(ended, ['soon'])
+  t.mock.timers.tick(2 ** 31 - 1)
+  assert.deepEqual(ended, ['soon'])
+  t.mock.timers.tick(5000)
+  assert.deepEqual(ended, ['soon', 'late'])
+  t.mock.timers.tick(2 ** 31)
+  assert.deepEqual(ended, ['soon', 'late'])
+})
+
+test('CORS: with jwt, a browser client may read the challenge; without, as always', () => {
+  const origin = ['https://app.example']
+  assert.deepEqual(corsOptionsOf(origin, [], undefined), { origin })
+  assert.deepEqual(corsOptionsOf(origin, ['Mcp-Session-Id'], undefined), {
+    origin,
+    exposedHeaders: ['Mcp-Session-Id'],
+  })
+  assert.deepEqual(corsOptionsOf(origin, [], jwtAt()), {
+    origin,
+    exposedHeaders: ['WWW-Authenticate'],
+  })
+  assert.deepEqual(corsOptionsOf(origin, ['Mcp-Session-Id'], jwtAt()), {
+    origin,
+    exposedHeaders: ['Mcp-Session-Id', 'WWW-Authenticate'],
+  })
 })

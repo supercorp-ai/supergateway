@@ -35,8 +35,10 @@ import bodyParser from 'body-parser'
 import { setResponseHeaders } from '../lib/headers.js'
 import {
   type InboundJwt,
+  corsOptionsOf,
   guardedMount,
   jwtGuardOf,
+  onExpiry,
   requireAuth,
   serveMetadata,
 } from '../lib/inboundAuth.js'
@@ -166,7 +168,7 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
   })
 
   if (corsOrigin) {
-    app.use(cors({ origin: corsOrigin }))
+    app.use(cors(corsOptionsOf(corsOrigin, [], jwt)))
   }
 
   app.use((req, res, next) => {
@@ -251,7 +253,7 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
       return
     }
     const { sseTransport, sessionServer } = opened
-    new SseSession(
+    const session = new SseSession(
       sessions,
       sseTransport,
       sessionServer,
@@ -267,6 +269,11 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
       ),
       handoff,
       logger,
+    )
+    // The stream outlives the request that opened it, but not its token.
+    res.on(
+      'close',
+      onExpiry(req, () => session.expire()),
     )
   })
 

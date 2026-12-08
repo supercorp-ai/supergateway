@@ -74,6 +74,11 @@ export interface OAuthServerOptions {
   jwt?: { audience?: string; subject?: string }
   /** Answers `/jwks` gives before answering properly (as tokenFailures). */
   jwksFailures?: Array<{ status?: number; body?: unknown; hang?: boolean }>
+  /**
+   * Holds the answer to a request for a path until what it gives settles
+   * (read each time): an answer that takes as long as the test says.
+   */
+  hold?: (path: string) => Promise<unknown> | undefined
 }
 
 /** A signing key the server has: its id, and both halves. */
@@ -338,6 +343,7 @@ export async function startOAuthServer(
       body,
     })
     const at = url.pathname
+    await options.hold?.(at)
     if (options.awayFrom?.includes(at)) {
       res.writeHead(302, { location: 'https://elsewhere.example/login' })
       return res.end()

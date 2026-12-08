@@ -11,6 +11,7 @@ import type {
   ChildOwner,
 } from '../lib/childHandoff.js'
 import type { Logger } from '../types.js'
+import { onExpiry } from '../lib/inboundAuth.js'
 import { spawn } from 'child_process'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 
@@ -23,6 +24,8 @@ import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
  */
 export class WsConnections {
   private readonly connections = new Map<string, ConnectionChild>()
+  // What cancels each connection's ending when its access token expires.
+  private readonly expiries = new Map<string, () => void>()
   // Assigned as soon as the transport exists: it is built with this object's
   // handlers, and calls none of them before it starts.
   transport!: WebSocketServerTransport
@@ -44,7 +47,7 @@ export class WsConnections {
    * A new connection: past `maxSessions`, or past the processes its settings
    * allow, closed with 1013 (try again later); otherwise given its child.
    */
-  open(clientId: string, request?: object) {
+  open(clientId: string, request: object) {
     this.logger.info(`New WebSocket connection: ${clientId}`)
     const { maxSessions } = this.limits
     if (maxSessions !== undefined && this.connections.size >= maxSessions) {
@@ -65,7 +68,7 @@ export class WsConnections {
       this.transport.disconnect(clientId, (error as Error).message, 1013)
       return
     }
-    this.start(clientId, admission, source)
+    this.start(clientId, admission, source, request)
   }
 
   /**
@@ -76,6 +79,7 @@ export class WsConnections {
     clientId: string,
     admission: Admission | undefined,
     source: ServerSource,
+    request: object,
   ) {
     let server: StartPeer
     try {
@@ -107,6 +111,22 @@ export class WsConnections {
       `Client ${clientId}`,
     )
     this.connections.set(clientId, connection)
+    this.expiries.set(
+      clientId,
+      onExpiry(request, () => {
+        this.logger.info(
+          `The access token of client ${clientId} has expired: closing its connection`,
+        )
+        // Ending it cancels this, so it is still open. 1008, policy: not a
+        // failure, and the client may come back with a new token.
+        this.stop(clientId, this.connections.get(clientId)!, false)
+        this.transport.disconnect(
+          clientId,
+          'The access token has expired',
+          1008,
+        )
+      }),
+    )
   }
 
   /** Where a connection's child delivers what it says, and how it ends. */
@@ -167,8 +187,19 @@ export class WsConnections {
   end(clientId: string, reason: string, clientLeft = false) {
     const connection = this.connections.get(clientId)
     if (!connection) return
-    this.connections.delete(clientId)
-    connection.end(clientLeft)
+    this.stop(clientId, connection, clientLeft)
     this.transport.disconnect(clientId, reason)
+  }
+
+  // A connection forgotten, its child stopped or handed on.
+  private stop(
+    clientId: string,
+    connection: ConnectionChild,
+    clientLeft: boolean,
+  ) {
+    this.connections.delete(clientId)
+    this.expiries.get(clientId)!()
+    this.expiries.delete(clientId)
+    connection.end(clientLeft)
   }
 }

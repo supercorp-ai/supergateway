@@ -13,8 +13,12 @@ export interface AuthServer {
   registrationEndpoint?: URL
   deviceAuthorizationEndpoint?: URL
   revocationEndpoint?: URL
-  /** Its signing keys (JWKS), which tokens it issues are checked against. */
-  jwksUri?: URL
+  /**
+   * Its signing keys (JWKS), which tokens it issues are checked against: as
+   * the metadata says it, unchecked. Only a `jwt` server's check uses it,
+   * and checks it then, so that one never used can't break signing in.
+   */
+  jwksUri?: unknown
   codeChallengeMethods: string[]
   scopesSupported?: string[]
   authMethods?: string[]
@@ -293,7 +297,7 @@ function describe(
     registrationEndpoint: endpoint('registration_endpoint'),
     deviceAuthorizationEndpoint: endpoint('device_authorization_endpoint'),
     revocationEndpoint: endpoint('revocation_endpoint'),
-    jwksUri: endpoint('jwks_uri'),
+    jwksUri: body.jwks_uri,
     codeChallengeMethods: strings(body.code_challenge_methods_supported) ?? [],
     scopesSupported: strings(body.scopes_supported),
     authMethods: strings(body.token_endpoint_auth_methods_supported),

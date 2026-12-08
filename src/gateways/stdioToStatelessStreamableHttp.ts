@@ -120,6 +120,7 @@ export function stdioToStatelessStreamableHttpMount(
   const app = streamableHttpApp(express, cors, {
     headers,
     corsOrigin,
+    exposedHeaders: [],
     healthEndpoints,
     health,
     apiKeys,

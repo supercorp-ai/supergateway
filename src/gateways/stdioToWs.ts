@@ -26,6 +26,7 @@ import express from 'express'
 import { spawn } from 'child_process'
 import {
   type InboundJwt,
+  corsOptionsOf,
   guardedMount,
   jwtGuardOf,
   requireAuth,
@@ -133,7 +134,7 @@ export function stdioToWsMount(
   serveMetadata(app, jwt)
 
   if (corsOrigin) {
-    app.use(cors({ origin: corsOrigin }))
+    app.use(cors(corsOptionsOf(corsOrigin, [], jwt)))
   }
 
   // With no process-wide child, the gateway alone is up, or, with

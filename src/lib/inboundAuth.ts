@@ -1,6 +1,7 @@
 import type { IncomingMessage } from 'node:http'
 import type { Express, RequestHandler } from 'express'
 import type { VerifyClientCallbackAsync } from 'ws'
+import type { CorsOptions } from 'cors'
 import {
   ASYMMETRIC,
   CLOCK_SKEW,
@@ -225,7 +226,13 @@ export interface Refusal {
 }
 
 /** What checking a request's token found. */
-export type TokenVerdict = { auth: InboundAuth } | { refusal: Refusal }
+export type TokenVerdict =
+  | {
+      auth: InboundAuth
+      /** When the token stops being taken (its `exp`, the skew past), in ms. */
+      expires: number
+    }
+  | { refusal: Refusal }
 
 /** What checking a request found: an API key, a token, or why neither. */
 export type Verdict = TokenVerdict | { key: true }
@@ -235,12 +242,55 @@ export interface TokenVerifier {
   verify(authorization: string | undefined): Promise<TokenVerdict>
 }
 
-// Requests a token let in, and who sent them: for the hooks, and for
-// keeping each session to the one who opened it.
-const authenticated = new WeakMap<object, InboundAuth>()
+// Requests a token let in, who sent them and until when: for the hooks,
+// for keeping each session to the one who opened it, and for ending a
+// connection when its token expires.
+const authenticated = new WeakMap<
+  object,
+  { auth: InboundAuth; expires: number }
+>()
 
 /** Who a request is from, if a token let it in. */
-export const authOf = (request: object) => authenticated.get(request)
+export const authOf = (request: object) => authenticated.get(request)?.auth
+
+// The longest wait setTimeout takes (about 24.8 days); past it, it fires at
+// once.
+const LONGEST_WAIT = 2 ** 31 - 1
+
+/**
+ * Calls `expired` when the token `request` was let in with expires: a
+ * connection that outlives the request that opened it (a WebSocket, an SSE
+ * stream) must not outlive its token, which every later request would be
+ * refused with. Never, for a request no token let in. Returns what cancels
+ * it, for a connection that ends first.
+ */
+export function onExpiry(request: object, expired: () => void) {
+  const until = authenticated.get(request)?.expires
+  if (until === undefined) return () => {}
+  let timer: ReturnType<typeof setTimeout>
+  const wait = () => {
+    const left = until - Date.now()
+    timer = setTimeout(
+      left > LONGEST_WAIT ? wait : expired,
+      Math.min(left, LONGEST_WAIT),
+    )
+  }
+  wait()
+  return () => clearTimeout(timer)
+}
+
+/**
+ * A server's CORS options: with `jwt`, a browser client may read the
+ * challenge too, which says where to get a token; without, as always.
+ */
+export const corsOptionsOf = (
+  origin: CorsOptions['origin'],
+  exposed: string[],
+  jwt: InboundJwt | undefined,
+): CorsOptions => {
+  const exposedHeaders = jwt ? [...exposed, 'WWW-Authenticate'] : exposed
+  return exposedHeaders.length ? { origin, exposedHeaders } : { origin }
+}
 
 /**
  * A server's check, shared by its routes, its WebSocket upgrades and the
@@ -292,7 +342,7 @@ export class JwtGuard {
         refusal: { status: 500, reason: 'the token could not be checked' },
       }
     }
-    if ('auth' in verdict) authenticated.set(req, verdict.auth)
+    if ('auth' in verdict) authenticated.set(req, verdict)
     return verdict
   }
 

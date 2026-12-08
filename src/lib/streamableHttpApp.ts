@@ -4,7 +4,12 @@ import type { Logger } from '../types.js'
 import { escapeSseJsonSeparators } from './escapeSseJsonSeparators.js'
 import { setResponseHeaders } from './headers.js'
 import { jsonBodyErrors } from './jsonBodyErrors.js'
-import { type JwtGuard, requireAuth, serveMetadata } from './inboundAuth.js'
+import {
+  type JwtGuard,
+  corsOptionsOf,
+  requireAuth,
+  serveMetadata,
+} from './inboundAuth.js'
 import { refuseRebinding } from './browserGuard.js'
 import { healthHandler, type ServerHealth } from './serverHealth.js'
 
@@ -33,7 +38,7 @@ export function streamableHttpApp(
     headers: Record<string, string>
     corsOrigin: CorsOptions['origin']
     /** Response headers a browser client may read, such as the session id. */
-    exposedHeaders?: string[]
+    exposedHeaders: string[]
     healthEndpoints: string[]
     /** The server the health endpoints check, if not the gateway alone. */
     health?: ServerHealth
@@ -66,13 +71,7 @@ export function streamableHttpApp(
   if (!guarded) app.use(parseJson)
 
   if (corsOrigin)
-    app.use(
-      cors(
-        exposedHeaders
-          ? { origin: corsOrigin, exposedHeaders }
-          : { origin: corsOrigin },
-      ),
-    )
+    app.use(cors(corsOptionsOf(corsOrigin, exposedHeaders, guard?.jwt)))
 
   for (const ep of healthEndpoints) app.get(ep, healthHandler(health))
 

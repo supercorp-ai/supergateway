@@ -423,27 +423,39 @@ test('settings that cannot work together are problems once the top level’s and
   assert.deepEqual(said({ tokenEndpointAuthMethod: 'private_key_jwt' }), [
     '"tokenEndpointAuthMethod": "private_key_jwt" needs clientPrivateKey or clientPrivateKeyFile',
   ])
-  // A metadata document names a public client.
-  assert.deepEqual(
-    said({
-      clientId: 'c',
-      clientPrivateKey: key,
-      clientMetadataUrl: 'https://c.example/id',
-    }),
-    ['clientMetadataUrl names a public client, which has no secret or key'],
-  )
-  // Any client credential, each refused the same way.
+  // A metadata document names a public client: with no client registered
+  // in advance, it is the one used, and any client credential is refused
+  // the same way.
   for (const credential of [
     { clientSecret: 's' },
     { clientSecretFile: 's' },
-    { clientId: 'c', clientPrivateKeyFile: 'k' },
+    { clientPrivateKeyFile: 'k' },
   ])
-    assert.deepEqual(
-      said({ ...credential, clientMetadataUrl: 'https://c.example/id' }),
-      ['clientMetadataUrl names a public client, which has no secret or key'],
+    assert.ok(
+      said({
+        ...credential,
+        clientMetadataUrl: 'https://c.example/id',
+      }).includes(
+        'clientMetadataUrl names a public client, which has no secret or key',
+      ),
       JSON.stringify(credential),
     )
   assert.deepEqual(said({ clientMetadataUrl: 'https://c.example/id' }), [])
+  // A client registered in advance comes first: the document is not used.
+  for (const credential of [
+    { clientSecret: 's' },
+    { clientSecretFile: 's' },
+    { clientPrivateKey: key },
+  ])
+    assert.deepEqual(
+      said({
+        clientId: 'c',
+        ...credential,
+        clientMetadataUrl: 'https://c.example/id',
+      }),
+      [],
+      JSON.stringify(credential),
+    )
   const cimd = [
     '"registration": "cimd" signs in as a public client, which has no secret or key',
   ]
@@ -534,7 +546,9 @@ test('settings that cannot work together are problems once the top level’s and
   for (const [top, own, said] of [
     [metadataUrl, { clientSecret: 's' }, [publicClient]],
     [metadataUrl, { clientSecretFile: 's' }, [publicClient]],
-    [metadataUrl, { clientId: 'c', clientPrivateKeyFile: 'k' }, [publicClient]],
+    // An entry's own confidential client, beside a default document.
+    [metadataUrl, { clientId: 'c', clientSecret: 's' }, []],
+    [metadataUrl, { clientId: 'c', clientPrivateKeyFile: 'k' }, []],
     [
       { clientSecretFile: 's' },
       metadataUrl,

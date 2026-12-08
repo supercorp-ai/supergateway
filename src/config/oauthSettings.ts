@@ -235,8 +235,14 @@ export function conflicts(s: OAuthSettings): string[] {
       '"tokenEndpointAuthMethod": "private_key_jwt" needs clientPrivateKey or clientPrivateKeyFile',
     )
   // A metadata document names a public client (CIMD has no secrets),
-  // whichever level each was set at.
-  if ((key || secret) && s.clientMetadataUrl !== undefined)
+  // whichever level each was set at. Only if it is the one used: a client
+  // registered in advance (clientId) comes first, so a default document at
+  // the top level leaves an entry's own confidential client alone.
+  if (
+    (key || secret) &&
+    s.clientMetadataUrl !== undefined &&
+    s.clientId === undefined
+  )
     problems.push(
       'clientMetadataUrl names a public client, which has no secret or key',
     )

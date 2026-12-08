@@ -1287,6 +1287,7 @@ test('a logout stopped while it asks the server fails, and keeps the login', asy
   assert.equal(out.said(), 'Error: Caught SIGINT\n')
   assert.ok(await setup.storage.read(record))
   // Stopped before it began: the same.
+  const asked = silent.methods.length
   const early = run(['logout', silent.url], {
     env,
     signal: AbortSignal.abort(new Error('Caught SIGTERM')),
@@ -1294,28 +1295,36 @@ test('a logout stopped while it asks the server fails, and keeps the login', asy
   assert.equal(await early.code, EXIT.failed, early.said())
   assert.equal(early.said(), 'Error: Caught SIGTERM\n')
   assert.ok(await setup.storage.read(record))
+  // Nothing was sent.
+  await delay(100)
+  assert.equal(silent.methods.length, asked)
 })
 
 test('a server that does not answer in time is unreachable: logout removes its logins, unrevoked', async (t) => {
   const setup = await setUp(t)
   const silent = await answering(t)
   const record = await keptFor(setup, silent.url)
+  const started = Date.now()
   const out = run(['logout', silent.url], {
     env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
     requestTimeout: 200,
   })
   assert.equal(await out.code, EXIT.done, out.said())
+  // Ended by its own deadline, not by the server giving up.
+  assert.ok(Date.now() - started < 5000, `${Date.now() - started} ms`)
   assert.match(
     out.said(),
     /^Warning: Could not reach http:\/\/127\.0\.0\.1:\d+\/mcp: it did not answer within 200 ms: the logins kept for \S+ are removed without being revoked\n/,
   )
   assert.equal(await setup.storage.read(record), undefined)
   // A login, the same: try again later.
+  const loginStarted = Date.now()
   const login = run(['login', silent.url], {
     env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
     requestTimeout: 200,
   })
   assert.equal(await login.code, EXIT.tryLater, login.said())
+  assert.ok(Date.now() - loginStarted < 5000)
 })
 
 test('a server that answers only "not now" (5xx, 429) exits 75 and keeps the login, out or in', async (t) => {
@@ -1474,9 +1483,11 @@ test('a grant is revoked and removed under its lock: a refresh under way is wait
   const heldAgain = new Promise<void>((resolve) => (again = resolve))
   let holdingAgain!: () => void
   const takenAgain = new Promise<void>((resolve) => (holdingAgain = resolve))
+  // This one is logged out elsewhere meanwhile.
   const refreshAgain = other.lock(gone, async () => {
     holdingAgain()
     await heldAgain
+    await other.discard(gone)
   })
   await takenAgain
   const prune = run(['logout', '--prune', '--config', setup.config])
@@ -1488,4 +1499,38 @@ test('a grant is revoked and removed under its lock: a refresh under way is wait
   await refreshAgain
   assert.equal(await prune.code, EXIT.done, prune.said())
   assert.equal(await setup.storage.read(gone), undefined)
+  // Removed by the other, so not by this one.
+  assert.equal(prune.said(), 'Nothing to remove\n')
+})
+
+test('logout revokes as the client configured, with its secret, when the grant is that client’s', async (t) => {
+  const setup = await setUp(t)
+  writeFileSync(
+    setup.config,
+    JSON.stringify({
+      tokenDir: setup.tokens,
+      mcpServers: {
+        remote: {
+          url: `${setup.mcp.origin}/mcp`,
+          type: 'streamableHttp',
+          oauth: {
+            grant: 'client_credentials',
+            issuer: setup.as.issuer,
+            clientId: 'svc',
+            clientSecret: 's3cret',
+          },
+        },
+      },
+    }),
+  )
+  const login = run(['login', 'remote', '--config', setup.config])
+  assert.equal(await login.code, EXIT.done, login.said())
+  const out = run(['logout', 'remote', '--config', setup.config])
+  assert.equal(await out.code, EXIT.done, out.said())
+  // The server takes tokens back only from the client, authenticated.
+  assert.equal(out.said(), 'Logged out of remote\n')
+  assert.deepEqual(
+    setup.as.revocations.map((one) => one.client),
+    ['svc'],
+  )
 })

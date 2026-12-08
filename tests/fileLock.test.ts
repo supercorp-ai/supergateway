@@ -1,6 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { getEventListeners } from 'node:events'
 import {
   existsSync,
   mkdirSync,
@@ -396,5 +397,101 @@ test('renewing a lock that is gone is not an error', async (t) => {
   )
   assert.equal(result, true)
   assert.deepEqual(failures, [])
+  assert.equal(existsSync(lock), false)
+})
+
+test('a wait for a lock held elsewhere stops when its signal aborts, with its reason, nothing run', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  foreign(lock)
+  let ran = false
+  const stop = new AbortController()
+  const started = Date.now()
+  // Between looks: a look is a second away, and the limit not much later.
+  const waiting = withFileLock(lock, async () => (ran = true), {
+    wait: 1500,
+    poll: 1000,
+    lease: 60000,
+    signal: stop.signal,
+  })
+  await delay(100)
+  const stopped = new Error('Caught SIGINT')
+  stop.abort(stopped)
+  await assert.rejects(waiting, (error) => error === stopped)
+  assert.ok(Date.now() - started < 900, `${Date.now() - started} ms`)
+  assert.equal(ran, false)
+  assert.deepEqual(ownerOf(lock), { id: 'other', beat: 0 })
+  // Stopped before the call: nothing is made, and nothing run.
+  const free = join(directory(t), 'free.lock')
+  await assert.rejects(
+    withFileLock(free, async () => (ran = true), {
+      signal: AbortSignal.abort(stopped),
+    }),
+    (error) => error === stopped,
+  )
+  assert.equal(ran, false)
+  assert.equal(existsSync(free), false)
+})
+
+test('a caller stopped while it waits its turn in this process leaves at once, and the next still waits for the one holding it', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  const events: string[] = []
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  let holding!: () => void
+  const taken = new Promise<void>((resolve) => (holding = resolve))
+  const first = withFileLock(lock, async () => {
+    holding()
+    await held
+    events.push('first out')
+  })
+  await taken
+  const stop = new AbortController()
+  const stopped = withFileLock(lock, async () => events.push('stopped in'), {
+    signal: stop.signal,
+  })
+  // Queued behind the first, not polling the file beside it: so it is not
+  // refused once its own short wait is up, as a poller would be.
+  const next = withFileLock(lock, async () => events.push('next in'), {
+    wait: 50,
+    poll: 10,
+  })
+  stop.abort(new Error('Caught SIGINT'))
+  // At once, while the first still holds it.
+  const left = await Promise.race([
+    stopped.then(
+      () => 'ran',
+      (error: Error) => error.message,
+    ),
+    delay(2000).then(() => 'still waiting'),
+  ])
+  await delay(100)
+  // The next has not run beside the first.
+  const before = [...events]
+  release()
+  assert.equal(left, 'Caught SIGINT')
+  assert.deepEqual(before, [])
+  await Promise.all([first, next])
+  assert.deepEqual(events, ['first out', 'next in'])
+  // A signal never raised is let go of once the turn comes: it holds no
+  // listener after.
+  const kept = new AbortController()
+  const holder = withFileLock(lock, () => delay(20))
+  await withFileLock(lock, async () => {}, { signal: kept.signal })
+  await holder
+  assert.equal(getEventListeners(kept.signal, 'abort').length, 0)
+  // Holding is not stopped: only the wait is.
+  const late = new AbortController()
+  assert.equal(
+    await withFileLock(
+      lock,
+      async () => {
+        late.abort(new Error('Caught SIGINT'))
+        await delay(20)
+        return 'done'
+      },
+      { signal: late.signal },
+    ),
+    'done',
+  )
   assert.equal(existsSync(lock), false)
 })

@@ -498,10 +498,12 @@ test('metadata that cannot be reached fails the request as a server that cannot 
     2,
   )
   // Down for now: nothing to mend. But the server asked, and nothing is
-  // kept for it: nobody is signed in, reachable or not.
+  // kept for it: nobody is signed in, reachable or not. The resource its
+  // metadata named is known.
   assert.deepEqual(setup.auth.status(), {
     state: 'loginRequired',
     reason: 'notLoggedIn',
+    resource: setup.as.resource,
   })
   // What is kept decides: another server's grant, a client's of its own,
   // or a login under way, is not one; one under the resource its metadata
@@ -512,7 +514,9 @@ test('metadata that cannot be reached fails the request as a server that cannot 
     clientId: 'gw',
     issuedAt: Date.now(),
   }
-  for (const [records, state] of [
+  const down = { authServerMetadataUrl: 'http://127.0.0.1:1/nothing' }
+  const svc = { ...down, grant: 'client_credentials', clientId: 'svc' }
+  for (const [records, state, settings] of [
     [
       [
         { kind: 'grant', resource: '/other' },
@@ -520,12 +524,22 @@ test('metadata that cannot be reached fails the request as a server that cannot 
         { kind: 'pending', resource: '' },
       ],
       { state: 'loginRequired', reason: 'notLoggedIn' },
+      down,
     ],
-    [[{ kind: 'grant', resource: '' }], { state: 'none' }],
+    [[{ kind: 'grant', resource: '' }], { state: 'none' }, down],
+    // A client that is its own account: only its own client's.
+    [
+      [{ kind: 'grant', resource: '' }],
+      { state: 'loginRequired', reason: 'notLoggedIn' },
+      svc,
+    ],
+    [
+      [{ kind: 'grant', resource: '', clientId: 'svc' }],
+      { state: 'none' },
+      svc,
+    ],
   ] as const) {
-    const kept = await setUp(t, {
-      settings: { authServerMetadataUrl: 'http://127.0.0.1:1/nothing' },
-    })
+    const kept = await setUp(t, { settings })
     const origin = new URL(kept.as.resource).origin
     for (const { kind, resource, ...more } of records)
       await kept.storage.write(
@@ -542,7 +556,11 @@ test('metadata that cannot be reached fails the request as a server that cannot 
         0,
       )
     await assert.rejects(kept.fetch(kept.as.resource), unreachable)
-    assert.deepEqual(kept.auth.status(), state, JSON.stringify(records))
+    assert.deepEqual(
+      kept.auth.status(),
+      { ...state, resource: kept.as.resource },
+      JSON.stringify(records),
+    )
   }
 })
 
@@ -1529,7 +1547,7 @@ test('a token in use is never authorized with a reason: a check told more scope 
   assert.equal(setup.auth.status().reason, undefined)
 })
 
-test('signing out reads and removes a grant under its lock, and revokes what it removed once the lock is let go', async (t) => {
+test('signing out reads and removes a grant under its lock, and revokes every login it read once the lock is let go', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'sign-out-'))
   t.after(() => {
     try {
@@ -1547,42 +1565,82 @@ test('signing out reads and removes a grant under its lock, and revokes what it 
       resource: 'https://r.example/mcp',
     },
   }
-  const grant = (token: string): GrantValue => ({
+  const grant = (token: string, loggedInAt = 1): GrantValue => ({
     accessToken: token,
     tokenType: 'Bearer',
     clientId: 'gw',
     issuedAt: Date.now(),
+    loggedInAt,
   })
-  const first = await storage.write(record, grant('at-1'), 0)
-  // A refresh by a holder that slept through its lease lands between the
-  // read and the removal: the removal's fence fails, and what it wrote is
-  // what goes, and is revoked.
+  // What lands between signOut's first read and its removal: no login
+  // takes the grant's lock, so the removal's fence is what catches it.
   const read = storage.read.bind(storage)
-  let reads = 0
-  storage.read = async (one) => {
-    const stored = await read(one)
-    if (reads++ === 0) await storage.write(record, grant('at-2'), first)
-    return stored
+  const between = (land: () => Promise<unknown>) => {
+    let reads = 0
+    storage.read = async (one) => {
+      const stored = await read(one)
+      if (reads++ === 0) await land()
+      return stored
+    }
   }
   const revoked: string[] = []
-  const out = await signOut(storage, record, async (value) => {
+  const revoking = async (value: GrantValue) => {
     revoked.push(value.accessToken)
-    // Let go by now: a gateway refreshing is not held up, and finds it gone.
-    assert.equal(
-      await storage.lock(record, async () => storage.read(record)),
-      undefined,
-    )
+    // Let go by now: a gateway refreshing is not held up.
+    await storage.lock(record, async () => storage.read(record))
     return []
-  })
+  }
+  // A refresh of the same login, by a holder that slept through its lease:
+  // removed too, and both the tokens read are revoked.
+  const first = await storage.write(record, grant('at-1'), 0)
+  between(() => storage.write(record, grant('at-2'), first))
+  const out = await signOut(storage, record, revoking)
   storage.read = read
   assert.deepEqual(out, { removed: true, warnings: [] })
-  assert.deepEqual(revoked, ['at-2'])
+  assert.deepEqual(revoked, ['at-1', 'at-2'])
   // A writer still acting on what it read before is fenced off: the grant
   // stays gone.
   await assert.rejects(
     storage.write(record, grant('at-3'), first + 1),
     OAuthConflictError,
   )
+  assert.equal(await storage.read(record), undefined)
+  // A new login, finished between the read and the removal: the user's
+  // latest word, kept, and said; the one it replaced is still revoked.
+  revoked.length = 0
+  const old = await storage.write(record, grant('OLD', 1), 0)
+  between(() => storage.write(record, grant('FRESH', 2), old))
+  assert.deepEqual(await signOut(storage, record, revoking), {
+    removed: true,
+    warnings: [
+      'A login at https://as.example for https://r.example/mcp finished meanwhile: it is kept, and the one before it removed',
+    ],
+  })
+  storage.read = read
+  assert.deepEqual(revoked, ['OLD'])
+  assert.equal(
+    ((await storage.read(record))?.value as GrantValue).accessToken,
+    'FRESH',
+  )
+  // The same login finished before the read: it is the one read, removed
+  // and revoked.
+  revoked.length = 0
+  assert.deepEqual(await signOut(storage, record, revoking), {
+    removed: true,
+    warnings: [],
+  })
+  assert.deepEqual(revoked, ['FRESH'])
+  // Removed by another between the read and the removal: gone all the
+  // same, and what was read is revoked.
+  revoked.length = 0
+  await storage.write(record, grant('at-5'), 0)
+  between(() => storage.discard(record))
+  assert.deepEqual(await signOut(storage, record, revoking), {
+    removed: true,
+    warnings: [],
+  })
+  storage.read = read
+  assert.deepEqual(revoked, ['at-5'])
   assert.equal(await storage.read(record), undefined)
   // Written over at every try: it gives up, after five.
   const busy: OAuthRecord = {

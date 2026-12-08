@@ -599,10 +599,16 @@ export class UpstreamAuth {
       found = await this.foundFor(how)
     } catch (error) {
       if (how.signal?.aborted) throw error
+      const resource = this.resource ?? withoutQuery(this.options.url)
+      const removed = await this.removeKept(resource, how.signal)
+      const why = (error as Error).message
+      const where = redactUrl(new URL(resource))
       return {
-        removed: await this.removeKept(),
+        removed,
         warnings: [
-          `${(error as Error).message}: the logins kept for ${redactUrl(this.options.url)} are removed without being revoked`,
+          removed
+            ? `${why}: the logins kept for ${where} are removed without being revoked`
+            : `${why}: no login is kept for ${where}; any kept for this server under another resource stays: log out again once it can be asked, or take it out of the config file and run supergateway logout --prune --config file --tokenDir dir`,
         ],
       }
     }
@@ -611,11 +617,16 @@ export class UpstreamAuth {
     const warnings: string[] = []
     let removed = 0
     for (const one of [record, { ...record, kind: 'pending' as const }]) {
-      const out = await signOut(this.storage, one, async (grant) => {
-        // A key that cannot be read only stops the revoke.
-        if (settings instanceof Error) throw settings
-        return revokeGrant(found.authServer, grant, settings, this.storage)
-      })
+      const out = await signOut(
+        this.storage,
+        one,
+        async (grant) => {
+          // A key that cannot be read only stops the revoke.
+          if (settings instanceof Error) throw settings
+          return revokeGrant(found.authServer, grant, settings, this.storage)
+        },
+        how.signal,
+      )
       warnings.push(...out.warnings)
       if (out.removed) removed++
     }
@@ -635,13 +646,13 @@ export class UpstreamAuth {
     )
   }
 
-  // The logins kept for this server, found without asking anyone: those a
-  // gateway would key by its URL alone (as without metadata), and for a
-  // client that is its own account, only its own for what it asks. Never
-  // another server's, nor one above this URL. Removed as a logout removes
-  // them, under their locks; unrevoked, as nothing says where.
-  private async removeKept() {
-    const resource = withoutQuery(this.options.url)
+  // The logins kept for this server under `resource` (the one its metadata
+  // names, if it was read; else its URL, as a gateway keys one without),
+  // found without asking anyone, and for a client that is its own account,
+  // only its own for what it asks. Never another resource's. Removed as a
+  // logout removes them, under their locks; unrevoked, as nothing says
+  // where.
+  private async removeKept(resource: string, signal?: AbortSignal) {
     const { clientId } = this.options.oauth.settings
     const request = this.isClient ? requestKey(this.requested()) : undefined
     const mine = (await localLogins(this.storage)).filter(
@@ -652,7 +663,8 @@ export class UpstreamAuth {
     )
     let removed = 0
     for (const one of mine)
-      if ((await signOut(this.storage, one, async () => [])).removed) removed++
+      if ((await signOut(this.storage, one, async () => [], signal)).removed)
+        removed++
     return removed
   }
 
@@ -745,6 +757,9 @@ export class UpstreamAuth {
         },
       }),
       request: { originHeaders: { origin: url.origin, headers } },
+      onResource: (resource) => {
+        this.resource = resource
+      },
     }).then(
       (found) => {
         // A server named by hand that the resource does not list.
@@ -951,21 +966,25 @@ export async function localLogins(storage: OAuthStorage) {
 /**
  * Removes a login kept (a grant, or a login under way), whatever it holds:
  * one that cannot be read too. A grant is read and removed under its lock,
- * so the tokens removed are the ones a refresh left there: a write that
- * slips in between (a holder that slept through its lease) fails the
- * removal's fence, and what it wrote is read again and removed instead. Its
- * tokens are revoked once the lock is let go, so a server slow to answer
- * holds up no refresh, and a gateway that refreshes after finds it gone.
- * What could not be revoked is said, never fatal. Whether there was
- * anything, and the warnings.
+ * fenced by what was read. A login saved meanwhile takes no lock, so the
+ * fence is what catches it: written by a refresh (a holder that slept
+ * through its lease) of the same login, it is read again and removed too;
+ * by a new login, it is kept, and said. Every grant read is revoked, once
+ * the lock is let go, so a server slow to answer holds up no refresh: the
+ * tokens of one replaced meanwhile are never left good. What could not be
+ * revoked is said, never fatal. Waiting for the lock stops once `signal`
+ * aborts, with nothing removed. Whether there was anything, and the
+ * warnings.
  */
 export async function signOut(
   storage: OAuthStorage,
   record: OAuthRecord,
   revoke: (grant: GrantValue) => Promise<string[]>,
+  signal?: AbortSignal,
 ) {
   const warnings: string[] = []
-  const take = async (): Promise<{ removed: boolean; value?: unknown }> => {
+  const read: GrantValue[] = []
+  const take = async (): Promise<boolean> => {
     for (let attempt = 0; ; attempt++) {
       let kept: Stored | undefined
       try {
@@ -974,26 +993,35 @@ export async function signOut(
         if (!(error instanceof OAuthStorageError)) throw error
         // Damaged, or a newer version's: removed all the same.
         warnings.push(`${error.message}: it is removed without being revoked`)
-        return { removed: await storage.discard(record) }
+        return storage.discard(record)
       }
-      if (!kept) return { removed: false }
+      if (!kept) return read.length > 0
+      const value = kept.value as GrantValue
+      // Another login, finished since this one was read: the user's latest
+      // word, kept.
+      if (read.length && loginOf(value) !== loginOf(read[0])) {
+        warnings.push(
+          `A login at ${record.key.issuer} for ${record.key.resource} finished meanwhile: it is kept, and the one before it removed`,
+        )
+        return true
+      }
+      read.push(value)
       try {
         await storage.remove(record, kept.generation)
-        return { removed: true, value: kept.value }
+        return true
       } catch (error) {
-        // Written meanwhile: that is what goes, and is revoked.
+        // Written meanwhile: read again, and decided on.
         if (!(error instanceof OAuthConflictError) || attempt === 4) throw error
       }
     }
   }
   // A login under way is held for as long as it waits: not waited for, and
   // holds no tokens.
-  if (record.kind !== 'grant')
-    return { removed: (await take()).removed, warnings }
-  const { removed, value } = await storage.lock(record, take)
-  if (value !== undefined)
+  if (record.kind !== 'grant') return { removed: await take(), warnings }
+  const removed = await storage.lock(record, take, { signal })
+  for (const grant of read)
     warnings.push(
-      ...(await revoke(value as GrantValue).catch((error: Error) => [
+      ...(await revoke(grant).catch((error: Error) => [
         `Could not revoke the login at ${record.key.issuer} (${error.message}): removed here, it may stay good there until it expires`,
       ])),
     )

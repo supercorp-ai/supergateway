@@ -48,6 +48,11 @@ export interface FileLockOptions {
   wait?: number
   /** How often a waiter looks again, in ms. */
   poll?: number
+  /**
+   * Stops the wait (never the holding): it rejects with the signal's
+   * reason, with nothing taken and nothing run.
+   */
+  signal?: AbortSignal
   /** @internal A monotonic clock in ms, for tests. */
   clock?: () => number
 }
@@ -104,20 +109,20 @@ export function withFileLock<T>(
     lease: options.lease ?? 30000,
     wait: options.wait ?? 60000,
     poll: options.poll ?? 25,
+    signal: options.signal,
     clock: options.clock ?? (() => performance.now()),
   }
   const deadline = settings.clock() + settings.wait
   // A turn settles but never rejects, so the queue goes on after a failure.
   const previous = turns.get(path) ?? Promise.resolve()
-  const mine = previous.then(() =>
+  const mine = untilTurn(previous, settings.signal).then(() =>
     holding.run(new Set([...(holding.getStore() ?? []), path]), () =>
       take(path, fn, settings, deadline),
     ),
   )
-  const settled = mine.then(
-    () => {},
-    () => {},
-  )
+  // One that stopped waiting still holds the queue until the turn before
+  // it ends: the next one waits for that one, never beside it.
+  const settled = Promise.all([previous, mine.catch(ignore)]).then(ignore)
   turns.set(path, settled)
   void settled.then(() => {
     if (turns.get(path) === settled) turns.delete(path)
@@ -125,7 +130,23 @@ export function withFileLock<T>(
   return mine
 }
 
-type Settings = Required<FileLockOptions>
+type Settings = Required<Omit<FileLockOptions, 'signal'>> &
+  Pick<FileLockOptions, 'signal'>
+
+// Once the turn before this one ends; or, if `signal` aborts first, at once,
+// with its reason.
+function untilTurn(previous: Promise<unknown>, signal?: AbortSignal) {
+  if (!signal) return previous
+  return new Promise<void>((resolve, reject) => {
+    const stop = () => reject(signal.reason)
+    if (signal.aborted) return stop()
+    signal.addEventListener('abort', stop, { once: true })
+    void previous.then(() => {
+      signal.removeEventListener('abort', stop)
+      resolve()
+    })
+  })
+}
 
 async function take<T>(
   path: string,
@@ -135,12 +156,15 @@ async function take<T>(
 ): Promise<T> {
   const id = randomUUID()
   const watch = new Watch(settings)
+  const { signal } = settings
   while (!(await made(path, id))) {
     if (watch.abandoned(await ownerOf(path, settings.lease / 3)))
       await takeOver(path, watch.observed, settings)
     if (settings.clock() >= deadline)
       throw new LockBusyError(path, settings.wait)
-    await delay(settings.poll)
+    await delay(settings.poll, undefined, { signal }).catch(() => {
+      throw signal!.reason
+    })
   }
   holdOnExit(path, id)
   const lost = new AbortController()

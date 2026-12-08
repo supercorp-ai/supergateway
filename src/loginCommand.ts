@@ -153,7 +153,7 @@ export async function runLoginCommand(
       )
       return EXIT.failed
     }
-    return prune(config!, storage, say, logger)
+    return prune(config!, storage, say, logger, io.signal)
   }
   const target = targetOf(targets[0], config, String(parsed.config), logger)
   if ('error' in target) {
@@ -178,10 +178,13 @@ export async function runLoginCommand(
     if (command === 'logout') {
       const out = await auth.logout({ send, signal: io.signal, sse })
       for (const warning of out.warnings) say(`Warning: ${warning}`)
+      // Nothing removed, with a warning, is not known to be logged out.
       say(
         out.removed
           ? `Logged out of ${oauth.server}`
-          : `Not logged in to ${oauth.server}: nothing to remove`,
+          : out.warnings.length
+            ? `Nothing removed for ${oauth.server}`
+            : `Not logged in to ${oauth.server}: nothing to remove`,
       )
       return EXIT.done
     }
@@ -476,6 +479,7 @@ async function prune(
   storage: FileOAuthStorage,
   say: (line: string) => void,
   logger: Logger,
+  signal?: AbortSignal,
 ) {
   const urls = remotesOf(config, logger)
     .filter((one) => one.oauth)
@@ -484,8 +488,11 @@ async function prune(
     let removed = 0
     for (const one of await localLogins(storage)) {
       if (urls.some((url) => covers(one.key.resource, url))) continue
-      const out = await signOut(storage, one, (grant) =>
-        revokeKept(one.key.issuer, grant, storage),
+      const out = await signOut(
+        storage,
+        one,
+        (grant) => revokeKept(one.key.issuer, grant, storage),
+        signal,
       )
       for (const warning of out.warnings) say(`Warning: ${warning}`)
       if (!out.removed) continue

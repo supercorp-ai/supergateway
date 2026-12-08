@@ -721,20 +721,8 @@ test('an address guessed at that cannot answer now is passed over; if none has i
     (await discover(new URL(oidc.resource))).authServer.issuer,
     oidc.issuer,
   )
-  // Nowhere has it, and one could not say: busy, not missing.
-  const none = await server(t, {
-    metadata: 'oidc',
-    failing: {
-      '/.well-known/oauth-authorization-server': 503,
-      '/.well-known/openid-configuration': 404,
-    },
-  })
-  await assert.rejects(
-    discover(new URL(none.resource)),
-    (error: Error) =>
-      error instanceof OAuthBusyError && / answered 503: /.test(error.message),
-  )
-  // Several could not: the first is said.
+  // Nowhere has it, and none could say: busy, not missing. Several could
+  // not: the first is said.
   const both = await server(t, {
     metadata: 'oidc',
     failing: {
@@ -747,6 +735,38 @@ test('an address guessed at that cannot answer now is passed over; if none has i
     (error: Error) =>
       error instanceof OAuthBusyError && / answered 503: /.test(error.message),
   )
+  const prmBusy = await server(t, {
+    prm: 'root',
+    failing: {
+      '/.well-known/oauth-protected-resource/mcp': 502,
+      '/.well-known/oauth-protected-resource': 503,
+    },
+  })
+  await assert.rejects(
+    discover(new URL(prmBusy.resource)),
+    (error: Error) =>
+      error instanceof OAuthBusyError && / answered 502: /.test(error.message),
+  )
+  // One answered "not here" (or sent the gateway elsewhere): the server
+  // has none, as if none could not say.
+  for (const [failing, awayFrom] of [
+    [{ '/.well-known/openid-configuration': 404 }, []],
+    [{}, ['/.well-known/openid-configuration']],
+  ] as const) {
+    const none = await server(t, {
+      metadata: 'oidc',
+      failing: { '/.well-known/oauth-authorization-server': 503, ...failing },
+      awayFrom: [...awayFrom],
+    })
+    await assert.rejects(
+      discover(new URL(none.resource)),
+      (error: Error) =>
+        error.name === 'OAuthDiscoveryError' &&
+        /: no metadata found$/.test(error.message),
+    )
+  }
+  // So a resource whose metadata is nowhere is one from before it: its
+  // origin's authorization server is used.
   const prmNone = await server(t, {
     prm: 'root',
     failing: {
@@ -754,11 +774,10 @@ test('an address guessed at that cannot answer now is passed over; if none has i
       '/.well-known/oauth-protected-resource': 404,
     },
   })
-  await assert.rejects(
-    discover(new URL(prmNone.resource)),
-    (error: Error) =>
-      error instanceof OAuthBusyError && / answered 502: /.test(error.message),
-  )
+  const legacy = await discover(new URL(prmNone.resource))
+  assert.equal(legacy.listed, undefined)
+  assert.equal(legacy.resourceId, prmNone.resource)
+  assert.equal(legacy.authServer.issuer, prmNone.issuer)
 })
 
 test('an address the server pointed to, or the configuration named, that cannot answer now is busy', async (t) => {

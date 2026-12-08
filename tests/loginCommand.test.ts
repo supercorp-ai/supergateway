@@ -816,18 +816,19 @@ test('a server that cannot be asked has the logins kept for its URL removed, unr
   assert.equal(await out.code, EXIT.done, out.said())
   assert.equal(
     out.said(),
-    `Warning: The MCP server at ${origin} answered 503: try again later: the logins kept for ${url}?session=redacted are removed without being revoked\nLogged out of ${url}?session=redacted\n`,
+    `Warning: The MCP server at ${origin} answered 503: try again later: the logins kept for ${url} are removed without being revoked\nLogged out of ${url}?session=redacted\n`,
   )
   for (const one of mine)
     assert.equal(await setup.storage.read(one), undefined, one.kind)
   for (const one of others)
     assert.ok(await setup.storage.read(one), JSON.stringify(one.key))
-  // Again, with nothing of its own left: nothing to remove.
+  // Again, with nothing of its own left: nothing removed, and what may
+  // still be kept elsewhere, and how to remove it, said.
   const again = run(['logout', url], { env })
   assert.equal(await again.code, EXIT.done, again.said())
-  assert.match(
+  assert.equal(
     again.said(),
-    /removed without being revoked\nNot logged in to \S+: nothing to remove\n$/,
+    `Warning: The MCP server at ${origin} answered 503: try again later: no login is kept for ${url}; any kept for this server under another resource stays: log out again once it can be asked, or take it out of the config file and run supergateway logout --prune --config file --tokenDir dir\nNothing removed for ${url}\n`,
   )
   // A client that is its own account: its own client's, for what it asks.
   const asks = { scopes: 'read' }
@@ -1475,14 +1476,21 @@ test('a server that answers only "not now" (5xx, 429): login exits 75; logout re
 
 test('metadata a server cannot give now (5xx, 429) is not missing: exit 75, nothing guessed', async (t) => {
   const setup = await setUp(t)
-  // The resource metadata, then the authorization server's.
-  for (const path of [
-    '/.well-known/oauth-protected-resource/mcp',
-    '/.well-known/oauth-authorization-server',
+  // The resource metadata, then the authorization server's: at every
+  // place it may be.
+  for (const paths of [
+    [
+      '/.well-known/oauth-protected-resource/mcp',
+      '/.well-known/oauth-protected-resource',
+    ],
+    [
+      '/.well-known/oauth-authorization-server',
+      '/.well-known/openid-configuration',
+    ],
   ]) {
     const down = await startOAuthServer({
       clients: { gw: '' },
-      failing: { [path]: 503 },
+      failing: Object.fromEntries(paths.map((path) => [path, 503])),
     })
     t.after(() => down.close())
     const out = run(['login', down.resource], {
@@ -1669,7 +1677,7 @@ test('a request with no options of its own still has a deadline', async (t) => {
   })
 })
 
-test('a server that cannot be reached, with nothing kept for it, is nothing to remove', async (t) => {
+test('a server that cannot be reached, with nothing kept for it, has nothing removed, and says what may be left', async (t) => {
   const setup = await setUp(t)
   const silent = await answering(t)
   const out = run(['logout', silent.url], {
@@ -1679,8 +1687,9 @@ test('a server that cannot be reached, with nothing kept for it, is nothing to r
   assert.equal(await out.code, EXIT.done, out.said())
   assert.match(
     out.said(),
-    /^Warning: Could not reach .* are removed without being revoked\nNot logged in to http:\/\/127\.0\.0\.1:\d+\/mcp: nothing to remove\n$/,
+    /^Warning: Could not reach .*: no login is kept for http:\/\/127\.0\.0\.1:\d+\/mcp; any kept for this server under another resource stays: .* --prune .*\nNothing removed for http:\/\/127\.0\.0\.1:\d+\/mcp\n$/,
   )
+  assert.doesNotMatch(out.said(), /are removed/)
 })
 
 test('a server that cannot be reached has its logins removed under their locks: one logged out meanwhile is not counted', async (t) => {
@@ -1710,7 +1719,10 @@ test('a server that cannot be reached has its logins removed under their locks: 
   release()
   await elsewhere
   assert.equal(await out.code, EXIT.done, out.said())
-  assert.match(out.said(), /\nNot logged in to \S+: nothing to remove\n$/)
+  assert.match(
+    out.said(),
+    /: no login is kept for .*\nNothing removed for \S+\n$/,
+  )
 })
 
 test('an authorization server that cannot be reached is "try later": exit 75, nothing signed in', async (t) => {
@@ -1794,4 +1806,116 @@ test('logout fails only if stopped, or the store fails: whatever the server says
   })
   assert.equal(await broken.code, EXIT.failed, broken.said())
   assert.match(broken.said(), /^Error: /)
+})
+
+test('a server whose metadata was read, with its authorization server down, has the logins kept for the resource it names removed', async (t) => {
+  const setup = await setUp(t)
+  // It asks for a login, and its metadata names its origin, and an
+  // authorization server nobody answers at.
+  let origin = ''
+  const server = createHttpServer((req, res) => {
+    req.resume()
+    if (req.url?.startsWith('/.well-known/oauth-protected-resource'))
+      return res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          resource: origin,
+          authorization_servers: ['http://127.0.0.1:1'],
+        }),
+      )
+    res.writeHead(401, { 'www-authenticate': 'Bearer' }).end()
+  })
+  await new Promise<void>((resolve) =>
+    server.listen(0, '127.0.0.1', () => resolve()),
+  )
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+  const url = `${origin}/mcp`
+  // What a gateway keeps for it, under the resource its metadata names;
+  // and one under its URL, as if kept before it had metadata.
+  const named = await keptFor(setup, origin)
+  const before = await keptFor(setup, url)
+  const env = { SUPERGATEWAY_TOKEN_DIR: setup.tokens }
+  const out = run(['logout', url], { env })
+  assert.equal(await out.code, EXIT.done, out.said())
+  assert.match(
+    out.said(),
+    new RegExp(
+      `^Warning: .*: the logins kept for ${origin}/ are removed without being revoked\\nLogged out of ${url}\\n$`,
+    ),
+  )
+  assert.equal(await setup.storage.read(named), undefined)
+  assert.ok(await setup.storage.read(before))
+})
+
+test('a logout or prune waiting for a lock another holds is stopped by its signal: exit 1, nothing removed', async (t) => {
+  const setup = await setUp(t)
+  assert.equal(
+    await run(['login', 'remote', '--config', setup.config]).code,
+    EXIT.done,
+  )
+  const silent = await answering(t)
+  const gone: OAuthRecord = {
+    ...setup.record,
+    key: { ...setup.record.key, resource: 'https://gone.example/mcp' },
+  }
+  await setup.storage.write(
+    gone,
+    {
+      accessToken: 'at-gone',
+      tokenType: 'Bearer',
+      clientId: 'gw',
+      issuedAt: Date.now(),
+    },
+    0,
+  )
+  const other = new FileOAuthStorage(setup.tokens)
+  // A server that answers, pruning, and a server that cannot be reached
+  // (kept for last: pruning would remove its login, which the file does
+  // not name).
+  for (const [kept, args, options] of [
+    [
+      async () => setup.record,
+      ['logout', 'remote', '--config', setup.config],
+      {},
+    ],
+    [async () => gone, ['logout', '--prune', '--config', setup.config], {}],
+    [
+      () => keptFor(setup, silent.url),
+      ['logout', silent.url],
+      {
+        env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+        requestTimeout: 100,
+      },
+    ],
+  ] as const) {
+    const record = await kept()
+    // Another gateway refreshing it, for longer than anyone waits here.
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    let holding!: () => void
+    const taken = new Promise<void>((resolve) => (holding = resolve))
+    const refresh = other.lock(record, async () => {
+      holding()
+      await held
+    })
+    await taken
+    const stop = new AbortController()
+    const out = run([...args], { ...options, signal: stop.signal })
+    let ended = false
+    void out.code.then(() => (ended = true))
+    await delay(300)
+    assert.equal(ended, false, out.said())
+    stop.abort(new Error('Caught SIGINT'))
+    // Ended by the signal, while the other still holds it.
+    const code = await Promise.race([out.code, delay(5000)])
+    release()
+    await refresh
+    assert.equal(code, EXIT.failed, `${args.join(' ')}: ${out.said()}`)
+    assert.equal(out.said(), 'Error: Caught SIGINT\n')
+    assert.ok(await setup.storage.read(record), args.join(' '))
+    assert.deepEqual(setup.as.revocations, [])
+  }
 })

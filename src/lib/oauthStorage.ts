@@ -87,9 +87,14 @@ export interface OAuthStorage {
    * `signal` aborts, and `check()` throws LockLostError, once the holder
    * has lost it; a store whose locks cannot be lost may never abort. A
    * store may stop waiting for another holder with LockBusyError, which
-   * callers may meet by asking again.
+   * callers may meet by asking again. One that waits for another holder
+   * stops waiting once `options.signal` aborts, with its reason.
    */
-  lock<T>(record: OAuthRecord, fn: (lock: HeldLock) => Promise<T>): Promise<T>
+  lock<T>(
+    record: OAuthRecord,
+    fn: (lock: HeldLock) => Promise<T>,
+    options?: { signal?: AbortSignal },
+  ): Promise<T>
 }
 
 /** Another writer replaced the record first: read it again and decide. */
@@ -255,10 +260,17 @@ export class FileOAuthStorage implements OAuthStorage {
     return found
   }
 
-  async lock<T>(record: OAuthRecord, fn: (lock: HeldLock) => Promise<T>) {
+  async lock<T>(
+    record: OAuthRecord,
+    fn: (lock: HeldLock) => Promise<T>,
+    options: { signal?: AbortSignal } = {},
+  ) {
     const base = this.base(record)
     await this.made()
-    return withFileLock(`${base}.lock`, fn, this.options.lock)
+    return withFileLock(`${base}.lock`, fn, {
+      ...this.options.lock,
+      signal: options.signal,
+    })
   }
 
   private get busyFor() {

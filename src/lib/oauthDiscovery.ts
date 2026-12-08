@@ -67,6 +67,12 @@ export interface DiscoveryOptions {
    */
   endpoints?: { tokenUrl: string; authorizationUrl?: string }
   request?: OAuthRequestOptions
+  /**
+   * Told the resource the server's metadata names, once it is read: what a
+   * grant is kept under, known even if finding its authorization server
+   * then fails.
+   */
+  onResource?: (resource: string) => void
 }
 
 /** What was found cannot be used: wrong, missing or unsafe. */
@@ -88,6 +94,7 @@ export async function discover(
   options: DiscoveryOptions = {},
 ): Promise<Discovered> {
   const prm = await resourceMetadata(server, options)
+  if (prm) options.onResource?.(prm.resource)
   const resource =
     options.resource === false
       ? undefined
@@ -300,22 +307,31 @@ async function authServerMetadata(
 // One that sends the client to another site is not where it is (Slack's
 // OpenID Connect one does), and one that cannot answer now (5xx, 429: a
 // proxy in front of one path, say) may not be either: the next is looked
-// at. If none has it and one could not answer, that is the answer: it may
-// have. An address the server pointed to, or the configuration named, is
-// never passed over.
+// at. If none has it, and none answered at all (each could not answer now),
+// that is the answer: it may have. One that answered "not here" says the
+// server has none. An address the server pointed to, or the configuration
+// named, is never passed over.
 async function firstGuessed<R>(
   candidates: URL[],
   look: (url: URL) => Promise<R | undefined>,
 ): Promise<R | undefined> {
   let busyAt: OAuthBusyError | undefined
-  const found = await firstFound(candidates, (url) =>
-    look(url).catch((error: unknown) => {
-      if (error instanceof OAuthBusyError) busyAt ??= error
-      else if (!(error instanceof OAuthRedirectError)) throw error
-      return undefined
-    }),
-  )
-  if (found === undefined && busyAt) throw busyAt
+  let answered = false
+  const found = await firstFound(candidates, async (url) => {
+    let got: R | undefined
+    try {
+      got = await look(url)
+    } catch (error) {
+      if (error instanceof OAuthBusyError) {
+        busyAt ??= error
+        return undefined
+      }
+      if (!(error instanceof OAuthRedirectError)) throw error
+    }
+    answered = true
+    return got
+  })
+  if (found === undefined && busyAt && !answered) throw busyAt
   return found
 }
 

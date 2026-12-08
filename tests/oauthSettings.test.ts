@@ -61,7 +61,7 @@ test('every field is read as written, and true is all defaults', () => {
   assert.deepEqual(read(settings), {
     block: {
       settings,
-      problems: ['Set oauth.clientSecret or clientSecretFile, not both'],
+      problems: [],
     },
     warnings: [],
   })
@@ -212,7 +212,7 @@ test('values that cannot be used are problems for the login, never for the load'
   )
 })
 
-test('reserved fields, the login’s own parameters and conflicting secrets are problems', () => {
+test('reserved fields and the login’s own parameters are problems; conflicting secrets wait for the merge', () => {
   const { block } = read({
     xaa: true,
     account: 'work',
@@ -227,18 +227,7 @@ test('reserved fields, the login’s own parameters and conflicting secrets are 
     'oauth.account (several accounts at one server) is not supported in this version',
     'oauth.audience (token exchange (for an Auth0 audience, use authorizationParams)) is not supported in this version',
     'oauth.authorizationParams cannot set scope; supergateway sets it',
-    'Set oauth.clientSecret or clientSecretFile, not both',
-    'oauth.clientMetadataUrl names a public client, which has no secret',
   ])
-  assert.deepEqual(
-    (
-      read({ clientSecretFile: 'b', clientMetadataUrl: 'https://c.example/id' })
-        .block as {
-        problems: string[]
-      }
-    ).problems,
-    ['oauth.clientMetadataUrl names a public client, which has no secret'],
-  )
 })
 
 test('unknown fields are warned about, with the name meant where another client uses it', () => {
@@ -405,6 +394,10 @@ test('settings that cannot work together are problems once the top level’s and
     ['Set a client secret or a private key, not both'],
   )
   assert.deepEqual(said({ clientId: 'c', clientSecret: 's' }), [])
+  assert.deepEqual(said({ clientSecret: 'a', clientSecretFile: 'b' }), [
+    'Set clientSecret or clientSecretFile, not both',
+  ])
+  assert.deepEqual(said({ clientSecretFile: 'b' }), [])
   assert.deepEqual(said({ clientPrivateKey: key }), [
     'clientPrivateKey is the key of a client registered in advance: set clientId too',
   ])
@@ -437,8 +430,19 @@ test('settings that cannot work together are problems once the top level’s and
       clientPrivateKey: key,
       clientMetadataUrl: 'https://c.example/id',
     }),
-    ['clientMetadataUrl names a public client, which has no private key'],
+    ['clientMetadataUrl names a public client, which has no secret or key'],
   )
+  // Any client credential, each refused the same way.
+  for (const credential of [
+    { clientSecret: 's' },
+    { clientSecretFile: 's' },
+    { clientId: 'c', clientPrivateKeyFile: 'k' },
+  ])
+    assert.deepEqual(
+      said({ ...credential, clientMetadataUrl: 'https://c.example/id' }),
+      ['clientMetadataUrl names a public client, which has no secret or key'],
+      JSON.stringify(credential),
+    )
   assert.deepEqual(said({ clientMetadataUrl: 'https://c.example/id' }), [])
   const cimd = [
     '"registration": "cimd" signs in as a public client, which has no secret or key',
@@ -519,6 +523,41 @@ test('settings that cannot work together are problems once the top level’s and
     )!.problems,
     credentials,
   )
+  // A metadata document at the top level and a secret or key on the
+  // entry: said the same way as when written together. (A credential at the
+  // top level is one server's, and said so as well.)
+  const metadataUrl = { clientMetadataUrl: 'https://c.example/id' }
+  const publicClient =
+    'clientMetadataUrl names a public client, which has no secret or key'
+  const misplaced = (key: string) =>
+    `oauth.${key} is one server's: set it on the entry`
+  for (const [top, own, said] of [
+    [metadataUrl, { clientSecret: 's' }, [publicClient]],
+    [metadataUrl, { clientSecretFile: 's' }, [publicClient]],
+    [metadataUrl, { clientId: 'c', clientPrivateKeyFile: 'k' }, [publicClient]],
+    [
+      { clientSecretFile: 's' },
+      metadataUrl,
+      [misplaced('clientSecretFile'), publicClient],
+    ],
+    [
+      { clientSecret: 's' },
+      { clientSecretFile: 'f' },
+      [
+        misplaced('clientSecret'),
+        'Set clientSecret or clientSecretFile, not both',
+      ],
+    ],
+  ] as const)
+    assert.deepEqual(
+      mergeOAuth(
+        { settings: top, problems: [] },
+        { settings: own, problems: [] },
+        ['oauth'],
+      )!.problems,
+      said,
+      JSON.stringify([top, own]),
+    )
 })
 
 test('--printConfig shows oauth as written, its secrets hidden', () => {

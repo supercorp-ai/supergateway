@@ -169,15 +169,6 @@ export function readOAuth(
       problems.push(
         `${at('authorizationParams')} cannot set ${name}; supergateway sets it`,
       )
-  if (s.clientSecret !== undefined && s.clientSecretFile !== undefined)
-    problems.push(`Set ${at('clientSecret')} or clientSecretFile, not both`)
-  if (
-    (s.clientSecret !== undefined || s.clientSecretFile !== undefined) &&
-    s.clientMetadataUrl !== undefined
-  )
-    problems.push(
-      `${at('clientMetadataUrl')} names a public client, which has no secret`,
-    )
   return { settings: s, problems }
 }
 
@@ -221,6 +212,8 @@ export function conflicts(s: OAuthSettings): string[] {
     s.clientSecret !== undefined || s.clientSecretFile !== undefined
   const key =
     s.clientPrivateKey !== undefined || s.clientPrivateKeyFile !== undefined
+  if (s.clientSecret !== undefined && s.clientSecretFile !== undefined)
+    problems.push('Set clientSecret or clientSecretFile, not both')
   if (s.clientPrivateKey !== undefined && s.clientPrivateKeyFile !== undefined)
     problems.push('Set clientPrivateKey or clientPrivateKeyFile, not both')
   if (key && secret)
@@ -241,10 +234,11 @@ export function conflicts(s: OAuthSettings): string[] {
     problems.push(
       '"tokenEndpointAuthMethod": "private_key_jwt" needs clientPrivateKey or clientPrivateKeyFile',
     )
-  // A metadata document names a public client (CIMD has no secrets).
-  if (key && s.clientMetadataUrl !== undefined)
+  // A metadata document names a public client (CIMD has no secrets),
+  // whichever level each was set at.
+  if ((key || secret) && s.clientMetadataUrl !== undefined)
     problems.push(
-      'clientMetadataUrl names a public client, which has no private key',
+      'clientMetadataUrl names a public client, which has no secret or key',
     )
   if ((key || secret) && s.registration === 'cimd')
     problems.push(

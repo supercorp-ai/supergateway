@@ -15,6 +15,7 @@ import { OAuthTokenError } from '../src/lib/oauthTokens.js'
 import {
   EXIT,
   exitCodeOf,
+  reaching,
   runLoginCommand,
   USAGE,
   type CommandIo,
@@ -1305,9 +1306,11 @@ test('a server that does not answer in time is unreachable: logout removes its l
   const silent = await answering(t)
   const record = await keptFor(setup, silent.url)
   const started = Date.now()
+  // As the CLI runs it: with a signal of its own, not raised.
   const out = run(['logout', silent.url], {
     env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
     requestTimeout: 200,
+    signal: new AbortController().signal,
   })
   assert.equal(await out.code, EXIT.done, out.said())
   // Ended by its own deadline, not by the server giving up.
@@ -1533,4 +1536,59 @@ test('logout revokes as the client configured, with its secret, when the grant i
     setup.as.revocations.map((one) => one.client),
     ['svc'],
   )
+})
+
+test('a request with no options of its own still has a deadline', async (t) => {
+  const silent = await answering(t)
+  const url = new URL(silent.url)
+  const send = reaching(url, (input, init) => fetch(input, init), 100)
+  await assert.rejects(send(url), (error: unknown) => {
+    assert.ok(error instanceof OAuthHttpError && error.unreachable)
+    assert.match(error.message, /it did not answer within 100 ms$/)
+    return true
+  })
+})
+
+test('a server that cannot be reached, with nothing kept for it, is nothing to remove', async (t) => {
+  const setup = await setUp(t)
+  const silent = await answering(t)
+  const out = run(['logout', silent.url], {
+    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+    requestTimeout: 100,
+  })
+  assert.equal(await out.code, EXIT.done, out.said())
+  assert.match(
+    out.said(),
+    /^Warning: Could not reach .* are removed without being revoked\nNot logged in to http:\/\/127\.0\.0\.1:\d+\/mcp: nothing to remove\n$/,
+  )
+})
+
+test('a server that cannot be reached has its logins removed under their locks: one logged out meanwhile is not counted', async (t) => {
+  const setup = await setUp(t)
+  const silent = await answering(t)
+  const record = await keptFor(setup, silent.url)
+  // Another gateway holds it, and logs it out before letting go.
+  const other = new FileOAuthStorage(setup.tokens)
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  let holding!: () => void
+  const taken = new Promise<void>((resolve) => (holding = resolve))
+  const elsewhere = other.lock(record, async () => {
+    holding()
+    await held
+    await other.discard(record)
+  })
+  await taken
+  const out = run(['logout', silent.url], {
+    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+    requestTimeout: 100,
+  })
+  let ended = false
+  void out.code.then(() => (ended = true))
+  await delay(500)
+  assert.equal(ended, false, out.said())
+  release()
+  await elsewhere
+  assert.equal(await out.code, EXIT.done, out.said())
+  assert.match(out.said(), /\nNot logged in to \S+: nothing to remove\n$/)
 })

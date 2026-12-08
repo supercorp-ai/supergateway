@@ -396,10 +396,13 @@ function readLine(input: Readable, signal: AbortSignal) {
   })
 }
 
-// Requests to the remote server, each waited for `timeout` ms at most. One
-// that cannot be made, or is not answered in time, is unreachable: "try
-// later". One the command was stopped during is only stopped.
-function reaching(
+/**
+ * Requests to the remote server, each waited for `timeout` ms at most. One
+ * that cannot be made, or is not answered in time, is unreachable: "try
+ * later". One the command was stopped during is only stopped. Exported for
+ * tests.
+ */
+export function reaching(
   url: URL,
   send: ReturnType<typeof redirectSafeFetch>,
   timeout: number,

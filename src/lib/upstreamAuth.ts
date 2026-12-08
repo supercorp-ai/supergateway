@@ -608,15 +608,16 @@ export class UpstreamAuth {
   }
 
   // The logins kept for this server's URL, found without asking anyone:
-  // every grant, and login under way, whose resource covers it.
+  // every grant, and login under way, whose resource covers it. Removed as
+  // a logout removes them, under their locks; unrevoked, as nothing can be.
   private async removeKept() {
     const url = this.options.url.href
+    const mine = (await localLogins(this.storage)).filter((one) =>
+      covers(one.key.resource, url),
+    )
     let removed = 0
-    for (const one of await localLogins(this.storage))
-      if (covers(one.key.resource, url)) {
-        await this.storage.discard(one)
-        removed++
-      }
+    for (const one of mine)
+      if ((await signOut(this.storage, one, async () => [])).removed) removed++
     return removed
   }
 

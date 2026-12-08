@@ -134,16 +134,17 @@ test('a client that is its own account gets a token when asked, with no one sign
   assert.equal(response.status, 200)
   assert.deepEqual(setup.as.grants, { client_credentials: 1 })
   assert.equal(setup.opened.length, 0)
-  const grant = (await setup.grantOf())!
+  // One grant, kept under the client and what it asked for.
+  const [kept, ...more] = await setup.storage.list('grant')
+  assert.deepEqual(more, [])
+  assert.match(kept.key.request, /^[0-9a-f]{32}$/)
+  assert.deepEqual(kept.key, { ...setup.record.key, request: kept.key.request })
+  const grant = kept.value as GrantValue
   assert.equal(grant.clientId, 'svc')
   assert.equal(grant.scope, 'read')
   assert.deepEqual(setup.seen, [null, `Bearer ${grant.accessToken}`])
-  // No login under way was ever written, nor a grant without the client.
+  // No login under way was ever written.
   assert.deepEqual(await setup.storage.list('pending'), [])
-  assert.deepEqual(
-    (await setup.storage.list('grant')).map((one) => one.key),
-    [setup.record.key],
-  )
   // Sent from the start from now on.
   await setup.fetch(setup.as.resource)
   assert.equal(setup.seen[2], `Bearer ${grant.accessToken}`)
@@ -668,4 +669,180 @@ test('a logout whose store fails for another reason fails', async (t) => {
     }),
     /the disk is on fire/,
   )
+})
+
+test('with an issuer configured and no resource metadata, credentials go only to that issuer, never to the resource', async (t) => {
+  // The resource: no metadata of its own, and a /token that would take a
+  // secret (an older server's, or someone else's).
+  const resource = await startOAuthServer({
+    prm: 'none',
+    metadata: 'none',
+    clients: { svc: 's3cret', gw: '' },
+  })
+  t.after(() => resource.close())
+  const as = await startOAuthServer({
+    prm: 'none',
+    clients: { svc: 's3cret', gw: '' },
+  })
+  t.after(() => as.close())
+  const dir = mkdtempSync(join(tmpdir(), 'upstream-auth-pin-'))
+  t.after(() => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+    } catch {}
+  })
+  const send: Fetch = async (_input, init = {}) => {
+    const token = new Headers(init.headers)
+      .get('authorization')
+      ?.replace(/^Bearer /, '')
+    // No resource_metadata: nothing names a server.
+    return token && as.valid.has(token)
+      ? new Response('ok')
+      : new Response('no', {
+          status: 401,
+          headers: { 'www-authenticate': 'Bearer' },
+        })
+  }
+  // A client that is its own account, and one a user signs in for.
+  for (const settings of [
+    { grant: 'client_credentials', clientId: 'svc', clientSecret: 's3cret' },
+    { clientId: 'gw' },
+  ] as OAuthSettings[]) {
+    const auth = new UpstreamAuth({
+      url: new URL(`${resource.origin}/mcp`),
+      headers: {},
+      logger: { info: () => {}, error: () => {} },
+      oauth: {
+        settings: { issuer: as.issuer, ...settings },
+        problems: [],
+        server: 'remote',
+      },
+      storage: new FileOAuthStorage(join(dir, String(settings.clientId))),
+      openBrowser: async (url) => {
+        void browse(url).catch(() => {})
+        return true
+      },
+    })
+    const answer = await auth.wrap(send)(`${resource.origin}/mcp`)
+    assert.equal(answer.status, 200, JSON.stringify(settings))
+  }
+  assert.equal(as.grants.client_credentials, 1)
+  assert.equal(as.grants.authorization_code, 1)
+  // The resource was only asked for metadata: no token, no secret, no login.
+  for (const one of resource.requests) {
+    assert.match(one.path, /^\/\.well-known\//, one.path)
+    assert.ok(!one.body.includes('s3cret'))
+    assert.equal(one.headers.authorization, undefined)
+  }
+})
+
+test('with an issuer configured that has no metadata, and no resource metadata, nothing is guessed', async (t) => {
+  const resource = await startOAuthServer({
+    prm: 'none',
+    metadata: 'none',
+    clients: { svc: 's3cret' },
+  })
+  t.after(() => resource.close())
+  const dir = mkdtempSync(join(tmpdir(), 'upstream-auth-pin-'))
+  t.after(() => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+    } catch {}
+  })
+  const auth = new UpstreamAuth({
+    url: new URL(`${resource.origin}/mcp`),
+    headers: {},
+    logger: { info: () => {}, error: () => {} },
+    oauth: {
+      settings: {
+        grant: 'client_credentials',
+        // The resource's own origin, which has no metadata.
+        issuer: resource.origin,
+        clientId: 'svc',
+        clientSecret: 's3cret',
+      },
+      problems: [],
+      server: 'remote',
+    },
+    storage: new FileOAuthStorage(dir),
+    openBrowser: async () => false,
+  })
+  const send: Fetch = async () =>
+    new Response('no', {
+      status: 401,
+      headers: { 'www-authenticate': 'Bearer' },
+    })
+  await assert.rejects(
+    auth.wrap(send)(`${resource.origin}/mcp`),
+    (error: Error) =>
+      error instanceof LoginDenialError &&
+      /has no resource metadata, and the issuer configured has no usable metadata either \(.*no metadata found\): set its tokenUrl/.test(
+        error.message,
+      ),
+  )
+  assert.equal(resource.grants.client_credentials, undefined)
+  assert.ok(
+    resource.requests.every((one) => one.path.startsWith('/.well-known/')),
+  )
+})
+
+test('two entries sharing a client but asking for different things each keep their own token', async (t) => {
+  const setup = await setUp(t)
+  const make = (settings: OAuthSettings) =>
+    new UpstreamAuth({
+      url: new URL(setup.as.resource),
+      headers: {},
+      logger: { info: () => {}, error: () => {} },
+      oauth: {
+        settings: {
+          grant: 'client_credentials',
+          issuer: setup.as.issuer,
+          clientId: 'svc',
+          clientSecret: 's3cret',
+          ...settings,
+        },
+        problems: [],
+        server: 'remote',
+      },
+      storage: setup.storage,
+      openBrowser: async () => false,
+    })
+  const send: Fetch = async (_input, init = {}) => {
+    const token = new Headers(init.headers)
+      .get('authorization')
+      ?.replace(/^Bearer /, '')
+    return token && setup.as.valid.has(token)
+      ? new Response('ok')
+      : new Response('no', {
+          status: 401,
+          headers: { 'www-authenticate': challenge(setup.as) },
+        })
+  }
+  // By scope, and by what else is sent (Auth0's audience, say).
+  for (const [one, other] of [
+    [{ scopes: 'read' }, { scopes: 'write' }],
+    [
+      { authorizationParams: { audience: 'a' } },
+      { authorizationParams: { audience: 'b' } },
+    ],
+  ] as Array<[OAuthSettings, OAuthSettings]>) {
+    const before = setup.as.grants.client_credentials ?? 0
+    const a = make(one).wrap(send)
+    const b = make(other).wrap(send)
+    for (let i = 0; i < 10; i++) {
+      assert.equal((await a(setup.as.resource)).status, 200)
+      assert.equal((await b(setup.as.resource)).status, 200)
+    }
+    assert.equal(setup.as.grants.client_credentials - before, 2)
+  }
+  // A grant each, the one with nothing configured keeping the key it had.
+  const keys = (await setup.storage.list('grant')).map((one) => one.key)
+  assert.equal(keys.length, 4)
+  assert.ok(keys.every((key) => /^[0-9a-f]{32}$/.test(key.request)))
+  const plain = make({}).wrap(send)
+  assert.equal((await plain(setup.as.resource)).status, 200)
+  const [kept] = (await setup.storage.list('grant')).filter(
+    (one) => one.key.request === undefined,
+  )
+  assert.deepEqual(kept.key, setup.record.key)
 })

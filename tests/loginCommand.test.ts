@@ -1,6 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer as createHttpServer } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
@@ -126,6 +127,8 @@ const run = (
     browse?: boolean
     env?: NodeJS.ProcessEnv
     signal?: AbortSignal
+    requestTimeout?: number
+    fetch?: typeof fetch
   } = {},
 ): Run => {
   let said = ''
@@ -144,6 +147,8 @@ const run = (
       return true
     },
     signal: o.signal,
+    requestTimeout: o.requestTimeout,
+    fetch: o.fetch,
   }
   return {
     code: runLoginCommand(args, io),
@@ -897,7 +902,7 @@ test('a login pruned at a server that cannot revoke it is removed with a warning
     assert.ok(said.includes(warning), said)
   assert.match(
     said,
-    /Warning: Could not revoke a login at https:\/\/unreachable\.invalid \(.*\): removed here, it may stay good there until it expires\n/,
+    /Warning: Could not revoke the login at https:\/\/unreachable\.invalid \(.*\): removed here, it may stay good there until it expires\n/,
   )
   assert.match(said, /Removed 4\n$/)
   assert.deepEqual(await storage.list('grant'), [])
@@ -1059,7 +1064,7 @@ test('logout removes a login under way too, and a revoke it cannot even try is a
   assert.equal(await out.code, EXIT.done, out.said())
   assert.equal(
     out.said(),
-    'Warning: Could not revoke the login (clientPrivateKey is not a private key (PEM, or a JWK with its private part)): removed here, it may stay good there until it expires\nLogged out of remote\n',
+    `Warning: Could not revoke the login at ${setup.as.issuer} (clientPrivateKey is not a private key (PEM, or a JWK with its private part)): removed here, it may stay good there until it expires\nLogged out of remote\n`,
   )
   assert.deepEqual(await setup.storage.list('grant'), [])
   assert.deepEqual(await setup.storage.list('pending'), [])
@@ -1228,4 +1233,259 @@ test('logout --prune is refused in the token directory every gateway shares, rem
   }
   // The shared one untouched throughout.
   assert.ok(await new FileOAuthStorage(shared).read(gone))
+})
+
+// An MCP server that answers every request with `status`, or never answers.
+const answering = async (t: TestContext, status?: number) => {
+  const methods: string[] = []
+  const server = createHttpServer((req, res) => {
+    methods.push(`${req.method} ${req.headers.accept}`)
+    req.resume()
+    if (status !== undefined) res.writeHead(status).end()
+  })
+  await new Promise<void>((resolve) =>
+    server.listen(0, '127.0.0.1', () => resolve()),
+  )
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  const { port } = server.address() as { port: number }
+  return { url: `http://127.0.0.1:${port}/mcp`, methods }
+}
+
+// A grant kept for `url`, as a login would have left it.
+const keptFor = async (setup: SetUp, url: string) => {
+  const record: OAuthRecord = {
+    kind: 'grant',
+    key: { principal: 'local', issuer: 'https://as.example', resource: url },
+  }
+  await setup.storage.write(
+    record,
+    {
+      accessToken: 'at',
+      refreshToken: 'rt',
+      tokenType: 'Bearer',
+      clientId: 'gw',
+      issuedAt: Date.now(),
+    },
+    0,
+  )
+  return record
+}
+
+test('a logout stopped while it asks the server fails, and keeps the login', async (t) => {
+  const setup = await setUp(t)
+  const silent = await answering(t)
+  const record = await keptFor(setup, silent.url)
+  const env = { SUPERGATEWAY_TOKEN_DIR: setup.tokens }
+  const stop = new AbortController()
+  const out = run(['logout', silent.url], { env, signal: stop.signal })
+  for (let i = 0; i < 200 && !silent.methods.length; i++) await delay(10)
+  stop.abort(new Error('Caught SIGINT'))
+  assert.equal(await out.code, EXIT.failed, out.said())
+  assert.equal(out.said(), 'Error: Caught SIGINT\n')
+  assert.ok(await setup.storage.read(record))
+  // Stopped before it began: the same.
+  const early = run(['logout', silent.url], {
+    env,
+    signal: AbortSignal.abort(new Error('Caught SIGTERM')),
+  })
+  assert.equal(await early.code, EXIT.failed, early.said())
+  assert.equal(early.said(), 'Error: Caught SIGTERM\n')
+  assert.ok(await setup.storage.read(record))
+})
+
+test('a server that does not answer in time is unreachable: logout removes its logins, unrevoked', async (t) => {
+  const setup = await setUp(t)
+  const silent = await answering(t)
+  const record = await keptFor(setup, silent.url)
+  const out = run(['logout', silent.url], {
+    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+    requestTimeout: 200,
+  })
+  assert.equal(await out.code, EXIT.done, out.said())
+  assert.match(
+    out.said(),
+    /^Warning: Could not reach http:\/\/127\.0\.0\.1:\d+\/mcp: it did not answer within 200 ms: the logins kept for \S+ are removed without being revoked\n/,
+  )
+  assert.equal(await setup.storage.read(record), undefined)
+  // A login, the same: try again later.
+  const login = run(['login', silent.url], {
+    env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+    requestTimeout: 200,
+  })
+  assert.equal(await login.code, EXIT.tryLater, login.said())
+})
+
+test('a server that answers only "not now" (5xx, 429) exits 75 and keeps the login, out or in', async (t) => {
+  const setup = await setUp(t)
+  const env = { SUPERGATEWAY_TOKEN_DIR: setup.tokens }
+  for (const status of [503, 429, 500]) {
+    const down = await answering(t, status)
+    const record = await keptFor(setup, down.url)
+    for (const command of ['logout', 'login']) {
+      const out = run([command, down.url], { env })
+      assert.equal(await out.code, EXIT.tryLater, `${command} ${status}`)
+      assert.equal(
+        out.said(),
+        `Error: The MCP server at ${new URL(down.url).origin} answered ${status}: try again later\n`,
+      )
+    }
+    assert.ok(await setup.storage.read(record))
+  }
+  // A 404 is an answer: a server with nothing to sign in to.
+  const plain = await answering(t, 404)
+  const out = run(['login', plain.url], { env })
+  assert.equal(await out.code, EXIT.failed, out.said())
+  assert.match(out.said(), /does not ask for a login \(it answered 404/)
+})
+
+test('metadata a server cannot give now (5xx, 429) is not missing: exit 75, nothing guessed', async (t) => {
+  const setup = await setUp(t)
+  // The resource metadata, then the authorization server's.
+  for (const path of [
+    '/.well-known/oauth-protected-resource/mcp',
+    '/.well-known/oauth-authorization-server',
+  ]) {
+    const down = await startOAuthServer({
+      clients: { gw: '' },
+      failing: { [path]: 503 },
+    })
+    t.after(() => down.close())
+    const out = run(['login', down.resource], {
+      env: { SUPERGATEWAY_TOKEN_DIR: setup.tokens },
+    })
+    assert.equal(await out.code, EXIT.tryLater, out.said())
+    assert.match(out.said(), / answered 503: try again later\n$/)
+    assert.equal(down.grants.authorization_code, undefined)
+  }
+})
+
+test('an SSE server is asked as the gateway asks it: a GET of its stream', async (t) => {
+  const setup = await setUp(t)
+  const sent: string[] = []
+  const spy: typeof fetch = async (input, init) => {
+    sent.push(`${init?.method} ${new Headers(init?.headers).get('accept')}`)
+    return fetch(input, init)
+  }
+  writeFileSync(
+    setup.config,
+    JSON.stringify({
+      tokenDir: setup.tokens,
+      mcpServers: {
+        remote: {
+          url: `${setup.mcp.origin}/sse`,
+          type: 'sse',
+          oauth: { clientId: 'gw' },
+        },
+      },
+    }),
+  )
+  const one = run(['login', 'remote', '--config', setup.config], { fetch: spy })
+  assert.equal(await one.code, EXIT.done, one.said())
+  assert.deepEqual(sent, ['GET text/event-stream'])
+  const out = run(['logout', 'remote', '--config', setup.config], {
+    fetch: spy,
+  })
+  assert.equal(await out.code, EXIT.done, out.said())
+  assert.deepEqual(sent, ['GET text/event-stream', 'GET text/event-stream'])
+})
+
+test('logout revokes as the client the grant was issued to, not one configured since', async (t) => {
+  const setup = await setUp(t)
+  assert.equal(
+    await run(['login', 'remote', '--config', setup.config]).code,
+    EXIT.done,
+  )
+  const grant = (await grantOf(setup))!
+  // The file now names another client, with a secret of its own.
+  writeFileSync(
+    setup.config,
+    JSON.stringify({
+      tokenDir: setup.tokens,
+      mcpServers: {
+        remote: {
+          url: `${setup.mcp.origin}/mcp`,
+          type: 'streamableHttp',
+          oauth: { clientId: 'svc', clientSecret: 's3cret' },
+        },
+      },
+    }),
+  )
+  const out = run(['logout', 'remote', '--config', setup.config])
+  assert.equal(await out.code, EXIT.done, out.said())
+  // Revoked, as gw: the server takes only its own client's tokens back.
+  assert.equal(out.said(), 'Logged out of remote\n')
+  assert.deepEqual(
+    setup.as.revocations.map((one) => [one.token, one.client]),
+    [
+      [grant.refreshToken, 'gw'],
+      [grant.accessToken, 'gw'],
+    ],
+  )
+  assert.ok(!setup.as.valid.has(grant.accessToken))
+})
+
+test('a grant is revoked and removed under its lock: a refresh under way is waited for', async (t) => {
+  const setup = await setUp(t)
+  assert.equal(
+    await run(['login', 'remote', '--config', setup.config]).code,
+    EXIT.done,
+  )
+  // Another gateway refreshing it, for now.
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  let holding!: () => void
+  const taken = new Promise<void>((resolve) => (holding = resolve))
+  const other = new FileOAuthStorage(setup.tokens)
+  const refresh = other.lock(setup.record, async () => {
+    holding()
+    await held
+  })
+  await taken
+  const out = run(['logout', 'remote', '--config', setup.config])
+  let ended = false
+  void out.code.then(() => (ended = true))
+  await delay(300)
+  assert.equal(ended, false, out.said())
+  assert.deepEqual(setup.as.revocations, [])
+  release()
+  await refresh
+  assert.equal(await out.code, EXIT.done, out.said())
+  assert.equal(setup.as.revocations.length, 2)
+  assert.equal(await grantOf(setup), undefined)
+  // Pruning waits the same way.
+  const gone: OAuthRecord = {
+    ...setup.record,
+    key: { ...setup.record.key, resource: 'https://gone.example/mcp' },
+  }
+  await setup.storage.write(
+    gone,
+    {
+      accessToken: 'at-gone',
+      tokenType: 'Bearer',
+      clientId: 'gw',
+      issuedAt: Date.now(),
+    },
+    0,
+  )
+  let again!: () => void
+  const heldAgain = new Promise<void>((resolve) => (again = resolve))
+  let holdingAgain!: () => void
+  const takenAgain = new Promise<void>((resolve) => (holdingAgain = resolve))
+  const refreshAgain = other.lock(gone, async () => {
+    holdingAgain()
+    await heldAgain
+  })
+  await takenAgain
+  const prune = run(['logout', '--prune', '--config', setup.config])
+  let pruned = false
+  void prune.code.then(() => (pruned = true))
+  await delay(300)
+  assert.equal(pruned, false, prune.said())
+  again()
+  await refreshAgain
+  assert.equal(await prune.code, EXIT.done, prune.said())
+  assert.equal(await setup.storage.read(gone), undefined)
 })

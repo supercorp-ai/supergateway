@@ -1,5 +1,6 @@
 import {
   getJson,
+  OAuthBusyError,
   OAuthRedirectError,
   oauthUrl,
   type OAuthRequestOptions,
@@ -118,6 +119,19 @@ export async function discover(
       authServer,
     }
   }
+  if (!prm && pins) {
+    // Nothing names a server, so the one configured is the one: its own
+    // metadata, never the resource's origin or a guessed /token, where a
+    // client's secret would go to whoever serves the resource.
+    const authServer = await firstUsable(
+      pins,
+      server,
+      options.request,
+      (problems) =>
+        `${withoutQuery(server)} has no resource metadata, and the issuer configured has no usable metadata either (${problems}): set its tokenUrl (and authorizationUrl) instead`,
+    )
+    return { resourceId, resource, authServer }
+  }
   if (!prm) {
     // A server from before resource metadata: its own origin is its
     // authorization server.
@@ -133,28 +147,45 @@ export async function discover(
     throw new OAuthDiscoveryError(
       `The resource ${prm.resource} does not name the issuer ${pins.join(' or ')} that is configured; it names ${prm.servers.join(', ')}`,
     )
+  const authServer = await firstUsable(
+    listed,
+    prm.url,
+    options.request,
+    (problems) =>
+      `No usable authorization server for ${prm.resource}. ${problems}`,
+  )
+  return {
+    resourceId,
+    resource,
+    scopesSupported: prm.scopes,
+    listed: prm.servers,
+    authServer,
+  }
+}
+
+// The first of `issuers` whose metadata can be used. If none can: the one
+// that could not answer now, if any (so try later), else why each could not.
+async function firstUsable(
+  issuers: string[],
+  from: URL,
+  request: OAuthRequestOptions | undefined,
+  none: (problems: string) => string,
+) {
   const problems: string[] = []
-  const authServer = await firstFound(listed, async (issuer) => {
+  let later: OAuthBusyError | undefined
+  const authServer = await firstFound(issuers, async (issuer) => {
     try {
-      const found = await authServerMetadata(issuer, prm.url, options.request)
+      const found = await authServerMetadata(issuer, from, request)
       if (!found) problems.push(`${issuer}: no metadata found`)
       return found
     } catch (error) {
+      if (error instanceof OAuthBusyError) later = error
       problems.push(`${issuer}: ${(error as Error).message}`)
       return undefined
     }
   })
-  if (authServer)
-    return {
-      resourceId,
-      resource,
-      scopesSupported: prm.scopes,
-      listed: prm.servers,
-      authServer,
-    }
-  throw new OAuthDiscoveryError(
-    `No usable authorization server for ${prm.resource}. ${problems.join('; ')}`,
-  )
+  if (authServer) return authServer
+  throw later ?? new OAuthDiscoveryError(none(problems.join('; ')))
 }
 
 interface ResourceMetadata {

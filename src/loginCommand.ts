@@ -9,7 +9,12 @@ import { parseCli } from './cli.js'
 import { headers as headersOf } from './lib/headers.js'
 import { authServerAt, covers } from './lib/oauthDiscovery.js'
 import type { GrantValue } from './lib/oauthGrant.js'
-import { isLoopback, OAuthHttpError } from './lib/oauthHttp.js'
+import {
+  isLoopback,
+  OAuthBusyError,
+  OAuthHttpError,
+  REQUEST_TIMEOUT,
+} from './lib/oauthHttp.js'
 import {
   OAuthLoginError,
   type LoginMethod,
@@ -19,7 +24,12 @@ import { defaultOAuthDir, FileOAuthStorage } from './lib/oauthStorage.js'
 import { OAuthTokenError } from './lib/oauthTokens.js'
 import { openBrowser } from './lib/openBrowser.js'
 import { redirectSafeFetch } from './lib/redirects.js'
-import { localLogins, revokeGrant, UpstreamAuth } from './lib/upstreamAuth.js'
+import {
+  localLogins,
+  revokeGrant,
+  signOut,
+  UpstreamAuth,
+} from './lib/upstreamAuth.js'
 import { parseUpstreamUrl, redactUrl } from './lib/urlCredentials.js'
 import type { Logger } from './types.js'
 
@@ -53,6 +63,8 @@ export interface CommandIo {
   signal?: AbortSignal
   /** For the requests to the remote server itself. */
   fetch?: typeof fetch
+  /** How long each request to it is waited for, in ms (10 s). */
+  requestTimeout?: number
 }
 
 export const USAGE = `Usage:
@@ -161,7 +173,7 @@ export async function runLoginCommand(
     say(`Error: ${target.error}`)
     return EXIT.failed
   }
-  const { url, headers, oauth } = target
+  const { url, sse, headers, oauth } = target
   const auth = new UpstreamAuth({
     url,
     headers,
@@ -170,10 +182,14 @@ export async function runLoginCommand(
     storage,
     openBrowser: io.openBrowser ?? openBrowser,
   })
-  const send = reaching(url, redirectSafeFetch(headers, logger, io.fetch))
+  const send = reaching(
+    url,
+    redirectSafeFetch(headers, logger, io.fetch),
+    io.requestTimeout ?? REQUEST_TIMEOUT,
+  )
   try {
     if (command === 'logout') {
-      const out = await auth.logout({ send, signal: io.signal })
+      const out = await auth.logout({ send, signal: io.signal, sse })
       for (const warning of out.warnings) say(`Warning: ${warning}`)
       say(
         out.removed
@@ -193,6 +209,7 @@ export async function runLoginCommand(
     const got = await auth.loginNow({
       method,
       send,
+      sse,
       signal: io.signal,
       onPrompt: (prompt) => void say(promptText(prompt, oauth.server)),
       ...(terminal && { readAnswer: (signal) => readLine(io.stdin, signal) }),
@@ -203,7 +220,7 @@ export async function runLoginCommand(
     return EXIT.done
   } catch (error) {
     say(`Error: ${(error as Error).message}`)
-    return command === 'logout' ? EXIT.failed : exitCodeOf(error)
+    return exitCodeOf(error)
   }
 }
 
@@ -222,6 +239,8 @@ function readConfig(file: string, io: CommandIo) {
 
 interface Target {
   url: URL
+  /** Asked over SSE, as the gateway asks it. */
+  sse: boolean
   headers: Record<string, string>
   oauth: EntryOAuth
 }
@@ -254,6 +273,7 @@ export function targetOf(
     }
     return {
       url,
+      sse: false,
       headers: {},
       oauth: {
         ...block,
@@ -279,6 +299,7 @@ export function targetOf(
 interface Remote {
   name: string
   url: URL
+  sse: boolean
   headers: Record<string, string>
   oauth?: EntryOAuth
 }
@@ -295,6 +316,7 @@ function remotesOf(config: Config, logger: Logger): Remote[] {
               {
                 name: `${entry.name}/${name}`,
                 url: new URL(upstream.url),
+                sse: upstream.type === 'sse',
                 headers: upstream.headers,
                 oauth: upstream.oauth,
               },
@@ -308,6 +330,7 @@ function remotesOf(config: Config, logger: Logger): Remote[] {
       {
         name: entry.name,
         url: new URL(url),
+        sse: argv.sse !== undefined,
         headers: headersOf({
           argv: argv as Parameters<typeof headersOf>[0]['argv'],
           logger,
@@ -320,7 +343,12 @@ function remotesOf(config: Config, logger: Logger): Remote[] {
 
 const signsIn = (remote: Remote, file: string): Target | { error: string } =>
   remote.oauth
-    ? { url: remote.url, headers: remote.headers, oauth: remote.oauth }
+    ? {
+        url: remote.url,
+        sse: remote.sse,
+        headers: remote.headers,
+        oauth: remote.oauth,
+      }
     : {
         error: `${remote.name} in ${file} does not sign in: give it "oauth": {} (or set "oauth" at the top level)`,
       }
@@ -381,19 +409,42 @@ function readLine(input: Readable, signal: AbortSignal) {
   })
 }
 
-// Requests to the remote server, whose failure to answer means "try later".
-function reaching(url: URL, send: ReturnType<typeof redirectSafeFetch>) {
-  return async (input: string | URL, init?: RequestInit) => {
+// Requests to the remote server, each waited for `timeout` ms at most. One
+// that cannot be made, or is not answered in time, is unreachable: "try
+// later". One the command was stopped during is only stopped.
+function reaching(
+  url: URL,
+  send: ReturnType<typeof redirectSafeFetch>,
+  timeout: number,
+) {
+  return async (input: string | URL, init: RequestInit = {}) => {
+    const deadline = AbortSignal.timeout(timeout)
     try {
-      return await send(input, init)
+      return await send(input, {
+        ...init,
+        signal: either(deadline, init.signal),
+      })
     } catch (error) {
+      if (init.signal?.aborted) throw init.signal.reason
       throw new OAuthHttpError(
-        `Could not reach ${redactUrl(url)}: ${(error as Error).message}`,
+        `Could not reach ${redactUrl(url)}: ${deadline.aborted ? `it did not answer within ${timeout} ms` : (error as Error).message}`,
         { cause: error },
         true,
       )
     }
   }
+}
+
+// A signal that aborts when either does (AbortSignal.any needs Node 20.3).
+function either(one: AbortSignal, other: AbortSignal | null | undefined) {
+  if (!other) return one
+  if (other.aborted) return other
+  const both = new AbortController()
+  one.addEventListener('abort', () => both.abort(one.reason), { once: true })
+  other.addEventListener('abort', () => both.abort(other.reason), {
+    once: true,
+  })
+  return both.signal
 }
 
 /** The exit code a failed login ends with. */
@@ -413,6 +464,7 @@ export function exitCodeOf(error: unknown): number {
 // The server could not be reached, or could not answer: it may next time.
 const forNow = (error: unknown) =>
   (error instanceof OAuthHttpError && error.unreachable) ||
+  error instanceof OAuthBusyError ||
   (error instanceof OAuthTokenError &&
     (error.failure === 'transient' || error.failure === 'unknown'))
 
@@ -433,16 +485,11 @@ async function prune(
     let removed = 0
     for (const one of await localLogins(storage)) {
       if (urls.some((url) => covers(one.key.resource, url))) continue
-      if (one.kind === 'grant')
-        for (const warning of await revokeKept(
-          one.key.issuer,
-          one.value as GrantValue,
-          storage,
-        ).catch((error: unknown) => [
-          `Could not revoke a login at ${one.key.issuer} (${(error as Error).message}): removed here, it may stay good there until it expires`,
-        ]))
-          say(`Warning: ${warning}`)
-      await storage.discard(one)
+      const out = await signOut(storage, one, (grant) =>
+        revokeKept(one.key.issuer, grant, storage),
+      )
+      for (const warning of out.warnings) say(`Warning: ${warning}`)
+      if (!out.removed) continue
       removed++
       say(
         `Removed the ${one.kind === 'grant' ? 'login' : 'login under way'} for ${one.key.resource} at ${one.key.issuer}`,

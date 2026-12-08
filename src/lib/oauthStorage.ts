@@ -74,8 +74,9 @@ export interface OAuthStorage {
    * written, damaged, another's, a newer version's) included, which
    * `remove` cannot name a generation for. Only for a user's own word
    * (`supergateway logout`): it fences against nothing it has not read.
+   * Whether there was anything to remove.
    */
-  discard(record: OAuthRecord): Promise<void>
+  discard(record: OAuthRecord): Promise<boolean>
   /** Every record of a kind whose key has all the fields of `match`. */
   list(
     kind: OAuthRecord['kind'],
@@ -200,10 +201,14 @@ export class FileOAuthStorage implements OAuthStorage {
         stored = await this.read(record)
       } catch (error) {
         if (!(error instanceof OAuthStorageError)) throw error
-        return this.discardUnreadable(record)
+        await this.discardUnreadable(record)
+        return true
       }
+      // Never there, or removed already: nothing to remove.
+      if (!stored) return false
       try {
-        return await this.remove(record, stored?.generation ?? 0)
+        await this.remove(record, stored.generation)
+        return true
       } catch (error) {
         // Written meanwhile: whatever it is now goes too.
         if (!(error instanceof OAuthConflictError) || attempt === 4) throw error

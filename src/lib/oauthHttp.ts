@@ -51,6 +51,20 @@ export class OAuthHttpError extends Error {
   }
 }
 
+/**
+ * The server answered, but only that it cannot now (a 5xx, or 429): not a
+ * refusal, and not a server that is gone. Try again later.
+ */
+export class OAuthBusyError extends OAuthHttpError {
+  constructor(what: string, url: URL, status: number) {
+    super(`The ${what} at ${url.origin} answered ${status}: try again later`)
+    this.name = 'OAuthBusyError'
+  }
+}
+
+/** Whether an answer only says "not now". */
+export const busy = (status: number) => status === 429 || status >= 500
+
 /** A redirect to another site, which OAuth does not follow. */
 export class OAuthRedirectError extends OAuthHttpError {
   constructor(message: string) {
@@ -59,7 +73,8 @@ export class OAuthRedirectError extends OAuthHttpError {
   }
 }
 
-const TIMEOUT = 10000
+/** How long any one request is waited for, in ms. */
+export const REQUEST_TIMEOUT = 10000
 const MAX_BYTES = 256 * 1024
 const MAX_REDIRECTS = 5
 // Statuses that send a client elsewhere; for a POST, only those that keep
@@ -111,12 +126,18 @@ export function oauthUrl(value: unknown, what: string, from?: URL): URL {
   return url
 }
 
-export function getJson(
+/**
+ * A document, such as metadata. One the server cannot give now (5xx, 429)
+ * throws OAuthBusyError: it is not missing, and nothing is guessed instead.
+ */
+export async function getJson(
   url: URL,
   what: string,
   options: OAuthRequestOptions = {},
 ) {
-  return request(url, what, { method: 'GET' }, options)
+  const answer = await request(url, what, { method: 'GET' }, options)
+  if (busy(answer.status)) throw new OAuthBusyError(what, url, answer.status)
+  return answer
 }
 
 export function postForm(
@@ -165,7 +186,7 @@ async function request(
   init: { method: string; headers?: Record<string, string>; body?: string },
   options: OAuthRequestOptions,
 ): Promise<OAuthResponse> {
-  const timeout = options.timeout ?? TIMEOUT
+  const timeout = options.timeout ?? REQUEST_TIMEOUT
   const deadline = AbortSignal.timeout(timeout)
   const limits = {
     timeout,

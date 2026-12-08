@@ -369,6 +369,28 @@ function changedRequest(value: GrantValue, requested: GrantRequest) {
   return undefined
 }
 
+/**
+ * What a client that is its own account asked for, as one field of its
+ * grant's key: each request (scope, authorizationParams) has a grant of its
+ * own, so two entries sharing a client never take each other's token (a
+ * "read" one is never handed a "write" token), nor replace it at every
+ * call. Undefined when nothing is configured, so such a grant keeps the key
+ * it had. A digest: the parameters are not spelled out in file names.
+ */
+export function requestKey(requested: GrantRequest) {
+  const params = Object.keys(requested.authorizationParams ?? {}).length
+  if (requested.scope === undefined && !params) return undefined
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        requested.scope ?? null,
+        canonical(requested.authorizationParams),
+      ]),
+    )
+    .digest('hex')
+    .slice(0, 32)
+}
+
 const canonical = (params?: Record<string, string>) =>
   JSON.stringify(
     Object.entries(params ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)),

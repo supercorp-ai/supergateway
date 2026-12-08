@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -543,20 +544,21 @@ test(
 
 test('discarding removes a record, and its generations go on counting', async (t) => {
   const storage = new FileOAuthStorage(directory(t))
-  // Nothing there: nothing to do, and nothing written.
-  await storage.discard(grant)
-  assert.deepEqual(readdirSync(storage.dir), [])
+  // Nothing there: nothing to do, nothing written, and said so.
+  assert.equal(await storage.discard(grant), false)
+  assert.equal(existsSync(storage.dir), false)
   await storage.write(grant, tokens, 0)
   await storage.write(grant, tokens, 1)
-  await storage.discard(grant)
+  assert.equal(await storage.discard(grant), true)
   assert.equal(await storage.read(grant), undefined)
   assert.deepEqual(await storage.list('grant'), [])
   // A writer that read the discarded record cannot bring it back.
   await assert.rejects(storage.write(grant, tokens, 2), OAuthConflictError)
   assert.equal(await storage.write(grant, { again: true }, 0), 4)
-  // Discarding what is already gone changes nothing.
-  await storage.discard(grant)
-  await storage.discard(grant)
+  assert.equal(await storage.discard(grant), true)
+  // Discarding what is already gone changes nothing, and says so.
+  assert.equal(await storage.discard(grant), false)
+  assert.equal(await storage.discard(grant), false)
   assert.equal(await storage.read(grant), undefined)
   assert.equal(await storage.write(grant, tokens, 0), 6)
 })

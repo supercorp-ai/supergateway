@@ -65,6 +65,8 @@ export interface OAuthServerOptions {
   deviceExpiresIn?: number
   /** Leaves `verification_uri_complete` out of a device login (as GitHub does). */
   deviceWithoutComplete?: boolean
+  /** Paths answered with a status of their own (a 503, say), as they are. */
+  failing?: Record<string, number>
   /** Paths that redirect to another site (never followed there). */
   awayFrom?: string[]
 }
@@ -168,9 +170,12 @@ export async function startOAuthServer(
       )
     } else json(res, status, body)
   }
+  // The client each token was issued to: only it may revoke it.
+  const owners = new Map<string, string>()
   const tokens = (clientId: string, scope: string, family: string) => {
     const accessToken = `at-${randomBytes(8).toString('hex')}`
     state.valid.add(accessToken)
+    owners.set(accessToken, clientId)
     const body: Record<string, unknown> = {
       access_token: accessToken,
       token_type: 'Bearer',
@@ -182,6 +187,7 @@ export async function startOAuthServer(
     if (family) {
       const refreshToken = `rt-${randomBytes(8).toString('hex')}`
       refreshes.set(refreshToken, { clientId, scope, family, used: false })
+      owners.set(refreshToken, clientId)
       body.refresh_token = refreshToken
       if (options.refreshExpiresIn !== undefined)
         body.refresh_token_expires_in = options.refreshExpiresIn
@@ -294,6 +300,8 @@ export async function startOAuthServer(
       body,
     })
     const at = url.pathname
+    const failing = options.failing?.[at]
+    if (failing !== undefined) return res.writeHead(failing).end()
     if (options.awayFrom?.includes(at)) {
       res.writeHead(302, { location: 'https://elsewhere.example/login' })
       return res.end()
@@ -411,11 +419,18 @@ export async function startOAuthServer(
     if (at === `${path}/revoke` && req.method === 'POST') {
       const form = new URLSearchParams(body)
       const token = form.get('token') ?? ''
+      const who = await client(req, form)
       state.revocations.push({
         token,
         hint: form.get('token_type_hint'),
-        client: (await client(req, form)) ?? undefined,
+        client: who ?? undefined,
       })
+      // RFC 7009 §2.1: the client authenticates, and may revoke only its
+      // own tokens. One the server never issued is no error (§2.2).
+      if (who === undefined) return json(res, 401, { error: 'invalid_client' })
+      const owner = owners.get(token)
+      if (owner !== undefined && owner !== who)
+        return json(res, 400, { error: 'invalid_request' })
       state.valid.delete(token)
       refreshes.delete(token)
       res.writeHead(200)

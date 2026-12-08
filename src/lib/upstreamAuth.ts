@@ -24,6 +24,7 @@ import {
   backoffAfter,
   clientToken,
   LoginRequiredError,
+  requestKey,
   type GrantContext,
   type GrantRequest,
   type GrantValue,
@@ -49,6 +50,7 @@ import {
   revokeToken,
   type TokenFailure,
 } from './oauthTokens.js'
+import { busy, OAuthBusyError, OAuthHttpError } from './oauthHttp.js'
 import { probing } from './serverHealth.js'
 import type { Fetch } from './upstreamFetch.js'
 import { redactUrl } from './urlCredentials.js'
@@ -94,7 +96,15 @@ export interface CommandLogin {
   /** Sends to the remote server, to hear how it asks for a login. */
   send: Fetch
   signal?: AbortSignal
+  /**
+   * The server speaks SSE: asked with a GET of its stream, as the gateway
+   * asks it. Else a POST, as to a Streamable HTTP server.
+   */
+  sse?: boolean
 }
+
+/** How `supergateway logout` asks the server which login is its. */
+export type Probe = Pick<CommandLogin, 'send' | 'signal' | 'sse'>
 
 /** What `supergateway login` got. */
 export interface LoggedIn {
@@ -553,11 +563,14 @@ export class UpstreamAuth {
    * way are removed, whatever they hold. If the server cannot be asked
    * which grant is its, every one kept for its URL is removed, unrevoked.
    */
-  async logout(how: Pick<CommandLogin, 'send' | 'signal'>): Promise<LoggedOut> {
+  async logout(how: Probe): Promise<LoggedOut> {
     let found: Discovered
     try {
       found = await this.foundFor(how)
     } catch (error) {
+      // Only a server that cannot be reached at all; anything it said, or
+      // the user stopping it, fails the logout and keeps the login.
+      if (!(error instanceof OAuthHttpError && error.unreachable)) throw error
       return {
         removed: await this.removeKept(),
         warnings: [
@@ -565,38 +578,18 @@ export class UpstreamAuth {
         ],
       }
     }
-    const warnings: string[] = []
+    const settings = await this.clientSettings().catch((error: Error) => error)
     const record = this.record(found)
+    const warnings: string[] = []
     let removed = 0
     for (const one of [record, { ...record, kind: 'pending' as const }]) {
-      let kept
-      try {
-        kept = await this.storage.read(one)
-      } catch (error) {
-        if (!(error instanceof OAuthStorageError)) throw error
-        // Damaged, or a newer version's: removed all the same.
-        warnings.push(`${error.message}: it is removed without being revoked`)
-        kept = { value: undefined }
-      }
-      if (!kept) continue
-      if (one.kind === 'grant' && kept.value)
-        try {
-          // The client too: a key that cannot be read only stops the revoke.
-          warnings.push(
-            ...(await revokeGrant(
-              found.authServer,
-              kept.value as GrantValue,
-              await this.clientSettings(),
-              this.storage,
-            )),
-          )
-        } catch (error) {
-          warnings.push(
-            `Could not revoke the login (${(error as Error).message}): removed here, it may stay good there until it expires`,
-          )
-        }
-      await this.storage.discard(one)
-      removed++
+      const out = await signOut(this.storage, one, async (grant) => {
+        // A key that cannot be read only stops the revoke.
+        if (settings instanceof Error) throw settings
+        return revokeGrant(found.authServer, grant, settings, this.storage)
+      })
+      warnings.push(...out.warnings)
+      if (out.removed) removed++
     }
     return { removed, warnings }
   }
@@ -617,18 +610,31 @@ export class UpstreamAuth {
   // How the server asks for a login, as a gateway's first request would
   // hear it, and what that leads to. A server that does not ask and names
   // nowhere to sign in has nothing to log in to.
-  private async foundFor(how: Pick<CommandLogin, 'send' | 'signal'>) {
-    const response = await how.send(this.options.url, {
-      method: 'POST',
-      headers: {
-        ...this.options.headers,
-        'content-type': 'application/json',
-        accept: 'application/json, text/event-stream',
-      },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'ping' }),
-      signal: how.signal,
-    })
+  private async foundFor(how: Probe) {
+    const { url, headers } = this.options
+    const response = await how.send(
+      url,
+      how.sse
+        ? {
+            method: 'GET',
+            headers: { ...headers, accept: 'text/event-stream' },
+            signal: how.signal,
+          }
+        : {
+            method: 'POST',
+            headers: {
+              ...headers,
+              'content-type': 'application/json',
+              accept: 'application/json, text/event-stream',
+            },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'ping' }),
+            signal: how.signal,
+          },
+    )
     await response.body?.cancel()
+    // Down for now, or too busy: that says nothing of a login.
+    if (busy(response.status))
+      throw new OAuthBusyError('MCP server', url, response.status)
     this.asked = needsToken(response)
       ? challengeOf(response)
       : { status: response.status }
@@ -718,6 +724,7 @@ export class UpstreamAuth {
   // A client that is its own account has its own grant: its tokens are
   // its, and two such clients of one resource must not share them.
   private record(found: Discovered): OAuthRecord {
+    const request = this.isClient ? requestKey(this.requested()) : undefined
     return {
       kind: 'grant',
       key: {
@@ -727,6 +734,7 @@ export class UpstreamAuth {
         ...(this.isClient && {
           clientId: this.options.oauth.settings.clientId!,
         }),
+        ...(request !== undefined && { request }),
       },
     }
   }
@@ -879,6 +887,40 @@ export async function localLogins(storage: OAuthStorage) {
 }
 
 /**
+ * Removes a login kept (a grant, or a login under way), whatever it holds:
+ * one that cannot be read too. A grant is removed under its lock, so no
+ * refresh puts a new token in its place meanwhile, after `revoke` has
+ * revoked its tokens; what could not be revoked is said, never fatal.
+ * Whether there was anything, and the warnings.
+ */
+export async function signOut(
+  storage: OAuthStorage,
+  record: OAuthRecord,
+  revoke: (grant: GrantValue) => Promise<string[]>,
+) {
+  const out = async () => {
+    const warnings: string[] = []
+    let kept
+    try {
+      kept = await storage.read(record)
+    } catch (error) {
+      if (!(error instanceof OAuthStorageError)) throw error
+      // Damaged, or a newer version's: removed all the same.
+      warnings.push(`${error.message}: it is removed without being revoked`)
+    }
+    if (kept && record.kind === 'grant')
+      warnings.push(
+        ...(await revoke(kept.value as GrantValue).catch((error: Error) => [
+          `Could not revoke the login at ${record.key.issuer} (${error.message}): removed here, it may stay good there until it expires`,
+        ])),
+      )
+    return { removed: await storage.discard(record), warnings }
+  }
+  // A login under way is held for as long as it waits: not waited for.
+  return record.kind === 'grant' ? storage.lock(record, out) : out()
+}
+
+/**
  * Revokes a grant's tokens where its server offers it (RFC 7009): the
  * refresh token, which takes its access tokens with it on most servers, then
  * the access token, as the client it was issued to. Returns what could not be
@@ -894,9 +936,13 @@ export async function revokeGrant(
     return [
       `${authServer.issuer} offers no way to revoke tokens: they are removed here, and stay good there until they expire`,
     ]
+  // As the client the grant was issued to: the one configured only if it is
+  // that one still, as a refresh would.
   const { client } = await grantClient(
     authServer,
-    settings,
+    settings.clientId === undefined || settings.clientId === grant.clientId
+      ? settings
+      : {},
     grant.clientId,
     storage,
   )

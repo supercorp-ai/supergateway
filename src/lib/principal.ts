@@ -23,7 +23,7 @@ export interface Principal {
    * know as no one in particular, and never decide access by it alone.
    */
   readonly type: 'user' | 'service' | 'anonymous' | (string & {})
-  /** The token's `iss`. */
+  /** The token's own `iss`, as sent (the id is made from the configured one). */
   readonly issuer: string
   /** Its `sub`: unique only per issuer. */
   readonly subject: string
@@ -37,8 +37,16 @@ export interface Principal {
  * issuer), each after a NUL. A configured issuer never holds one, so no two
  * pairs give one id. `user:` names this scheme, kept for every token's
  * principal so that ids never change; another scheme takes another prefix.
+ *
+ * The issuer is the configured one the token matched, not the token's own
+ * `iss`, with one trailing slash taken off: that, and only that, is how two
+ * spellings of one issuer are told to be one (as `sameIssuer` compares), so
+ * a token sent with either spelling, or an issuer that changes which one it
+ * sends, keeps every user's id and the grants kept under it. Nothing else
+ * (case, a default port, a scheme) is changed: a later issuer alias maps
+ * its tokens to the configured issuer before this, never to another id.
  */
 export const userId = (issuer: string, subject: string) =>
   `user:${createHash('sha256')
-    .update(`sg-principal-v1\0${issuer}\0${subject}`)
+    .update(`sg-principal-v1\0${issuer.replace(/\/$/, '')}\0${subject}`)
     .digest('hex')}`

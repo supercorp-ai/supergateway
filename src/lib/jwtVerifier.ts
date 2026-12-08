@@ -212,7 +212,7 @@ export class JwtVerifier {
         return invalid(said(again))
       }
     }
-    return this.passed(payload)
+    return this.passed(payload, issuer)
   }
 
   // Whether the token is for one of the audiences, as `aud` may say it.
@@ -292,7 +292,9 @@ export class JwtVerifier {
     return payload
   }
 
-  private passed(payload: JWTPayload): TokenVerdict {
+  // `issuer` is the configured one the token matched: the id is made from
+  // it, so that how the token spells it does not change who someone is.
+  private passed(payload: JWTPayload, issuer: string): TokenVerdict {
     const scopes = scopesOf(payload)
     const missing = this.jwt.requiredScopes.filter(
       (one) => !scopes.includes(one),
@@ -311,7 +313,7 @@ export class JwtVerifier {
     return {
       auth: {
         principal: {
-          id: userId(payload.iss!, payload.sub!),
+          id: userId(issuer, payload.sub!),
           type: isService(payload) ? 'service' : 'user',
           issuer: payload.iss!,
           subject: payload.sub!,

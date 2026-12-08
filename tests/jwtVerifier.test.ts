@@ -325,6 +325,34 @@ test('the issuer must be configured; a trailing slash aside', async (t) => {
   assert.equal(verdict.auth.principal.issuer, `${setup.as.issuer}/`)
 })
 
+test('the id is made from the configured issuer: either spelling, configured or sent, is one user', async (t) => {
+  const setup = await setUp(t)
+  assert.doesNotMatch(setup.as.issuer, /\/$/)
+  const id = `user:${createHash('sha256')
+    .update(`sg-principal-v1\0${setup.as.issuer}\0alice`)
+    .digest('hex')}`
+  // Configured with and without the trailing slash, sent with and without.
+  const slashed = new JwtVerifier(
+    {
+      ...setup.jwt,
+      issuers: [`${setup.as.issuer}/`],
+      jwksUrl: `${setup.as.issuer}/jwks`,
+    },
+    { info() {}, error() {} },
+    () => setup.at.now,
+  )
+  for (const verifier of [setup.verifier, slashed])
+    for (const iss of [setup.as.issuer, `${setup.as.issuer}/`]) {
+      const verdict = await verifier.verify(
+        bearer(await setup.as.mint({ iss, sub: 'alice' })),
+      )
+      assert.ok('auth' in verdict, iss)
+      assert.equal(verdict.auth.principal.id, id, iss)
+      // The principal's issuer is still the token's own.
+      assert.equal(verdict.auth.principal.issuer, iss)
+    }
+})
+
 test('the token must be for this server: aud missing, wrong, or not a string', async (t) => {
   const setup = await setUp(t)
   for (const aud of [

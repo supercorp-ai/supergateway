@@ -193,6 +193,12 @@ test('a writer that slept while others wrote finds the record moved on, even wit
     value: { generation: 4 },
     generation: 5,
   })
+  // What it put in place, long after its generation was cleared, is gone:
+  // the generations left run up to the newest.
+  assert.deepEqual(
+    readdirSync(dir).map((one) => one.split('.').slice(1).join('.')),
+    ['5.json'],
+  )
 })
 
 test('a writer that loses its generation to another removes what it wrote', async (t) => {
@@ -476,6 +482,7 @@ test('removing what is not there writes nothing; a removal is forgotten a day on
   utimesSync(join(storage.dir, `pending-${'0'.repeat(32)}.1.json`), day, day)
   // A minute on, removals are looked for again.
   storage['forgotAt'] -= 60_000
+  storage['sweptAt'] -= 3600_000
   await storage.write(pending('next'), {}, 0)
   await storage.remove(pending('next'), 1)
   const left = readdirSync(storage.dir)
@@ -501,6 +508,7 @@ test('forgetting removals leaves a link planted among the records alone', async 
   const planted = `pending-${'1'.repeat(32)}.1.json`
   symlinkSync(join(storage.dir, removal), join(storage.dir, planted))
   storage['forgotAt'] -= 60_000
+  storage['sweptAt'] -= 3600_000
   await storage.write({ kind: 'pending', key: { state: 't' } }, {}, 0)
   await storage.remove({ kind: 'pending', key: { state: 't' } }, 1)
   const left = readdirSync(storage.dir)

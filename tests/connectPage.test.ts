@@ -1778,6 +1778,34 @@ test('users’ records are cleared once all in them expired, when the store is n
   )
 })
 
+test('users’ logins left by a process that stopped are cleared a minute after they expired, when sign-ins are next listed', async (t) => {
+  let now = Date.now()
+  const setup = await setUp(t, { now: () => now })
+  const store = storeOf(setup)
+  const pending = (principal: string, expiresAt: unknown) =>
+    store.write(
+      { kind: 'pending', key: { issuer: 'https://as', principal } },
+      { method: 'hosted', clientId: 'c', expiresAt },
+      0,
+    )
+  await pending('user:gone', now - 60_000)
+  await pending('user:just', now - 59_000)
+  await pending('user:odd', 'never')
+  await pending('local', now - 3600_000)
+  await press(setup, (await setup.connect.link(setup.login())).url)
+  const left = async () =>
+    (await store.list('pending')).map(({ key }) => key.principal).sort()
+  assert.deepEqual(await left(), ['local', 'user:just', 'user:odd'])
+  // Listed again a minute on.
+  now += 60_000
+  await press(
+    setup,
+    (await setup.connect.link(setup.login('bob'))).url,
+    new Browser(setup.rewrite),
+  )
+  assert.deepEqual(await left(), ['local', 'user:odd'])
+})
+
 test('what is used or ends here is no longer counted, before the store is listed again', async (t) => {
   let now = Date.now()
   const setup = await setUp(t, {

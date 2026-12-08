@@ -19,6 +19,8 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
   defaultOAuthDir,
+  KNOWN_MOST,
+  REMOVAL_MOST,
   FileOAuthStorage,
   OAuthConflictError,
   OAuthStorageError,
@@ -142,9 +144,22 @@ test('a writer killed part way leaves nothing in the next one’s way', async (t
   writeFileSync(killed, '{"half')
   assert.equal(await storage.write(grant, { next: 1 }, 1), 2)
   assert.equal(await storage.write(grant, { next: 2 }, 2), 3)
-  assert.deepEqual(readdirSync(storage.dir), [
-    `${baseOf(storage.dir).slice(storage.dir.length + 1)}.3.json`,
-  ])
+  const own = `${baseOf(storage.dir).slice(storage.dir.length + 1)}.3.json`
+  const name = killed.slice(storage.dir.length + 1)
+  assert.deepEqual(readdirSync(storage.dir).sort(), [name, own].sort())
+  // Cleared by the look at every file, once no write could still be making
+  // it; one being made now is left alone.
+  const writing = killed.replace(/\.2\./, '.4.')
+  writeFileSync(writing, '{"half')
+  const hours = Date.now() / 1000 - 2 * 3600
+  utimesSync(killed, hours, hours)
+  const other: OAuthRecord = { kind: 'pending', key: { state: 's' } }
+  await storage.write(other, {}, 0)
+  await storage.remove(other, 1)
+  const left = readdirSync(storage.dir)
+  assert.ok(!left.includes(name))
+  assert.ok(left.includes(own))
+  assert.ok(left.includes(writing.slice(storage.dir.length + 1)))
 })
 
 test('another user, upstream, resource or kind is another record', async (t) => {
@@ -398,6 +413,97 @@ test('a listing reads the directory once, however many records there are', async
   assert.equal(reads, 1)
 })
 
+test('a record is read, written and removed by name: what it costs does not grow with the store', async (t) => {
+  const dir = directory(t)
+  const storage = new FileOAuthStorage(dir)
+  const other = new FileOAuthStorage(dir)
+  for (let i = 0; i < 300; i++)
+    await other.write({ kind: 'grant', key: { principal: `u${i}` } }, i, 0)
+  await storage.write(grant, tokens, 0)
+  // This process's first removal looks at every file, once an hour.
+  const first: OAuthRecord = { kind: 'pending', key: { state: 'first' } }
+  await storage.write(first, {}, 0)
+  await storage.remove(first, 1)
+  const all = storage['all'].bind(storage)
+  const readFile = storage['readFile'].bind(storage)
+  let listed = 0
+  let opened = 0
+  storage['all'] = () => (listed++, all())
+  storage['readFile'] = (...args: Parameters<typeof readFile>) => (
+    opened++,
+    readFile(...args)
+  )
+  const cost = async (what: () => Promise<unknown>) => {
+    listed = opened = 0
+    await what()
+    return { listed, opened }
+  }
+  // Its newest generation, and that there is none after it.
+  assert.deepEqual(await cost(() => storage.read(grant)), {
+    listed: 0,
+    opened: 3,
+  })
+  assert.deepEqual(await cost(() => storage.write(grant, { next: 1 }, 1)), {
+    listed: 0,
+    opened: 3,
+  })
+  // Moved on by another process, the generation this one knew cleared: read
+  // on from it.
+  await other.write(grant, tokens, 2)
+  assert.deepEqual(await cost(() => storage.read(grant)), {
+    listed: 0,
+    opened: 5,
+  })
+  assert.deepEqual(await storage.read(grant), { value: tokens, generation: 3 })
+  assert.deepEqual(await cost(() => storage.remove(grant, 3)), {
+    listed: 0,
+    opened: 3,
+  })
+  assert.equal(await storage.read(grant), undefined)
+  // One found missing is missing still, for a minute, without listing.
+  const missing: OAuthRecord = { kind: 'grant', key: { principal: 'none' } }
+  assert.equal((await cost(() => storage.read(missing))).listed, 1)
+  assert.deepEqual(await cost(() => storage.read(missing)), {
+    listed: 0,
+    opened: 4,
+  })
+  // Made since by another process: found by name.
+  await other.write(missing, 'made', 0)
+  assert.deepEqual(await storage.read(missing), {
+    value: 'made',
+    generation: 1,
+  })
+  // Found missing a minute ago: the directory says, as another process may
+  // have moved one made since past where it starts.
+  const gone: OAuthRecord = { kind: 'grant', key: { principal: 'gone' } }
+  assert.equal(await storage.read(gone), undefined)
+  for (let generation = 0; generation < 3; generation++)
+    await other.write(gone, generation, generation)
+  assert.equal(await storage.read(gone), undefined)
+  const known = storage['known'] as Map<string, { at: number }>
+  for (const one of known.values()) one.at -= 60_000
+  assert.deepEqual(await storage.read(gone), { value: 2, generation: 3 })
+})
+
+test('the newest generations of only so many records are remembered', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  const known = storage['known'] as Map<string, unknown>
+  for (let i = 0; i <= KNOWN_MOST; i++) storage['remember'](`r${i}`, 1)
+  assert.equal(known.size, KNOWN_MOST)
+  assert.ok(!known.has('r0'))
+  // The most recently used is kept.
+  storage['remember']('r1', 2)
+  storage['remember']('extra', 1)
+  assert.ok(known.has('r1'))
+  assert.ok(!known.has('r2'))
+  const removals = storage['removals'] as Map<string, number>
+  for (let i = 0; i < KNOWN_MOST; i++) removals.set(`x${i}`, Date.now())
+  storage['forgotAt'] = Date.now()
+  await storage['forgetRemoved']('y', 1)
+  assert.equal(removals.size, KNOWN_MOST)
+  assert.ok(!removals.has('x0'))
+})
+
 test('a record written again while it is listed is listed as it is now', async (t) => {
   const dir = directory(t)
   const storage = new FileOAuthStorage(dir)
@@ -418,26 +524,73 @@ test('a record written again while it is listed is listed as it is now', async (
   ])
 })
 
-test('removals to forget are looked for at most once a minute', async (t) => {
+test('this process’s removals are forgotten a day on by name, at most once a minute, without listing', async (t) => {
   const storage = new FileOAuthStorage(directory(t))
   const pending = (state: string): OAuthRecord => ({
     kind: 'pending',
     key: { state },
   })
+  // Made long ago, by this process: its time is remembered with its name.
   await storage.write(pending('old'), {}, 0)
   await storage.remove(pending('old'), 1)
   const [removal] = readdirSync(storage.dir)
   const day = Date.now() / 1000 - 25 * 3600
   utimesSync(join(storage.dir, removal), day, day)
+  const removals = storage['removals'] as Map<string, number>
+  for (const [path, at] of removals) removals.set(path, at - 25 * 3600_000)
+  const all = storage['all'].bind(storage)
+  let listed = 0
+  storage['all'] = () => (listed++, all())
   // Within the minute: the day-old removal is still there.
   await storage.write(pending('new'), {}, 0)
   await storage.remove(pending('new'), 1)
   assert.ok(readdirSync(storage.dir).includes(removal))
-  // A minute on, it is forgotten.
+  // A minute on, it is forgotten, by its name: the directory is not read.
   storage['forgotAt'] -= 60_000
   await storage.write(pending('next'), {}, 0)
   await storage.remove(pending('next'), 1)
   assert.ok(!readdirSync(storage.dir).includes(removal))
+  // A recent one of this process's is not.
+  assert.equal(readdirSync(storage.dir).length, 2)
+  // Each write of a new record looked at the directory twice (to find it,
+  // then to be sure it is the newest): no removal did.
+  assert.equal(listed, 4)
+})
+
+test('removals another process made are forgotten by a look at every file, at most once an hour', async (t) => {
+  const dir = directory(t)
+  const storage = new FileOAuthStorage(dir)
+  const other = new FileOAuthStorage(dir)
+  const pending = (state: string): OAuthRecord => ({
+    kind: 'pending',
+    key: { state },
+  })
+  // This process's first removal looks at every file.
+  await storage.write(pending('first'), {}, 0)
+  await storage.remove(pending('first'), 1)
+  await other.write(pending('theirs'), {}, 0)
+  await other.remove(pending('theirs'), 1)
+  // Too big to be a removal: never read to find out.
+  const big = pending('x'.repeat(REMOVAL_MOST))
+  await other.write(big, {}, 0)
+  await other.remove(big, 1)
+  const day = Date.now() / 1000 - 25 * 3600
+  for (const name of readdirSync(dir)) utimesSync(join(dir, name), day, day)
+  const before = readdirSync(dir).length
+  // A minute on, not an hour: this process forgets its own only.
+  storage['forgotAt'] -= 60_000
+  await storage.write(pending('second'), {}, 0)
+  await storage.remove(pending('second'), 1)
+  assert.equal(readdirSync(dir).length, before + 1)
+  // An hour on: every file is looked at.
+  storage['forgotAt'] -= 60_000
+  storage['sweptAt'] -= 3600_000
+  await storage.write(pending('third'), {}, 0)
+  await storage.remove(pending('third'), 1)
+  const left = readdirSync(dir).map(
+    (name) => JSON.parse(readFileSync(join(dir, name), 'utf8')).key.state,
+  )
+  assert.deepEqual(left.sort(), ['second', 'third', big.key.state].sort())
 })
 
 test('a record with an empty key is a record too, and something that cannot be read is not listed', async (t) => {
@@ -617,6 +770,7 @@ test('a reader lists only the kinds it asks for: links and sign-ins beside grant
   for (const kind of ['grant', 'client', 'pending', 'key'] as const)
     assert.deepEqual(await storage.list(kind), [])
   storage['forgotAt'] -= 60_000
+  storage['sweptAt'] -= 3600_000
   await storage.write(grant, tokens, 0)
   await storage.remove(grant, 1)
   // The live ones are as they were; the day-old removal is forgotten.

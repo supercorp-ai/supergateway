@@ -842,10 +842,26 @@ export class ConnectPage {
         else await this.drop(storage, { kind, key: one.key }, one)
       }
       if (kind !== 'user') await this.census(storage, 'user')
+      if (kind === 'signin') await this.dropPending(storage, now)
     }
     for (const [id, { expiresAt }] of census.live)
       if (expiresAt <= now) census.live.delete(id)
     return census.live
+  }
+
+  // Users' logins to servers that never ended (their process stopped):
+  // removed a PRUNE after they expired, when nothing resumes them. The
+  // gateway's own (`supergateway login`'s) are left to it.
+  private async dropPending(storage: OAuthStorage, now: number) {
+    for (const one of await storage.list('pending')) {
+      const { expiresAt } = Object(one.value) as { expiresAt?: unknown }
+      if (
+        one.key.principal !== 'local' &&
+        typeof expiresAt === 'number' &&
+        expiresAt + PRUNE <= now
+      )
+        await this.drop(storage, { kind: 'pending', key: one.key }, one)
+    }
   }
 
   // Ended or removed here: not counted until the next listing.

@@ -3,6 +3,7 @@ import { constants } from 'node:fs'
 import {
   chmod,
   link,
+  lstat,
   mkdir,
   open,
   readdir,
@@ -156,8 +157,21 @@ const FORMAT = 1
 // How long a removal is remembered, in ms: far past any writer still acting
 // on what it read before.
 const FORGET = 24 * 3600 * 1000
-// How often removals to forget are looked for, at most, in ms.
+// How often removals to forget are looked for, at most, in ms: this
+// process's own, by name.
 const FORGET_EVERY = 60_000
+// How often every file is looked at for removals to forget, at most, in ms:
+// those of processes that ended before they could.
+const SWEEP_EVERY = 3600_000
+// The most a removal's file holds, in bytes: a bigger file is a record, and
+// is never read to find out.
+export const REMOVAL_MOST = 4096
+// How many records' newest generations are remembered, and how many of this
+// process's removals: past that, the oldest are found by listing.
+export const KNOWN_MOST = 20_000
+// How long "no such record" is taken as so without listing again, in ms: a
+// record another process made since can have moved past where it starts.
+const ABSENT_FOR = 60_000
 // File systems without hard links say so in one of these (Linux FAT: EPERM).
 const noLinkCodes = ['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']
 // Never follow a link planted where a record should be. Windows has no
@@ -194,6 +208,13 @@ export class FileOAuthStorage implements OAuthStorage {
   private unlinked = false
   // When this looked for removals to forget last, in ms since the epoch.
   private forgotAt = -Infinity
+  // When this looked at every file for them last.
+  private sweptAt = -Infinity
+  // The newest generation found of each record, by its file's base name (0:
+  // none, then), and when: where reading it by name starts.
+  private readonly known = new Map<string, { generation: number; at: number }>()
+  // This process's removals, by file, and when they were made.
+  private readonly removals = new Map<string, number>()
 
   constructor(
     dir: string,
@@ -214,8 +235,8 @@ export class FileOAuthStorage implements OAuthStorage {
   }
 
   async remove(record: OAuthRecord, expected: number) {
-    if (await this.save(record, expected, { removed: true }))
-      await this.forgetRemoved()
+    const generation = await this.save(record, expected, { removed: true })
+    if (generation) await this.forgetRemoved(this.base(record), generation)
   }
 
   async discard(record: OAuthRecord) {
@@ -247,8 +268,10 @@ export class FileOAuthStorage implements OAuthStorage {
     for (let attempt = 0; ; attempt++) {
       const newest = (await this.generations(base))[0].generation
       try {
-        await this.commit(record, base, newest, newest, { removed: true })
-        return this.forgetRemoved()
+        const generation = await this.commit(record, base, newest, newest, {
+          removed: true,
+        })
+        return this.forgetRemoved(base, generation)
       } catch (error) {
         if (!(error instanceof OAuthConflictError) || attempt === 4) throw error
       }
@@ -338,27 +361,58 @@ export class FileOAuthStorage implements OAuthStorage {
     if (this.unlinked) await this.create(record, expected, name, text)
     else await this.link(record, expected, base, generation, text)
     // A writer that slept from its read until now can link a generation long
-    // since cleared: the newest generation says whether it is the record.
-    const newest = Math.max(
-      ...(await this.generations(base)).map((one) => one.generation),
-    )
-    if (newest !== generation) throw new OAuthConflictError(record, expected)
+    // since cleared: then it is not the record, and its file goes, so that
+    // what is left is a run of generations up to the newest.
+    if (!(await this.newest(base, generation))) {
+      this.known.delete(base)
+      await this.clear(base, generation).catch(ignore)
+      throw new OAuthConflictError(record, expected)
+    }
+    this.remember(base, generation)
     await this.synced()
-    // What this write supersedes. Nothing after the write is in place may
-    // fail it: another writer may be clearing the same files.
-    const superseded = (await this.all()).filter((name) => {
-      const file = ownFile.exec(name)
-      return (
-        file?.[1] === base.slice(this.dir.length + 1) &&
-        Number(file[2]) < generation
-      )
-    })
-    await Promise.all(
-      superseded.map((name) =>
-        rm(join(this.dir, name), { force: true }).catch(ignore),
-      ),
-    )
+    // What this write supersedes, oldest first: what is left is always that
+    // run. Nothing after the write is in place may fail it: another writer
+    // may be clearing the same files.
+    let oldest = generation - 1
+    while (oldest > 1 && (await this.there(base, oldest - 1))) oldest--
+    for (let one = oldest; one < generation; one++)
+      await this.clear(base, one).catch(ignore)
     return generation
+  }
+
+  // Whether `generation`, just put in place, is the record's newest. Every
+  // generation is cleared only once a newer one is in place, oldest first,
+  // and only after the one before it: so the one before still there means
+  // none newer was cleared to make room for this one. The first has none
+  // before it, and the directory says.
+  private async newest(base: string, generation: number) {
+    if (generation === 1)
+      return (await this.generations(base))[0].generation === 1
+    return (
+      (await this.there(base, generation - 1)) &&
+      !(await this.there(base, generation + 1))
+    )
+  }
+
+  // Whether a generation's file is there, written or kept.
+  private async there(base: string, generation: number) {
+    for (const ending of ['json', 'unsaved'])
+      if (await present(`${base}.${generation}.${ending}`)) return true
+    return false
+  }
+
+  // Removes a generation's files.
+  private async clear(base: string, generation: number) {
+    for (const ending of ['json', 'unsaved'])
+      await rm(`${base}.${generation}.${ending}`, { force: true })
+  }
+
+  // Remembers a record's newest generation, as the most recently used.
+  private remember(base: string, generation: number) {
+    this.known.delete(base)
+    this.known.set(base, { generation, at: Date.now() })
+    if (this.known.size > KNOWN_MOST)
+      this.known.delete(this.known.keys().next().value!)
   }
 
   // Writes a synced temporary file and links it to the generation's name.
@@ -466,18 +520,39 @@ export class FileOAuthStorage implements OAuthStorage {
   }
 
   // Forgets removals made a day ago or more, so removed records, a sign-in
-  // each, do not pile up: looked for at most once a FORGET_EVERY, as it
-  // looks at every file. A file that cannot be read is left alone.
-  private async forgetRemoved() {
+  // each, do not pile up: this process's own (`base`'s `generation` the
+  // newest), by name, looked for at most once a FORGET_EVERY; every file,
+  // for those of processes that ended first, at most once a SWEEP_EVERY. A
+  // file that cannot be read is left alone.
+  private async forgetRemoved(base: string, generation: number) {
+    this.removals.set(`${base}.${generation}.json`, Date.now())
+    if (this.removals.size > KNOWN_MOST)
+      this.removals.delete(this.removals.keys().next().value!)
     const now = Date.now()
     if (now - this.forgotAt < FORGET_EVERY) return
     this.forgotAt = now
-    const names = (await this.all()).filter((name) => committed.test(name))
+    let paths = [...this.removals]
+      .filter(([, at]) => now - at >= FORGET)
+      .map(([path]) => path)
+    paths.forEach((path) => this.removals.delete(path))
+    if (now - this.sweptAt >= SWEEP_EVERY) {
+      this.sweptAt = now
+      const names = await this.all()
+      paths = names
+        .filter((name) => committed.test(name))
+        .map((name) => join(this.dir, name))
+      // What a writer killed part way left: no write takes an hour.
+      await Promise.all(
+        names
+          .filter((name) => ownFile.exec(name)?.[3] === 'tmp')
+          .map((name) =>
+            clearIfOlder(join(this.dir, name), now - SWEEP_EVERY).catch(ignore),
+          ),
+      )
+    }
     // One cleared meanwhile, or a link planted here, is left alone.
     await Promise.all(
-      names.map((name) =>
-        forgetIfRemoved(join(this.dir, name), now).catch(ignore),
-      ),
+      paths.map((path) => forgetIfRemoved(path, now).catch(ignore)),
     )
   }
 
@@ -495,8 +570,61 @@ export class FileOAuthStorage implements OAuthStorage {
 
   // The newest generation of a record, written or kept; at one generation,
   // the one written. Read, and checked against `record` if given; found in
-  // `names`, the directory as just read, if given.
+  // `names`, the directory as just read, if given; else by name from the
+  // generation last found, the directory read only if that cannot say.
   private async latest(
+    base: string,
+    record?: OAuthRecord,
+    names?: string[],
+  ): Promise<Envelope | undefined> {
+    if (!names) {
+      const found = await this.byName(base, record)
+      if (found) return found.latest
+    }
+    const latest = await this.listed(base, record, names)
+    if (latest) this.remember(base, latest.generation)
+    else this.remember(base, 0)
+    return latest
+  }
+
+  // The newest generation, read by name from the one last found: the
+  // generations there are a run up to the newest (see `newest`), so the
+  // first missing after one found ends it. The one last found may have been
+  // cleared for a newer one; past that, or a file half written, the
+  // directory says (undefined). A record found missing a moment ago is
+  // missing still, if its first generations are.
+  private async byName(base: string, record?: OAuthRecord) {
+    const known = this.known.get(base)
+    if (!known) return undefined
+    const { generation: from, at } = known
+    if (from === 0 && Date.now() - at >= ABSENT_FOR) return undefined
+    let latest: Envelope | undefined
+    for (let generation = Math.max(from, 1); ; generation++) {
+      let stored = await this.readFile(
+        `${base}.${generation}.json`,
+        record,
+        true,
+      )
+      if (stored === undefined)
+        stored = await this.readFile(
+          `${base}.${generation}.unsaved`,
+          record,
+          true,
+        )
+      if (stored === null) return undefined
+      if (stored === undefined) {
+        if (latest || generation > Math.max(from, 1)) break
+        continue
+      }
+      latest = { ...stored, generation }
+    }
+    if (!latest) return from === 0 ? { latest } : undefined
+    this.remember(base, latest.generation)
+    return { latest }
+  }
+
+  // The newest generation, as the directory says.
+  private async listed(
     base: string,
     record?: OAuthRecord,
     names?: string[],
@@ -644,12 +772,25 @@ const no = () => false
 const HALF_WRITTEN_TRIES = 8
 
 // Removes a record's file if it says the record was removed, a day ago or
-// more.
+// more. A file too big to say so is not read.
 async function forgetIfRemoved(path: string, now: number) {
-  if (now - (await stat(path)).mtimeMs < FORGET) return
+  const info = await stat(path)
+  if (now - info.mtimeMs < FORGET || info.size > REMOVAL_MOST) return
   const text = await readFile(path, { encoding: 'utf8', flag: noLinks })
   if (parse(text)?.removed) await rm(path, { force: true })
 }
+
+// Removes a file last written before `before` (ms since the epoch).
+async function clearIfOlder(path: string, before: number) {
+  if ((await lstat(path)).mtimeMs < before) await rm(path, { force: true })
+}
+
+// Whether a file is there (a link planted there counts: it is in the way).
+const present = (path: string) =>
+  lstat(path).then(yes, (error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return false
+    throw error
+  })
 
 // Writes a new file, readable by its user only, and syncs it to disk.
 async function writeSynced(path: string, text: string) {

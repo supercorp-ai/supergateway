@@ -69,7 +69,12 @@ const setUp = async (t: TestContext, o: Options = {}): Promise<SetUp> => {
   const as = await startOAuthServer({ clients: { gw: '' }, ...o.as })
   t.after(() => as.close())
   const dir = mkdtempSync(join(tmpdir(), 'upstream-auth-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  t.after(async () => {
+    // A login still letting go of its locks first; Windows may hold a
+    // folder a moment after that, so the removal tries again.
+    for (let i = 0; i < 300 && auth['running']; i++) await delay(10)
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+  })
   const storage =
     o.storage ?? new FileOAuthStorage(join(dir, 'oauth'), { lock: { poll: 5 } })
   const seen: (string | null)[] = []

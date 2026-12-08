@@ -346,6 +346,38 @@ test('--oauthLoginMethod browser or print is used over the method the file sets'
   assert.ok(await grantOf(setup))
 })
 
+test('--oauthLoginMethod auto means what it does on the gateway: a browser, the address said too, with no terminal and over the method the file sets', async (t) => {
+  for (const loginMethod of [undefined, 'device', 'paste']) {
+    const setup = await setUp(t)
+    writeFileSync(
+      setup.config,
+      JSON.stringify({
+        oauthDir: setup.tokens,
+        mcpServers: {
+          remote: {
+            url: `${setup.mcp.origin}/mcp`,
+            type: 'streamableHttp',
+            oauth: { clientId: 'gw', ...(loginMethod && { loginMethod }) },
+          },
+        },
+      }),
+    )
+    const one = run([
+      'login',
+      'remote',
+      '--config',
+      setup.config,
+      '--oauthLoginMethod',
+      'auto',
+    ])
+    assert.equal(await one.code, EXIT.done, one.said())
+    assert.equal(one.opened.length, 1, String(loginMethod))
+    assert.match(one.said(), /^Sign in to \S+ for remote: open http\S+\n/)
+    assert.doesNotMatch(one.said(), /paste|ABCD-EFGH/)
+    assert.ok(await grantOf(setup))
+  }
+})
+
 test('a login that needs an address pasted back, with no terminal, exits 3 having done nothing', async (t) => {
   const setup = await setUp(t)
   // Configured to paste, or sent back to another machine.
@@ -368,12 +400,16 @@ test('a login that needs an address pasted back, with no terminal, exits 3 havin
         },
       }),
     )
-    const one = run(['login', 'remote', '--config', setup.config])
-    assert.equal(await one.code, EXIT.needsTerminal, JSON.stringify(oauth))
-    assert.match(
-      one.said(),
-      /^Error: signing in to remote this way needs the address the browser ends at pasted back, and there is no terminal to paste into\. Run it in a terminal, or sign in with --oauthLoginMethod device\n$/,
-    )
+    // So is a browser, by auto, sent back to another machine.
+    const auto = 'redirectUrl' in oauth ? [['--oauthLoginMethod', 'auto']] : []
+    for (const flags of [[], ...auto]) {
+      const one = run(['login', 'remote', '--config', setup.config, ...flags])
+      assert.equal(await one.code, EXIT.needsTerminal, JSON.stringify(oauth))
+      assert.match(
+        one.said(),
+        /^Error: signing in to remote this way needs the address the browser ends at pasted back, and there is no terminal to paste into\. Run it in a terminal, or sign in with --oauthLoginMethod device\n$/,
+      )
+    }
   }
   assert.equal(setup.as.requests.length, 0)
   assert.equal(setup.mcp.refused, 0)
@@ -708,7 +744,7 @@ test('what the command line gets wrong is said with how to use it', async (t) =>
     ],
     [
       ['login', 'a', '--oauthLoginMethod', 'hosted'],
-      '--oauthLoginMethod takes browser, paste, print or device',
+      '--oauthLoginMethod takes auto, browser, paste, print or device',
     ],
     [['login', 'a', '--noBrowser'], 'Unknown option --noBrowser'],
     [['login', 'a', '--deviceCode'], 'Unknown option --deviceCode'],

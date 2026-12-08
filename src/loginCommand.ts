@@ -57,8 +57,9 @@ import type { Logger } from './types.js'
 const USER_ID = /^user:[0-9a-f]{64}$/
 
 // The ways `oauth login --oauthLoginMethod` signs in: `hosted` is the gateway's
-// connect page, and `auto` a gateway's choice.
-const LOGIN_METHODS = ['browser', 'paste', 'print', 'device']
+// connect page. `auto` is the gateway's default, and means here what it
+// does there: a browser, the address printed either way.
+const LOGIN_METHODS = ['auto', 'browser', 'paste', 'print', 'device']
 
 export const EXIT = {
   done: 0,
@@ -97,12 +98,13 @@ top-level "oauth" settings, if a file is given, else with the gateway's
 --oauth<Field> flags (see supergateway --help), given as the gateway is.
 
   --oauthLoginMethod
-                login: how to sign in, as the gateway's flag says: browser,
-                paste (open nothing: print the address, and read back the
-                one the browser ends at; needs a terminal), print (open
-                nothing, and wait for the browser to come back) or device
-                (a code entered on the server's own page). Unless given, as
-                the file says, else browser
+                login: how to sign in, as the gateway's flag says: auto
+                (as there, a browser), browser, paste (open nothing: print
+                the address, and read back the one the browser ends at;
+                needs a terminal), print (open nothing, and wait for the
+                browser to come back) or device (a code entered on the
+                server's own page). Unless given, as the file says, else
+                browser
   --oauthDir    where logins are kept (default: as the gateway's)
   --prune       logout: remove the logins of every server not in the file
   --user        logout: remove one user's logins, kept for a server that
@@ -181,7 +183,7 @@ export async function runLoginCommand(
         : parsed.oauthDir === ''
           ? '--oauthDir: Expected a non-empty string'
           : method !== undefined && !LOGIN_METHODS.includes(method)
-            ? '--oauthLoginMethod takes browser, paste, print or device'
+            ? '--oauthLoginMethod takes auto, browser, paste, print or device'
             : oauthFlags.length && parsed.config !== undefined
               ? `--${oauthFlags[0]} is for a URL signed in to without --config: set "oauth" in the file instead`
               : oauthFlags.length && someone
@@ -477,6 +479,7 @@ function methodOf(
   parsed: Record<string, unknown>,
   oauth: EntryOAuth,
 ): LoginMethod {
+  if (parsed.oauthLoginMethod === 'auto') return 'browser'
   if (parsed.oauthLoginMethod !== undefined)
     return parsed.oauthLoginMethod as LoginMethod
   const configured = oauth.settings.loginMethod

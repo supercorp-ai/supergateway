@@ -147,7 +147,8 @@ export function argsOf(flags: unknown): { args: string[] } | { error: string } {
         return { error: `Error: ${flag} must be true or false` }
       args.push(value ? flag : `${flag}=false`)
     } else if (kind === 'number') {
-      if (typeof value !== 'number' || !Number.isFinite(value))
+      // Number.isFinite is false for anything not a number: never coerced.
+      if (!Number.isFinite(value))
         return {
           error: `Error: ${flag} must be a number${received(name, value)}`,
         }

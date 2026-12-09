@@ -171,6 +171,11 @@ test('the tokens are taken as granted, however a server spells them', async (t) 
       { access_token: 'a', token_type: 'bearer', scope: 'repo,read:org' },
       { refreshToken: undefined, scope: 'repo read:org', lifetime: undefined },
     ],
+    // Separators at either end, and a refresh token that is not text.
+    [
+      { access_token: 'a', scope: ', read  write,', refresh_token: 5 },
+      { refreshToken: undefined, scope: 'read write' },
+    ],
     [
       { access_token: 'a', expires_in: '120' },
       { lifetime: 120, scope: undefined },
@@ -277,6 +282,14 @@ test('each refusal says what it means for the grant', async (t) => {
       'unauthorized_client',
     ],
     [{ status: 401, body: '' }, 'invalidClient', undefined],
+    // A 401 that names its error is that error.
+    [
+      { status: 401, body: { error: 'invalid_request' } },
+      'rejected',
+      'invalid_request',
+    ],
+    // Only a 2xx is an answer; a 300 not followed is a refusal.
+    [{ status: 300, body: '' }, 'rejected', undefined],
     [
       { status: 400, body: { error: 'invalid_scope' } },
       'rejected',
@@ -480,6 +493,42 @@ test('a device login starts with what the user must type, and where', async (t) 
     ),
   )
   assert.match(none.message, /does not offer device login$/)
+  assert.equal(none.failure, 'rejected')
+})
+
+test('a device login answer is read only from text it holds, and its shortcut as a web address', async (t) => {
+  const answer = (change: Record<string, unknown>) => ({
+    body: {
+      device_code: 'dc',
+      user_code: 'ABCD',
+      verification_uri: 'https://as.example/activate',
+      ...change,
+    },
+  })
+  const { as } = await endpoint(t, [
+    answer({ device_code: 7 }),
+    answer({ user_code: '' }),
+    // An empty page is none: Google's spelling is read instead.
+    answer({ verification_uri: '', verification_url: 'https://g.co/device' }),
+    answer({ verification_uri_complete: 'https://AS.example/activate?c=1' }),
+    { hang: true },
+  ])
+  for (let refused = 0; refused < 2; refused++)
+    assert.match(
+      (await failure(startDeviceLogin(as, pub, {}))).message,
+      /missing device_code, user_code or verification_uri/,
+    )
+  assert.equal(
+    (await startDeviceLogin(as, pub, {})).verificationUri,
+    'https://g.co/device',
+  )
+  // The shortcut as it is opened: a URL's own spelling.
+  assert.equal(
+    (await startDeviceLogin(as, pub, {})).verificationUriComplete,
+    'https://as.example/activate?c=1',
+  )
+  const lost = await failure(startDeviceLogin(as, pub, {}, { timeout: 100 }))
+  assert.match(lost.message, /^The device authorization endpoint at /)
 })
 
 test('a device login whose code or page could not be shown safely is refused; a bad shortcut is dropped', async (t) => {
@@ -612,6 +661,12 @@ test('a private key signs with the algorithm its kind signs with, or the one its
   assert.equal(read.kid, 'k-1')
   assert.equal(read.key.type, 'private')
   assert.equal(clientKey(JSON.stringify({ ...jwk, alg: 'PS384' })).alg, 'PS384')
+  // Every algorithm a key of its kind signs with may be named.
+  for (const alg of ['RS256', 'RS384', 'RS512', 'PS256', 'PS384', 'PS512'])
+    assert.equal(clientKey(JSON.stringify({ ...jwk, alg })).alg, alg)
+  const ed = generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' })
+  for (const alg of ['EdDSA', 'Ed25519'])
+    assert.equal(clientKey(JSON.stringify({ ...ed, alg })).alg, alg)
   // A kid or alg that is not a string is not one.
   const odd = clientKey(JSON.stringify({ ...jwk, kid: 7, alg: null }))
   assert.equal(odd.alg, 'RS256')

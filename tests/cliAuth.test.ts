@@ -232,6 +232,18 @@ test('a resource of "false" names none, as false does in a file', () => {
   const { oauth } = printed([...remote, '--oauthResource', 'false']).mcpServers
     .default as { oauth: Record<string, unknown> }
   assert.equal(oauth.resource, false)
+  // Any other field's "false" is the text it is.
+  const named = read([
+    ...remote,
+    '--oauthClientId',
+    'false',
+    '--oauthScopes',
+    'false',
+  ])
+  assert.ok(!('error' in named))
+  assert.equal(named.oauth!.settings.clientId, 'false')
+  assert.equal(named.oauth!.settings.scopes, 'false')
+  assert.deepEqual(named.oauth!.problems, [])
 })
 
 test('the client secret comes from SUPERGATEWAY_OAUTH_CLIENT_SECRET(_FILE) unless a flag gives it, and only with --oauth', () => {

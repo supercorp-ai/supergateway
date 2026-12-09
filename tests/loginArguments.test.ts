@@ -59,9 +59,15 @@ test('after oauth, login or logout is the command only first, and with nothing a
     ['login', 'x', '--outputTransport', 'sse'],
     ['login', 'x', '--printConfig'],
     ['login', 'x', '--browser'],
-    // More than one name.
+    // More than one name, whatever else is given.
     ['login', 'a', 'b'],
     ['login', 'a', '--', 'b'],
+    ['login', 'a', 'b', '-h'],
+    ['logout', 'a', 'b', '--prune'],
+    ['logout', 'a', 'b', '--all'],
+    // An option negated is not one the command takes.
+    ['logout', 'x', '--no-prune'],
+    ['login', 'x', '--no-oauth'],
   ]
   for (const args of command)
     assert.equal(isLoginCommand(args), true, args.join(' '))

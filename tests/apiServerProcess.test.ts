@@ -354,8 +354,13 @@ test(
     ]
     assert.notEqual(ann.pid, bob.pid)
     assert.equal(ann.value, null)
-    // {}: as without the hook, one shared process for everyone.
-    const nothing = (await sharing(() => ({}))).servers[0].url!
+    // {}: as without the hook, one shared process for everyone, whether the
+    // hook answered {} or nothing.
+    const nothing = (
+      await sharing(({ headers }) =>
+        headers['x-user'] === 'ann' ? {} : undefined,
+      )
+    ).servers[0].url!
     assert.equal(
       (await initializedBy(nothing, 'ann')).pid,
       (await initializedBy(nothing, 'bob')).pid,

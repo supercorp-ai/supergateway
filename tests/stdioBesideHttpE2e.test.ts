@@ -157,6 +157,8 @@ test(
       `${prefix}Listening on port ${port}`,
     ])
       assert.ok(listing.includes(`${line}\n`), `${line} in:\n${listing}`)
+    // The stdio entry has no path of its own on the port.
+    assert.doesNotMatch(listing, /\[far\]\s+- path:/)
   },
 )
 

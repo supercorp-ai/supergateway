@@ -357,6 +357,8 @@ test(
       [initialize()],
     )
     assert.equal(combined.servers[0].processes.running, 2)
+    // Nothing of it signs in: no logins to report.
+    assert.equal('logins' in combined.servers[0], false)
   },
 )
 

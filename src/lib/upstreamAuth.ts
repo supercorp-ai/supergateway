@@ -623,11 +623,11 @@ export class UpstreamAuth {
       .finally(() => {
         this.running = undefined
       })
-    // Settled by the first prompt, if the login ends without one.
+    // Settled by the first prompt, if the login ends without one. This
+    // handles a failed login too, so one no request waits for any more is
+    // never left unhandled.
     running.done.then(() => prompted(undefined), failed)
-    // A request that stopped waiting must not leave it unhandled, nor a
-    // login nobody started from the connect page.
-    running.done.catch(() => {})
+    // Nor its prompt, when nobody started it from the connect page.
     running.prompted.catch(() => {})
     this.running = running
     return running

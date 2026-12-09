@@ -7,17 +7,19 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { once } from 'node:events'
+import { getEventListeners, once } from 'node:events'
 import { createServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { EntryOAuth } from '../src/config/cliForEntry.js'
 import type { OAuthSettings } from '../src/config/oauthSettings.js'
+import { LockBusyError } from '../src/lib/fileLock.js'
 import { LoginDenialError } from '../src/lib/loginDenial.js'
 import { probing } from '../src/lib/serverHealth.js'
 import type { GrantValue } from '../src/lib/oauthGrant.js'
 import { OAuthHttpError } from '../src/lib/oauthHttp.js'
+import type { LoginPrompt } from '../src/lib/oauthLogin.js'
 import {
   defaultOAuthDir,
   FileOAuthStorage,
@@ -27,6 +29,8 @@ import {
 } from '../src/lib/oauthStorage.js'
 import {
   challengeOf,
+  localLogins,
+  loginsOf,
   OPENS,
   signOut,
   UpstreamAuth,
@@ -37,6 +41,7 @@ import {
   type OAuthServer,
   type OAuthServerOptions,
 } from './helpers/oauth-server.js'
+import { pendingTimers } from './helpers/own-timers.js'
 
 // Signing in to a remote server for the requests sent to it: nothing until
 // it asks, one login for every request that needs one, each request sent
@@ -328,6 +333,9 @@ test('what is wrong with the settings is said when a login would start, and noth
     )
     assert.equal(setup.as.requests.length, 0, String(message))
   }
+  // Node 20 itself is enough.
+  const twenty = await setUp(t, { node: '20.0.0' })
+  assert.equal((await twenty.fetch(twenty.as.resource)).status, 200)
 })
 
 test('a login that cannot work is not started again; one that failed for now is', async (t) => {
@@ -346,6 +354,27 @@ test('a login that cannot work is not started again; one that failed for now is'
     denied('loginFailed', /does not let clients register/),
   )
   assert.equal(lasting.as.requests.length, asked)
+
+  // One that cannot work as configured: not tried again either.
+  const reserved = await setUp(t, {
+    settings: { authorizationParams: { state: 'mine' } },
+  })
+  for (let again = 0; again < 2; again++)
+    await assert.rejects(
+      reserved.fetch(reserved.as.resource),
+      denied('loginFailed', /authorizationParams cannot set state/),
+    )
+  assert.equal(
+    reserved.as.requests.filter((one) => one.path.includes('/.well-known/'))
+      .length,
+    reserved.as.requests.length,
+  )
+  assert.equal(reserved.opened.length, 0)
+  // Said until a restart, as what no login mends.
+  assert.match(
+    String(reserved.auth.status().error),
+    /authorizationParams cannot set state/,
+  )
 
   // The user turned it down: asked again by the next request.
   const later = await setUp(t, { as: { deny: true } })
@@ -424,7 +453,8 @@ test('browsers stop opening after three logins nobody completed, until one does'
     const kept = await setup.storage.read(pending)
     if (kept) await setup.storage.remove(pending, kept.generation)
   }
-  for (let i = 0; i < OPENS + 2; i++) await unanswered()
+  // Past the brake more than once: it is said once, when it first holds.
+  for (let i = 0; i < OPENS + 3; i++) await unanswered()
   assert.equal(setup.opened.length, OPENS)
   assert.equal(
     setup.logs.filter((line) => /not opening a browser again/.test(line))
@@ -491,6 +521,21 @@ test('a 403 for scope signs in again, for the scopes it names as well', async (t
   })
   assert.equal((await other.fetch(other.as.resource)).status, 403)
   assert.equal(other.opened.length, 0)
+  // A 401 naming scopes asks for what is configured: only a step-up adds.
+  const named = await setUp(t, {
+    settings: { scopes: 'read' },
+    answer: (token) =>
+      token
+        ? undefined
+        : new Response('no', {
+            status: 401,
+            headers: {
+              'www-authenticate': `${challenge(named.as)}, scope="admin"`,
+            },
+          }),
+  })
+  assert.equal((await named.fetch(named.as.resource)).status, 200)
+  assert.equal(new URL(named.opened[0]).searchParams.get('scope'), 'read')
 })
 
 test('a grant given less than is configured now needs a login, asked for all of it', async (t) => {
@@ -841,6 +886,144 @@ test('a grant is kept under its issuer without a trailing slash, and signed in, 
   assert.equal(got.issuer, setup.as.issuer)
 })
 
+test('oauth login asks the server as a gateway would, and says which server each prompt is for', async (t) => {
+  const setup = await setUp(t, { headers: { 'x-tenant': 't1' } })
+  const asked: RequestInit[] = []
+  const prompts: LoginPrompt[] = []
+  const got = await setup.auth.loginNow({
+    method: 'browser',
+    onPrompt: (prompt) => void prompts.push(prompt),
+    send: async (_url, init = {}) => {
+      asked.push(init)
+      // No body to let go of.
+      return new Response(null, {
+        status: 401,
+        headers: { 'www-authenticate': challenge(setup.as) },
+      })
+    },
+  })
+  assert.equal(got.issuer, setup.as.issuer)
+  assert.equal(asked.length, 1)
+  assert.equal(asked[0].method, 'POST')
+  assert.deepEqual(asked[0].headers, {
+    'x-tenant': 't1',
+    'content-type': 'application/json',
+    accept: 'application/json, text/event-stream',
+  })
+  assert.deepEqual(JSON.parse(String(asked[0].body)), {
+    jsonrpc: '2.0',
+    id: 0,
+    method: 'ping',
+  })
+  assert.equal(prompts.length, 1)
+  assert.equal(prompts[0].server, 'remote')
+  assert.equal('principal' in prompts[0], false)
+})
+
+test('oauth login refuses what cannot work, before asking anyone', async (t) => {
+  const send: Fetch = async () => assert.fail('nothing is asked')
+  const how = { method: 'browser' as const, onPrompt: () => {}, send }
+  const setup = await setUp(t, { problems: ['one is wrong', 'two is too'] })
+  await assert.rejects(setup.auth.loginNow(how), {
+    name: 'OAuthLoginError',
+    failure: 'unsupported',
+    message: 'one is wrong; two is too',
+  })
+  const each = await setUp(t, { settings: { tokenSharing: 'user' } })
+  await assert.rejects(each.auth.loginNow(how), {
+    name: 'OAuthLoginError',
+    failure: 'unsupported',
+    message: /^remote signs in each user with their own account/,
+  })
+  // A server that does not ask, and names nowhere to sign in.
+  const bare = await setUp(t, { as: { prm: 'none', metadata: 'none' } })
+  await assert.rejects(
+    bare.auth.loginNow({
+      ...how,
+      send: async () => new Response('open', { status: 200 }),
+    }),
+    {
+      name: 'OAuthLoginError',
+      failure: 'unsupported',
+      message: /does not ask for a login \(it answered 200 without a token\)/,
+    },
+  )
+})
+
+test('oauth logout counts what it removed, asked or not, and a logout stopped removes nothing', async (t) => {
+  const setup = await setUp(t)
+  await setup.fetch(setup.as.resource)
+  const asks: Fetch = async () =>
+    new Response('no', {
+      status: 401,
+      headers: { 'www-authenticate': challenge(setup.as) },
+    })
+  assert.equal((await setup.auth.logout({ send: asks })).removed, 1)
+  assert.equal(await grantOf(setup), undefined)
+  // Signed in again; the server cannot be asked now.
+  await setup.fetch(setup.as.resource)
+  const down: Fetch = async () => {
+    throw new Error('could not reach it')
+  }
+  const out = await setup.auth.logout({ send: down })
+  assert.equal(out.removed, 1)
+  assert.match(out.warnings[0], /removed without being revoked/)
+  assert.equal(await grantOf(setup), undefined)
+  // Stopped while it asks: it fails, and what is kept stays.
+  await setup.fetch(setup.as.resource)
+  const stop = new AbortController()
+  const stopped: Fetch = async () => {
+    stop.abort(new Error('stopped'))
+    throw new Error('stopped')
+  }
+  await assert.rejects(
+    setup.auth.logout({ send: stopped, signal: stop.signal }),
+    /stopped/,
+  )
+  assert.ok(await grantOf(setup))
+  // With nothing kept too: stopped is stopped, never "nothing to remove".
+  const fresh = await setUp(t)
+  const halt = new AbortController()
+  await assert.rejects(
+    fresh.auth.logout({
+      send: async () => {
+        halt.abort(new Error('halted'))
+        throw new Error('halted')
+      },
+      signal: halt.signal,
+    }),
+    /halted/,
+  )
+})
+
+test("the logins kept for one principal are theirs alone: the gateway's, or a user's", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'logins-of-'))
+  t.after(() => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+    } catch {}
+  })
+  const storage = new FileOAuthStorage(join(dir, 'oauth'))
+  const key = (principal: string) => ({
+    principal,
+    issuer: 'https://as.example',
+    resource: 'https://r.example/mcp',
+  })
+  for (const principal of ['local', 'user:a'])
+    for (const kind of ['grant', 'pending'] as const)
+      await storage.write({ kind, key: key(principal) }, { principal }, 0)
+  const of = (logins: Awaited<ReturnType<typeof loginsOf>>) =>
+    logins.map((one) => [one.kind, one.key.principal])
+  assert.deepEqual(of(await localLogins(storage)), [
+    ['grant', 'local'],
+    ['pending', 'local'],
+  ])
+  assert.deepEqual(of(await loginsOf(storage, 'user:a')), [
+    ['grant', 'user:a'],
+    ['pending', 'user:a'],
+  ])
+})
+
 test('a challenge is read as RFC 6750 writes it', () => {
   const read = (header: string | null, status = 401) =>
     challengeOf(
@@ -946,6 +1129,19 @@ test('a refresh that fails for now is a failure to sign in, and refreshing waits
   )
   assert.equal(setup.as.requests.length, asked)
   assert.equal(setup.opened.length, 1)
+})
+
+test('a refresh the token store holds up is unavailable for now, not a failed refresh', async (t) => {
+  const setup = await setUp(t)
+  await setup.fetch(setup.as.resource)
+  setup.as.valid.clear()
+  setup.storage.lock = () =>
+    Promise.reject(new LockBusyError(String(setup.record.key.resource), 1))
+  await assert.rejects(
+    setup.fetch(setup.as.resource),
+    denied('loginFailed', /Waited 1 ms for the lock/, 'unavailable'),
+  )
+  assert.notEqual(setup.auth.status().state, 'paused')
 })
 
 test('a login granted less than configured is a failure to sign in, not a token', async (t) => {
@@ -1493,6 +1689,18 @@ test('a request given up on stops waiting for the login, which goes on', async (
   assert.equal((await setup.fetch(setup.as.resource)).status, 200)
 })
 
+test('a request that waited for a login leaves no timer behind, nor a listener on its signal', async (t) => {
+  const setup = await setUp(t, { settings: { loginWait: 60_000 } })
+  const pending = pendingTimers(t, /src[\\/]lib[\\/]upstreamAuth\./)
+  const { signal } = new AbortController()
+  const response = await setup.fetch(setup.as.resource, { signal })
+  assert.equal(response.status, 200)
+  assert.equal(setup.opened.length, 1)
+  // The wait was set, and let go of once the login ended.
+  assert.equal(pending.size, 0)
+  assert.equal(getEventListeners(signal, 'abort').length, 0)
+})
+
 test('a health check uses a token kept, but never starts a login', async (t) => {
   // Long enough for the address to be known, on a slow machine too.
   const setup = await setUp(t, { signIn: false, settings: { loginWait: 2000 } })
@@ -1862,4 +2070,17 @@ test('signing out reads and removes a grant under its lock, and revokes every lo
   )
   assert.equal(removes, 1)
   storage.remove = remove
+  // A read that fails for another reason than what is kept is no damaged
+  // grant: nothing is removed.
+  let failed = 0
+  storage.read = async (one) => {
+    if (failed++ === 0) throw new Error('permission denied')
+    return read(one)
+  }
+  await assert.rejects(
+    signOut(storage, busy, async () => []),
+    /permission denied/,
+  )
+  storage.read = read
+  assert.ok(await storage.read(busy))
 })

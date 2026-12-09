@@ -32,13 +32,13 @@ const quiet = { info() {}, error() {} }
 
 function sessionOf(shared: SharedProcess) {
   const received: Message[] = []
-  let exited = false
+  let exits = 0
   const owner: ChildOwner = {
     message: (message) => received.push(message),
     nonJson() {},
     stderr() {},
     failure() {},
-    exit: () => (exited = true),
+    exit: () => exits++,
     output: () => undefined,
   }
   let left = 0
@@ -47,7 +47,10 @@ function sessionOf(shared: SharedProcess) {
     peer,
     received,
     get exited() {
-      return exited
+      return exits > 0
+    },
+    get exits() {
+      return exits
     },
     get left() {
       return left
@@ -163,6 +166,9 @@ test('progress tokens are renumbered, and progress reaches its own session', asy
     toA.params._meta.progressToken,
     toB.params._meta.progressToken,
   )
+  // Never spelled as one of the gateway's request ids.
+  assert.match(toA.params._meta.progressToken, /^sg:p\d+$/)
+  assert.match(toA.id, /^sg:\d+$/)
   process.say({
     jsonrpc: '2.0',
     method: 'notifications/progress',
@@ -184,6 +190,7 @@ test('progress tokens are renumbered, and progress reaches its own session', asy
 
 test('a session cancels only its own requests', async () => {
   const { process, a, b } = await ready()
+  a.send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
   a.send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: {} })
   const sent = process.last('tools/call')
   b.send({
@@ -203,6 +210,16 @@ test('a session cancels only its own requests', async () => {
   })
   const cancel = process.last('notifications/cancelled')
   assert.equal(cancel.params.requestId, sent.id)
+  // Cancelled, it is over: a late answer goes nowhere, and once the other
+  // is answered too, a is busy with nothing.
+  process.say({ jsonrpc: '2.0', id: sent.id, result: {} })
+  assert.equal(a.answer(3), undefined)
+  process.say({ jsonrpc: '2.0', id: process.last('tools/list').id, result: {} })
+  process.say({ jsonrpc: '2.0', id: 90, method: 'roots/list' })
+  assert.match(
+    process.written.find((m) => m.id === 90)!.error.message,
+    /no single client to ask/,
+  )
 })
 
 test('what the process asks goes to the one session with a request in flight', async () => {
@@ -224,6 +241,9 @@ test('what the process asks goes to the one session with a request in flight', a
   // Another session can't answer it for it.
   b.send({ jsonrpc: '2.0', id: 51, result: { action: 'accept' } })
   assert.equal(process.written.filter((m) => m.id === 51).length, 0)
+  a.send({ jsonrpc: '2.0', id: 51, result: { action: 'accept' } })
+  assert.equal(process.written.filter((m) => m.id === 51).length, 1)
+  // Answered once: a second answer is not passed on.
   a.send({ jsonrpc: '2.0', id: 51, result: { action: 'accept' } })
   assert.equal(process.written.filter((m) => m.id === 51).length, 1)
   // Its completion goes to the same session.
@@ -295,14 +315,30 @@ test('subscriptions are counted, and updates go only to subscribers', async () =
     method: 'resources/unsubscribe',
     params: { uri: 'file:///x' },
   })
+  await delay(1)
+  assert.deepEqual(a.answer(3), { jsonrpc: '2.0', id: 3, result: {} })
   assert.equal(
     process.written.filter((m) => m.method === 'resources/unsubscribe').length,
     0,
   )
   b.peer.stop()
+  const unsubscribes = process.written.filter(
+    (m) => m.method === 'resources/unsubscribe',
+  )
+  assert.equal(unsubscribes.length, 1)
+  assert.deepEqual(unsubscribes[0], {
+    jsonrpc: '2.0',
+    id: unsubscribes[0].id,
+    method: 'resources/unsubscribe',
+    params: { uri: 'file:///x' },
+  })
+  // The gateway's own request, told apart from the sessions'.
+  assert.match(unsubscribes[0].id, /^sg:own\d+$/)
+  // Subscribed again later: the process is subscribed again.
+  subscribe(a, 5)
   assert.equal(
-    process.written.filter((m) => m.method === 'resources/unsubscribe').length,
-    1,
+    process.written.filter((m) => m.method === 'resources/subscribe').length,
+    2,
   )
   // A refused subscription counts nobody.
   subscribe(a, 4)
@@ -328,7 +364,7 @@ test('each session has its own log level, and a log message goes where it can', 
     params: { level: 'debug' },
   })
   await delay(1)
-  assert.deepEqual(a.answer(11).result, {})
+  assert.deepEqual(a.answer(11), { jsonrpc: '2.0', id: 11, result: {} })
   // The process sends at the most verbose asked.
   assert.equal(process.last('logging/setLevel').params.level, 'debug')
   // Asked again at the same: nothing new for the process.
@@ -356,10 +392,11 @@ test('each session has its own log level, and a log message goes where it can', 
   // a in flight: a gets what it asked for, and not below.
   a.send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: {} })
   log('info')
+  log('error')
   log('critical')
   assert.deepEqual(
     logs(a).map((m) => m.params.level),
-    ['critical'],
+    ['error', 'critical'],
   )
   // Any other notification of the process's goes the same way.
   process.say({ jsonrpc: '2.0', method: 'notifications/custom' })
@@ -423,7 +460,11 @@ test('tasks belong to the session that started them', async () => {
     params: { taskId: 't1' },
   })
   await delay(1)
-  assert.equal(b.answer(2).error.message, 'No such task')
+  assert.deepEqual(b.answer(2), {
+    jsonrpc: '2.0',
+    id: 2,
+    error: { code: -32602, message: 'No such task' },
+  })
   a.send({
     jsonrpc: '2.0',
     id: 3,
@@ -439,6 +480,13 @@ test('tasks belong to the session that started them', async () => {
     result: { tasks: [{ taskId: 't1' }, { taskId: 't2' }] },
   })
   assert.deepEqual(b.answer(4).result.tasks, [])
+  a.send({ jsonrpc: '2.0', id: 6, method: 'tasks/list' })
+  process.say({
+    jsonrpc: '2.0',
+    id: process.last('tasks/list').id,
+    result: { tasks: [{ taskId: 't1' }, { taskId: 't2' }] },
+  })
+  assert.deepEqual(a.answer(6).result.tasks, [{ taskId: 't1' }])
   // A task's status goes to its owner, even while another session is the
   // only one busy; one for a task nobody started goes nowhere.
   b.send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: {} })
@@ -516,10 +564,11 @@ test('a session that leaves cancels what it had in flight', async () => {
   await a.peer.stop()
   await a.peer.stop()
   assert.equal(a.left, 1)
-  assert.equal(
-    process.last('notifications/cancelled').params.requestId,
-    sent.id,
-  )
+  assert.deepEqual(process.last('notifications/cancelled'), {
+    jsonrpc: '2.0',
+    method: 'notifications/cancelled',
+    params: { requestId: sent.id, reason: 'The client left' },
+  })
   // What it was owed goes nowhere.
   process.say({ jsonrpc: '2.0', id: sent.id, result: {} })
   a.send({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
@@ -570,6 +619,13 @@ test('a process that stops fails what was in flight, and is set up again once re
     'logging/setLevel',
     'tools/list',
   ])
+  const again = replacement.last('resources/subscribe')
+  assert.deepEqual(again, {
+    jsonrpc: '2.0',
+    id: again.id,
+    method: 'resources/subscribe',
+    params: { uri: 'file:///x' },
+  })
 })
 
 test('a process stopped before its handshake waits for a session to make it', async () => {
@@ -653,7 +709,8 @@ test('a process given up on ends every session, once', async () => {
   const { shared, a, b } = await ready()
   shared.lost()
   shared.lost()
-  assert.equal(a.exited && b.exited, true)
+  assert.equal(a.exits, 1)
+  assert.equal(b.exits, 1)
   assert.equal(a.peer.gone, true)
   // A session that left hears nothing more.
   a.peer.stop()
@@ -671,7 +728,11 @@ test('the process output that is not a message is logged', async () => {
   process.owner.stderr('warning')
   process.owner.failure('stdin', new Error('broken pipe'))
   assert.equal(process.owner.output(), undefined)
-  assert.equal(lines.length, 3)
+  assert.deepEqual(lines, [
+    'Child non-JSON: garbage',
+    'Child stderr: warning',
+    'Shared server process failure: Error: broken pipe',
+  ])
 })
 
 test('an initialize answered after a newer one is not delivered twice', async () => {
@@ -947,4 +1008,153 @@ test('an answer the gateway gives a session that has just left goes nowhere', as
   await a.peer.stop()
   await delay(1)
   assert.equal(a.received.length, before)
+})
+
+test('a level set while the process is down is sent once, after its handshake', async () => {
+  const { process, shared, a } = await ready()
+  process.owner.exit(1, null)
+  a.send({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'logging/setLevel',
+    params: { level: 'debug' },
+  })
+  const replacement = new FakeProcess()
+  shared.replaced(replacement as unknown as ServerProcess)
+  replacement.say({
+    jsonrpc: '2.0',
+    id: replacement.last('initialize').id,
+    result: { protocolVersion: '2025-06-18', capabilities: { logging: {} } },
+  })
+  const levels = replacement.written.filter(
+    (m) => m.method === 'logging/setLevel',
+  )
+  assert.deepEqual(
+    levels.map((m) => m.params.level),
+    ['debug'],
+  )
+})
+
+test('a session that left is no one to ask, and what it asked for is not counted', async () => {
+  const { process, a, b } = await ready()
+  // a leaves with a call and a subscription in flight.
+  a.send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {} })
+  a.send({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'resources/subscribe',
+    params: { uri: 'u' },
+  })
+  const subscribing = process.last('resources/subscribe')
+  await a.peer.stop()
+  // The process asks: b is not busy, and a is gone.
+  process.say({ jsonrpc: '2.0', id: 80, method: 'roots/list' })
+  assert.match(
+    process.written.find((m) => m.id === 80)!.error.message,
+    /no single client to ask/,
+  )
+  // Its subscription is answered after it left: nobody holds it, so b's
+  // subscription goes to the process.
+  process.say({ jsonrpc: '2.0', id: subscribing.id, result: {} })
+  b.send({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'resources/subscribe',
+    params: { uri: 'u' },
+  })
+  assert.equal(
+    process.written.filter((m) => m.method === 'resources/subscribe').length,
+    2,
+  )
+})
+
+test('a session that leaves leaves nothing of its own behind', async () => {
+  const { process, shared, a } = await ready()
+  const kept = shared as unknown as Record<
+    'progress' | 'asked' | 'elicitations' | 'tasks',
+    Map<string, unknown>
+  >
+  // A task of its own, a call with progress in flight, and a question of
+  // the process's, with an elicitation, waiting for its answer.
+  a.send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { task: {} } })
+  process.say({
+    jsonrpc: '2.0',
+    id: process.last('tools/call').id,
+    result: { task: { taskId: 't1' } },
+  })
+  a.send({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { _meta: { progressToken: 'p' } },
+  })
+  process.say({
+    jsonrpc: '2.0',
+    id: 60,
+    method: 'elicitation/create',
+    params: { elicitationId: 'e1' },
+  })
+  for (const map of ['progress', 'asked', 'elicitations', 'tasks'] as const)
+    assert.equal(kept[map].size, 1, map)
+  await a.peer.stop()
+  for (const map of ['progress', 'asked', 'elicitations', 'tasks'] as const)
+    assert.equal(kept[map].size, 0, map)
+})
+
+test("what the process says about a session's question reaches it, busy or not", async () => {
+  const { process, a, b } = await ready()
+  a.send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {} })
+  process.say({
+    jsonrpc: '2.0',
+    id: 61,
+    method: 'elicitation/create',
+    params: { elicitationId: 'e2' },
+  })
+  process.say({ jsonrpc: '2.0', id: 62, method: 'roots/list' })
+  // a's call is answered, and b is the busy one now.
+  process.say({ jsonrpc: '2.0', id: process.last('tools/call').id, result: {} })
+  b.send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {} })
+  process.say({
+    jsonrpc: '2.0',
+    method: 'notifications/elicitation/complete',
+    params: { elicitationId: 'e2' },
+  })
+  process.say({
+    jsonrpc: '2.0',
+    method: 'notifications/cancelled',
+    params: { requestId: 62 },
+  })
+  const heard = (s: typeof a) =>
+    s.received
+      .filter((m) => m.method?.startsWith('notifications/'))
+      .map((m) => m.method)
+  assert.deepEqual(heard(a), [
+    'notifications/elicitation/complete',
+    'notifications/cancelled',
+  ])
+  assert.deepEqual(heard(b), [])
+})
+
+test('a question without an elicitation id ties no completion to its session', async () => {
+  const { process, a } = await ready()
+  a.send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {} })
+  process.say({ jsonrpc: '2.0', id: 63, method: 'roots/list' })
+  process.say({ jsonrpc: '2.0', id: process.last('tools/call').id, result: {} })
+  process.say({
+    jsonrpc: '2.0',
+    method: 'notifications/elicitation/complete',
+    params: {},
+  })
+  assert.equal(
+    a.received.filter((m) => m.method === 'notifications/elicitation/complete')
+      .length,
+    0,
+  )
+})
+
+test('a message from the process with neither id nor method goes to the busy session', async () => {
+  const { process, a } = await ready()
+  a.send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {} })
+  process.say({ jsonrpc: '2.0', result: {} })
+  assert.deepEqual(a.received.at(-1), { jsonrpc: '2.0', result: {} })
 })

@@ -2,7 +2,7 @@ import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import * as http from 'node:http'
 import { createServer, type Server } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { connect, type AddressInfo } from 'node:net'
 import {
   CallbackPortError,
   listenForCallback,
@@ -70,6 +70,7 @@ test('the default redirect is listened on at one free port, on 127.0.0.1 and ::1
     ['referrer-policy', 'no-referrer'],
     ['x-content-type-options', 'nosniff'],
     ['content-security-policy', "default-src 'none'"],
+    ['connection', 'close'],
   ])
     assert.equal(res.headers.get(name), value)
   assert.equal(params.get('code'), 'c1')
@@ -94,22 +95,25 @@ test('an answer for another login, another path or another method is turned away
   )
   let settled = false
   void callback.answer.then(() => (settled = true))
+  const another =
+    /<p>This is not the sign-in supergateway is waiting for\. Start it again from the terminal\.<\/p>/
   const turned = [
-    ['?code=c&state=<script>alert(1)</script>', 'GET', 400],
-    ['?code=c', 'GET', 400],
-    ['?code=c&state=the-state', 'POST', 405],
+    ['?code=c&state=<script>alert(1)</script>', 'GET', 400, another],
+    ['?code=c', 'GET', 400, another],
+    ['?code=c&state=the-state', 'POST', 405, /<p>Not allowed\.<\/p>/],
   ] as const
-  for (const [query, method, status] of turned) {
+  for (const [query, method, status, says] of turned) {
     const res = await fetch(at(callback, query), { method })
     assert.equal(res.status, status)
     const body = await res.text()
     assert.doesNotMatch(body, /script|alert|code=/)
+    assert.match(body, says)
   }
   const elsewhere = at(callback, '?code=c&state=the-state')
   elsewhere.pathname = '/favicon.ico'
   const missing = await fetch(elsewhere)
   assert.equal(missing.status, 404)
-  await missing.text()
+  assert.match(await missing.text(), /<p>Not found\.<\/p>/)
   await new Promise((resolve) => setTimeout(resolve, 20))
   assert.equal(settled, false)
   const answered = fetch(at(callback, '?code=c2&state=the-state'))
@@ -137,6 +141,8 @@ test('a page held too long says to look at the terminal, and is told nothing mor
 test('a refusal, or an answer without a code, is passed on with a page that does not claim success', async (t) => {
   for (const query of [
     '?error=access_denied&error_description=<b>no</b>&state=the-state',
+    // An error is no sign-in, even with a code beside it.
+    '?error=access_denied&code=c&state=the-state',
     '?state=the-state',
     '?code=&state=the-state',
   ]) {
@@ -180,6 +186,8 @@ test('a redirect to one address, or a host to listen on, is listened on there al
   const res = await fetch(at(v4, '?code=c&state=the-state'))
   assert.equal(res.status, 200)
   await res.text()
+  // Only localhost is listened for on both addresses.
+  if (ipv6) await assert.rejects(fetch(at(v4, '?state=x', '[::1]')))
   const any = await listen(t, 'http://localhost:0/callback', '127.0.0.1')
   assert.match(any.redirectUri, /^http:\/\/localhost:\d+\/callback$/)
   if (ipv6) {
@@ -187,6 +195,8 @@ test('a redirect to one address, or a host to listen on, is listened on there al
     await assert.rejects(fetch(at(any, '?state=x', '[::1]')))
     const v6 = await listen(t, 'http://[::1]:0/callback')
     assert.match(v6.redirectUri, /^http:\/\/\[::1\]:\d+\/callback$/)
+    // ::1 alone, not every address.
+    await assert.rejects(fetch(at(v6, '?state=x')))
     const answer = await fetch(at(v6, '?code=c&state=the-state', '[::1]'))
     assert.equal(answer.status, 200)
     await answer.text()
@@ -196,10 +206,18 @@ test('a redirect to one address, or a host to listen on, is listened on there al
 test('only an http redirect can be listened on', async () => {
   await assert.rejects(
     listenForCallback({
-      redirectUri: new URL('https://localhost/callback'),
+      redirectUri: new URL('https://localhost:0/callback'),
       state: 's',
+    }).then(async (listening) => {
+      // Listened on after all: stopped, so the failure is the only one.
+      await listening.close()
+      return listening
     }),
-    CallbackPortError,
+    (error: Error) =>
+      error instanceof CallbackPortError &&
+      error.name === 'CallbackPortError' &&
+      error.message ===
+        'Only an http redirect URI on this machine can be listened on: https://localhost:0/callback',
   )
 })
 
@@ -211,6 +229,30 @@ test('closing stops listening, and may be done more than once', async (t) => {
   await assert.rejects(fetch(at(callback, '?state=the-state')))
 })
 
+test('closing does not wait on a browser that is still sending its request', async (t) => {
+  const callback = await listen(t, 'http://localhost:0/callback')
+  const socket = connect(
+    Number(new URL(callback.redirectUri).port),
+    '127.0.0.1',
+  )
+  t.after(() => socket.destroy())
+  // Its connection is cut, as closing should.
+  socket.on('error', () => {})
+  // Half a request: the connection is busy, not idle.
+  await new Promise((resolve) => socket.once('connect', resolve))
+  await new Promise((resolve) =>
+    socket.write('GET /callback?state=x HTTP/1.1\r\nHost: x\r\n', resolve),
+  )
+  const closed = new Promise((resolve) => socket.once('close', resolve))
+  let late: NodeJS.Timeout | undefined
+  const outcome = await Promise.race([
+    callback.close().then(() => closed),
+    new Promise((resolve) => (late = setTimeout(resolve, 10_000, 'late'))),
+  ])
+  clearTimeout(late)
+  assert.notEqual(outcome, 'late')
+})
+
 // node:http whose servers fail to listen as `refuse` says, for each try.
 const failing = async (
   t: TestContext,
@@ -218,13 +260,20 @@ const failing = async (
   refuse: (host: string, port: number, attempt: number) => string | undefined,
 ) => {
   const attempts = new Map<string, number>()
+  const listened: Array<{ host: string; exclusive?: boolean }> = []
+  const servers: Server[] = []
   t.mock.module('node:http', {
     namedExports: {
       ...http,
       createServer: (...args: Parameters<typeof http.createServer>) => {
         const server: Server = http.createServer(...args)
+        servers.push(server)
         const listen = server.listen.bind(server) as (...a: unknown[]) => Server
-        server.listen = ((options: { port: number; host: string }, ready) => {
+        server.listen = ((
+          options: { port: number; host: string; exclusive?: boolean },
+          ready,
+        ) => {
+          listened.push(options)
           const count = (attempts.get(options.host) ?? 0) + 1
           attempts.set(options.host, count)
           const code = refuse(options.host, options.port, count)
@@ -244,7 +293,7 @@ const failing = async (
   const loaded = (await import(
     `../src/lib/oauthCallback.js?${name}`
   )) as typeof import('../src/lib/oauthCallback.js')
-  return { ...loaded, attempts }
+  return { ...loaded, attempts, listened, servers }
 }
 
 for (const code of ['EADDRNOTAVAIL', 'EAFNOSUPPORT'])
@@ -267,12 +316,10 @@ for (const code of ['EADDRNOTAVAIL', 'EAFNOSUPPORT'])
   })
 
 test('a free port taken on ::1 is given up for another, a few times; a configured one is not', async (t) => {
-  const { listenForCallback, CallbackPortError, attempts } = await failing(
-    t,
-    'v6-taken',
-    (host, _port, attempt) =>
+  const { listenForCallback, CallbackPortError, attempts, listened, servers } =
+    await failing(t, 'v6-taken', (host, _port, attempt) =>
       host === '::1' && attempt < 3 ? 'EADDRINUSE' : undefined,
-  )
+    )
   const callback = await listenForCallback({
     redirectUri: new URL('http://localhost:0/callback'),
     state: 'the-state',
@@ -280,6 +327,13 @@ test('a free port taken on ::1 is given up for another, a few times; a configure
   })
   t.after(() => callback.close())
   assert.equal(attempts.get('127.0.0.1'), 3)
+  // Never shared with a cluster's other workers.
+  assert.ok(listened.every((one) => one.exclusive === true))
+  // A server listening keeps no listener from its listening: a later error
+  // is not swallowed.
+  const listening = servers.filter((one) => one.listening)
+  assert.equal(listening.length, 2)
+  for (const one of listening) assert.equal(one.listenerCount('error'), 0)
   const res = await fetch(at(callback, '?code=c&state=the-state'))
   assert.equal(res.status, 200)
   await res.text()
@@ -328,8 +382,11 @@ test('a free port is looked for five times at most, and another failure is repor
       error instanceof CallbackPortError &&
       /^Could not listen for the sign-in at http:\/\/localhost:0: listen EACCES$/.test(
         error.message,
-      ),
+      ) &&
+      (error.cause as NodeJS.ErrnoException).code === 'EACCES',
   )
+  // Not looked for again: only a port taken is.
+  assert.equal(attempts.get('10.9.9.9'), 1)
 })
 
 test('a redirect without a port is listened on at http’s own, 80', async (t) => {

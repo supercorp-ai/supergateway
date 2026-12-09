@@ -214,12 +214,14 @@ test("a server that can't take a message fails, and the next still waits its tur
     gone: false,
   })
   const client = owner()
-  client.it.failure = (_kind, error) => failures.push(error.message)
+  client.it.failure = (kind, error) =>
+    failures.push(`${kind}: ${error.message}`)
   const peer = hookedPeer(start, async () => undefined)(client.it)
   peer.write(request(1) as JSONRPCMessage)
   peer.write(request(2) as JSONRPCMessage)
   await delay(20)
-  assert.deepEqual(failures, ['could not start it'])
+  // A failure of its process, as a failed spawn is.
+  assert.deepEqual(failures, ['process: could not start it'])
   assert.equal(calls, 2)
 })
 

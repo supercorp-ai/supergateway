@@ -1,7 +1,8 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import {
+import fs, {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -9,9 +10,10 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { createServer as createHttpServer } from 'node:http'
+import { syncBuiltinESMExports } from 'node:module'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, sep } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { requestKey, type GrantValue } from '../src/lib/oauthGrant.js'
@@ -128,6 +130,9 @@ interface Run {
   /** Types a line, as a user in a terminal does. */
   type(line: string): void
   opened: string[]
+  stdin: PassThrough
+  /** Each time the terminal was switched in or out of raw mode. */
+  raw: boolean[]
 }
 
 const run = (
@@ -143,8 +148,10 @@ const run = (
 ): Run => {
   let said = ''
   const opened: string[] = []
+  const raw: boolean[] = []
   const stdin = Object.assign(new PassThrough(), {
     isTTY: o.terminal ?? false,
+    ...(o.terminal && { setRawMode: (on: boolean) => void raw.push(on) }),
   })
   const io: CommandIo = {
     env: o.env ?? {},
@@ -165,6 +172,8 @@ const run = (
     said: () => said,
     type: (line) => stdin.write(`${line}\n`),
     opened,
+    stdin,
+    raw,
   }
 }
 
@@ -659,6 +668,12 @@ test('names that are not remote servers that sign in are said to be so', async (
           outputTransport: 'sse',
           path: '/plain',
         },
+        other: {
+          url: 'https://other.example/mcp',
+          type: 'streamableHttp',
+          outputTransport: 'sse',
+          path: '/other',
+        },
       },
     },
   })
@@ -673,7 +688,12 @@ test('names that are not remote servers that sign in are said to be so', async (
   )
   assert.equal(
     await said(['login', 'nope', '--config', setup.config]),
-    `Error: ${setup.config} has no server nope; it has plain\n`,
+    `Error: ${setup.config} has no server nope; it has plain, other\n`,
+  )
+  // A URL only at its start: a name with one inside is a name.
+  assert.equal(
+    await said(['login', 'my http://x', '--config', setup.config]),
+    `Error: ${setup.config} has no server my http://x; it has plain, other\n`,
   )
   assert.equal(
     await said(['login', 'plain', '--config', setup.config]),
@@ -2564,5 +2584,289 @@ test('a logout or prune waiting for a lock another holds is stopped by its signa
     assert.equal(out.said(), 'Error: Caught SIGINT\n')
     assert.ok(await setup.storage.read(record), args.join(' '))
     assert.deepEqual(setup.as.revocations, [])
+  }
+})
+
+test('each server is asked as the gateway asks it: by URL or over Streamable HTTP with a POST, over SSE with a GET of its stream', async (t) => {
+  const setup = await setUp(t, {
+    config: {
+      mcpServers: {
+        remote: {
+          url: 'MCP_URL',
+          type: 'streamableHttp',
+          outputTransport: 'sse',
+          path: '/remote',
+          oauth: { clientId: 'gw' },
+        },
+        both: {
+          outputTransport: 'streamableHttp',
+          path: '/both',
+          mcpServers: {
+            events: { url: 'SSE_URL', type: 'sse', oauth: { clientId: 'gw' } },
+            plain: {
+              url: 'MCP_URL',
+              type: 'streamableHttp',
+              oauth: { clientId: 'gw' },
+            },
+          },
+        },
+      },
+    },
+  })
+  writeFileSync(
+    setup.config,
+    readFileSync(setup.config, 'utf8')
+      .replaceAll('MCP_URL', `${setup.mcp.origin}/mcp`)
+      .replace('SSE_URL', `${setup.mcp.origin}/sse`),
+  )
+  const env = { SUPERGATEWAY_OAUTH_DIR: setup.tokens }
+  // How the server itself is first asked.
+  const firstAsked = async (args: string[]) => {
+    const sent: string[] = []
+    const spy: typeof fetch = async (input, init) => {
+      if (String(input).startsWith(setup.mcp.origin))
+        sent.push(init?.method ?? 'GET')
+      return fetch(input, init)
+    }
+    const one = run(args, { env, fetch: spy })
+    assert.equal(await one.code, EXIT.done, one.said())
+    return sent[0]
+  }
+  const named = ['--config', setup.config]
+  assert.equal(await firstAsked(['login', 'remote', ...named]), 'POST')
+  assert.equal(await firstAsked(['login', 'both/events', ...named]), 'GET')
+  assert.equal(await firstAsked(['login', 'both/plain', ...named]), 'POST')
+  // A URL, with no file to name it.
+  const url = `${setup.mcp.origin}/mcp`
+  assert.equal(
+    await firstAsked(['login', url, '--oauthClientId', 'gw']),
+    'POST',
+  )
+})
+
+test("a top level that holds one server's registration is said to by its path, for a URL the file does not name and for a combined server", async (t) => {
+  const setup = await setUp(t, {
+    config: {
+      oauth: { clientId: 'gw' },
+      mcpServers: {
+        both: {
+          outputTransport: 'streamableHttp',
+          mcpServers: {
+            inner: { url: 'https://inner.example/mcp', type: 'streamableHttp' },
+            local: { command: 'node', args: ['x.js'] },
+          },
+        },
+      },
+    },
+  })
+  const env = { SUPERGATEWAY_OAUTH_DIR: setup.tokens }
+  for (const name of ['both/inner', 'https://other.example/mcp']) {
+    const one = run(['login', name, '--config', setup.config], { env })
+    assert.equal(await one.code, EXIT.failed, one.said())
+    assert.match(
+      one.said(),
+      /^Error: [^\n]*oauth\.clientId is one server's: set it on the entry[^\n]*\n$/,
+    )
+  }
+  assert.equal(setup.as.requests.length, 0)
+})
+
+test('a terminal pasted into is left as it was: not switched to raw mode, and let go of once the address is read, or the login stops', async (t) => {
+  const paste = (setup: SetUp) => [
+    'login',
+    'remote',
+    '--config',
+    setup.config,
+    '--oauthLoginMethod',
+    'paste',
+  ]
+  const setup = await setUp(t)
+  const one = run(paste(setup), { terminal: true })
+  await until(one, /Then paste here the whole address the browser ends at:\n/)
+  const address = /open (http\S+)/.exec(one.said())![1]
+  // Only spaces: passed over, as a blank line is.
+  one.type('   ')
+  one.type(await redirectOf(address))
+  assert.equal(await one.code, EXIT.done, one.said())
+  assert.ok(await grantOf(setup))
+  assert.deepEqual(one.raw, [])
+  assert.equal(one.stdin.listenerCount('data'), 0)
+  // Stopped while it waits for the address.
+  const other = await setUp(t)
+  const stop = new AbortController()
+  const two = run(paste(other), { terminal: true, signal: stop.signal })
+  await until(two, /Then paste here/)
+  stop.abort(new Error('Caught SIGINT'))
+  assert.equal(await two.code, EXIT.failed, two.said())
+  assert.deepEqual(two.raw, [])
+  assert.equal(two.stdin.listenerCount('data'), 0)
+})
+
+test('a request is stopped as soon as the command is, not at its deadline; one that cannot be made says why, keeping what failed', async () => {
+  const url = new URL('http://127.0.0.1:9/mcp')
+  const seen: AbortSignal[] = []
+  const hanging = reaching(
+    url,
+    (_input, init) => {
+      const signal = init!.signal!
+      seen.push(signal)
+      return new Promise<Response>((_, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason)),
+      )
+    },
+    60_000,
+  )
+  const stop = new AbortController()
+  const sent = hanging(url, { signal: stop.signal })
+  stop.abort(new Error('Caught SIGINT'))
+  // At once: what the request was sent with is stopped too.
+  assert.equal(seen[0].aborted, true)
+  await assert.rejects(sent, /^Error: Caught SIGINT$/)
+  const refused = new Error('connect ECONNREFUSED 127.0.0.1:9')
+  const failing = reaching(
+    url,
+    async () => {
+      throw refused
+    },
+    60_000,
+  )
+  await assert.rejects(failing(url), (error: unknown) => {
+    assert.ok(error instanceof OAuthHttpError && error.unreachable)
+    assert.equal(
+      error.message,
+      'Could not reach http://127.0.0.1:9/mcp: connect ECONNREFUSED 127.0.0.1:9',
+    )
+    assert.equal(error.cause, refused)
+    return true
+  })
+})
+
+test('a device login needs no terminal wherever the browser would be sent; a browser sent back over https needs one, loopback or not', async (t) => {
+  const setup = await setUp(t)
+  const configure = (oauth: object) =>
+    writeFileSync(
+      setup.config,
+      JSON.stringify({
+        oauthDir: setup.tokens,
+        mcpServers: {
+          remote: {
+            url: `${setup.mcp.origin}/mcp`,
+            type: 'streamableHttp',
+            oauth,
+          },
+        },
+      }),
+    )
+  // Only plain http comes back to this machine's own callback.
+  configure({ clientId: 'gw', redirectUrl: 'https://127.0.0.1:1/callback' })
+  const browser = run(['login', 'remote', '--config', setup.config])
+  assert.equal(await browser.code, EXIT.needsTerminal, browser.said())
+  assert.equal(setup.as.requests.length, 0)
+  configure({
+    clientId: 'gw',
+    loginMethod: 'device',
+    redirectUrl: 'https://gw.example/callback',
+  })
+  const device = run(['login', 'remote', '--config', setup.config])
+  await until(device, /ABCD-EFGH/)
+  setup.as.approveDevices()
+  assert.equal(await device.code, EXIT.done, device.said())
+  assert.ok(await grantOf(setup))
+})
+
+test('logout --prune removes the logins of a server the file still names but no longer signs in to', async (t) => {
+  const setup = await setUp(t)
+  assert.equal(
+    await run(['login', 'remote', '--config', setup.config]).code,
+    EXIT.done,
+  )
+  const plain: OAuthRecord = {
+    kind: 'grant',
+    key: {
+      principal: 'local',
+      issuer: setup.as.issuer,
+      resource: 'https://plain.example/mcp',
+    },
+  }
+  await setup.storage.write(plain, (await grantOf(setup))!, 0)
+  writeFileSync(
+    setup.config,
+    JSON.stringify({
+      oauthDir: setup.tokens,
+      mcpServers: {
+        remote: {
+          url: `${setup.mcp.origin}/mcp`,
+          type: 'streamableHttp',
+          outputTransport: 'sse',
+          path: '/remote',
+          oauth: { clientId: 'gw' },
+        },
+        // Its "oauth" taken out.
+        plain: {
+          url: 'https://plain.example/mcp',
+          type: 'streamableHttp',
+          outputTransport: 'sse',
+          path: '/plain',
+        },
+      },
+    }),
+  )
+  const out = run(['logout', '--prune', '--config', setup.config])
+  assert.equal(await out.code, EXIT.done, out.said())
+  assert.equal(
+    out.said(),
+    `Removed the login for https://plain.example/mcp at ${setup.as.issuer}\nRemoved 1\n`,
+  )
+  assert.equal(await setup.storage.read(plain), undefined)
+  assert.ok(await grantOf(setup))
+})
+
+test('directories told apart only by file numbers past what a double holds exactly are not taken for one: --prune runs', async (t) => {
+  const setup = await setUp(t)
+  const home = join(setup.dir, 'home')
+  const given = join(setup.dir, 'given')
+  const hosts = join(setup.dir, 'host-wide')
+  mkdirSync(given)
+  mkdirSync(hosts)
+  const file = join(setup.dir, 'bare.json')
+  writeFileSync(
+    file,
+    JSON.stringify({
+      mcpServers: { local: { command: 'node', args: ['server.js'] } },
+    }),
+  )
+  // As on a file system whose file numbers are 64 bits: as doubles, these
+  // two are one number.
+  const numbers = new Map([
+    [given, 2n ** 60n],
+    [hosts, 2n ** 60n + 1n],
+  ])
+  const real = fs.statSync
+  const statSync = t.mock.method(fs, 'statSync', ((
+    path: string,
+    options?: { bigint?: boolean },
+  ) => {
+    const ino = numbers.get(resolve(String(path)))
+    if (ino === undefined) return real(path, options)
+    return options?.bigint ? { dev: 1n, ino } : { dev: 1, ino: Number(ino) }
+  }) as never)
+  syncBuiltinESMExports()
+  try {
+    const out = run(
+      ['logout', '--prune', '--config', file, '--oauthDir', given],
+      {
+        env: {
+          XDG_CONFIG_HOME: home,
+          APPDATA: home,
+          SUPERGATEWAY_OAUTH_DIR: hosts,
+        },
+      },
+    )
+    assert.equal(await out.code, EXIT.done, out.said())
+    assert.equal(out.said(), 'Nothing to remove\n')
+    assert.ok(statSync.mock.callCount() > 0)
+  } finally {
+    statSync.mock.restore()
+    syncBuiltinESMExports()
   }
 })

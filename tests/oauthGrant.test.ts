@@ -17,6 +17,7 @@ import {
   EARLY,
   LoginRequiredError,
   refreshIn,
+  requestKey,
   saveLogin,
   tokenName,
   type GrantContext,
@@ -366,6 +367,22 @@ test('any other refusal to refresh needs a login too, rather than asking again a
   assert.equal(value.loginRequired!.serverError, 'invalid_target')
   assert.equal(value.inflight, undefined)
   assert.equal(value.accessToken, tokens.accessToken)
+})
+
+test('a refusal that is not about the scope is not asked again without one', async (t) => {
+  const { as, context } = await setUp(t)
+  const tokens = await login(as, context)
+  await change(context, { scope: 'read' })
+  as.options.tokenFailures = [
+    { status: 400, body: { error: 'invalid_target' } },
+  ]
+  await assert.rejects(accessToken(context, tokens.accessToken), {
+    code: 'refreshRefused',
+  })
+  const scopes = as.requests
+    .filter((request) => request.body?.includes('grant_type=refresh'))
+    .map((request) => new URLSearchParams(request.body).get('scope'))
+  assert.deepEqual(scopes, ['read'])
 })
 
 test('a grant issued to another client, or whose refresh token has expired, needs a login without asking the server', async (t) => {
@@ -1145,6 +1162,40 @@ test('a client token that is ending, refused or asked for otherwise is asked for
   })
   assert.equal(as.grants.client_credentials, 6)
   assert.equal(kept, ((await grantOf(context)).value as GrantValue).accessToken)
+})
+
+test('a client token with exactly its margin left is still used; a moment less, and it is asked for again', async (t) => {
+  const { as, context } = await clientSetUp(t)
+  const first = await clientToken(context)
+  // The clock stands still, so the margin left is exact.
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  await change(context, { issuedAt: now - 3600_000, expiresAt: now + EARLY })
+  assert.equal(await clientToken(context), first)
+  assert.equal(as.grants.client_credentials, 1)
+  now += 1
+  assert.notEqual(await clientToken(context), first)
+  assert.equal(as.grants.client_credentials, 2)
+})
+
+test("a client's grant is kept under one key for what it asks, however it is spelled, in every version", () => {
+  const key = requestKey({
+    scope: 'write read',
+    authorizationParams: { b: '2', a: '1' },
+  })
+  // The key names the grant's file: a version that spelled it otherwise
+  // would not find the grants kept before it.
+  assert.equal(key, '026f1d80a2b99985c77d3dc137e51618')
+  assert.equal(
+    requestKey({
+      scope: ' read  write read ',
+      authorizationParams: { a: '1', b: '2' },
+    }),
+    key,
+  )
+  // Scopes are words: two are not one run together.
+  assert.notEqual(requestKey({ scope: 'a b' }), requestKey({ scope: 'ab' }))
+  assert.equal(requestKey({}), undefined)
 })
 
 test('a client granted less than it asked for keeps its token rather than asking at every request', async (t) => {

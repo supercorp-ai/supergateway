@@ -76,6 +76,9 @@ test('OAuth goes over https, or http to this machine, and to plain URLs only', (
     ['not a url', /The token_endpoint is not a URL: not a url/],
     ['http://as.example/token', /must use https \(http only on this machine\)/],
     ['ftp://as.example/', /must use https/],
+    // Only http is let through for this machine, not any other scheme.
+    ['ftp://localhost/', /must use https/],
+    ['ws://127.0.0.1:9/', /must use https/],
     ['javascript:alert(1)', /must use https/],
     [
       'https://user:pw@as.example/',
@@ -95,6 +98,8 @@ test('JSON answers are read, and only JSON or forms count as a body', async (t) 
   const origin = await serve(t, (req, res) => {
     const answers: Record<string, [string, string]> = {
       '/json': ['application/json; charset=utf-8', '{"a":1}'],
+      // Space is allowed before a parameter's `;` (RFC 9110 §8.3.1).
+      '/spaced': ['application/json ; charset=utf-8', '{"a":2}'],
       '/plus': ['application/jwk-set+json', '{"keys":[]}'],
       '/form': [
         'application/x-www-form-urlencoded',
@@ -113,6 +118,7 @@ test('JSON answers are read, and only JSON or forms count as a body', async (t) 
   const body = async (path: string) =>
     (await getJson(new URL(path, origin), 'metadata')).body
   assert.deepEqual(await body('/json'), { a: 1 })
+  assert.deepEqual(await body('/spaced'), { a: 2 })
   assert.deepEqual(await body('/plus'), { keys: [] })
   assert.deepEqual(await body('/form'), { access_token: 'x', scope: 'a b' })
   for (const path of ['/html', '/array', '/broken', '/null', '/none'])

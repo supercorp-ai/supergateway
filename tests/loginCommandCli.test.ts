@@ -2,6 +2,7 @@ import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -322,6 +323,45 @@ test(
     assert.doesNotMatch(second.stderr(), /Another supergateway/)
     setup.as.approveDevices()
     assert.equal(await second.exited, 0, second.stderr())
+  },
+)
+
+test(
+  'a logout stopped by a signal says which, and exits 1',
+  { skip: process.platform === 'win32' && 'no catchable signals' },
+  async (t) => {
+    // A server that takes the request, and never answers it.
+    let asked!: () => void
+    const reached = new Promise<void>((resolve) => (asked = resolve))
+    const silent = createServer((req) => {
+      req.resume()
+      asked()
+    })
+    await new Promise<void>((resolve) =>
+      silent.listen(0, '127.0.0.1', () => resolve()),
+    )
+    t.after(() => {
+      silent.closeAllConnections()
+      silent.close()
+    })
+    const { port } = silent.address() as { port: number }
+    const dir = mkdtempSync(join(tmpdir(), 'login-command-cli-'))
+    t.after(() => {
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+      } catch {}
+    })
+    const out = cli(t, [
+      'oauth',
+      'logout',
+      `http://127.0.0.1:${port}/mcp`,
+      '--oauthDir',
+      dir,
+    ])
+    await reached
+    out.kill('SIGTERM')
+    assert.equal(await out.exited, 1)
+    assert.equal(out.stderr(), 'Error: Caught SIGTERM\n')
   },
 )
 

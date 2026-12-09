@@ -40,7 +40,7 @@ permissions:
   contents: read
 
 env:
-  SUPERCOV: supercov@4.36.0
+  SUPERCOV: supercov@5.0.1
   # One command, measured by the baseline and run by the shards. Keep it
   # literal, with no `$` and no --test-shard: Supercov narrows each run to
   # the one test file it needs by rewriting this command, and gives up on a
@@ -132,8 +132,8 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .supercov/runs
-          key: mutation-${{ github.sha }}-${{ inputs.base }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: mutation-${{ github.sha }}-${{ inputs.base }}-
+          key: mutation-${{ env.SUPERCOV }}-${{ github.sha }}-${{ inputs.base }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: mutation-${{ env.SUPERCOV }}-${{ github.sha }}-${{ inputs.base }}-
       - name: The baseline run
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -236,7 +236,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .supercov/runs
-          key: mutation-${{ github.sha }}-${{ inputs.base }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: mutation-${{ env.SUPERCOV }}-${{ github.sha }}-${{ inputs.base }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Keep the verdicts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

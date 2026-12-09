@@ -570,6 +570,57 @@ test('a login started from the page in a view no request asked through says no r
   assert.equal(await whoami(fresh), 'alice@up')
 })
 
+test('the page joins a login under way, even once a grant is there; with none under way, a grant there is connected, and one it cannot read is said', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice')
+  const link = (await denialOf(alice.fetch(BASE))).url!
+  const asked = {
+    status: 401,
+    resourceMetadata: `${setup.as.origin}/.well-known/oauth-protected-resource/mcp`,
+    scope: 'read',
+  }
+  // Her login, started from the page.
+  const browser = setup.browser('alice')
+  const posted = await browser.request(link, {
+    method: 'POST',
+    headers: { origin: BASE },
+  })
+  const atIssuer = await browser.request(posted.headers.get('location')!)
+  const proven = await browser.request(atIssuer.headers.get('location')!)
+  // A grant lands meanwhile (another process's): the login under way is
+  // still the one the page goes on with.
+  const grant = (token: string): GrantValue => ({
+    clientId: 'gw',
+    tokenType: 'Bearer',
+    accessToken: token,
+    issuedAt: Date.now(),
+    loggedInAt: Date.now(),
+    expiresAt: Date.now() + 3_600_000,
+  })
+  await setup.storage.write(alice.record, grant('at-meanwhile'), 0)
+  const joined = await alice.auth.connectLogin(asked)
+  assert.equal(
+    'url' in joined && joined.url,
+    alice.auth['running']!.prompt!.url,
+  )
+  const done = await browser.follow(proven.headers.get('location')!)
+  assert.equal(done.response.status, 200, done.body)
+  // Signed in, nothing under way: connected, with no login started.
+  assert.deepEqual(await alice.auth.connectLogin(asked), { connected: true })
+  assert.equal(alice.auth['running'], undefined)
+  // A grant this version cannot read: said, and no login started over it.
+  const kept = (await setup.storage.read(alice.record))!
+  await setup.storage.write(
+    alice.record,
+    { ...(kept.value as GrantValue), tokenType: 'DPoP' as 'Bearer' },
+    kept.generation,
+  )
+  await assert.rejects(alice.auth.connectLogin(asked), {
+    name: 'OAuthStorageError',
+  })
+  assert.equal(alice.auth['running'], undefined)
+})
+
 test('a login another process holds: the page says so; one it completes, connected', async (t) => {
   const setup = await setUp(t)
   const alice = setup.userOf('alice')

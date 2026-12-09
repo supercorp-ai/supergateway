@@ -29,6 +29,8 @@ import {
 } from '../src/lib/oauthStorage.js'
 import {
   challengeOf,
+  localLogins,
+  loginsOf,
   OPENS,
   signOut,
   UpstreamAuth,
@@ -497,6 +499,21 @@ test('a 403 for scope signs in again, for the scopes it names as well', async (t
   })
   assert.equal((await other.fetch(other.as.resource)).status, 403)
   assert.equal(other.opened.length, 0)
+  // A 401 naming scopes asks for what is configured: only a step-up adds.
+  const named = await setUp(t, {
+    settings: { scopes: 'read' },
+    answer: (token) =>
+      token
+        ? undefined
+        : new Response('no', {
+            status: 401,
+            headers: {
+              'www-authenticate': `${challenge(named.as)}, scope="admin"`,
+            },
+          }),
+  })
+  assert.equal((await named.fetch(named.as.resource)).status, 200)
+  assert.equal(new URL(named.opened[0]).searchParams.get('scope'), 'read')
 })
 
 test('a grant given less than is configured now needs a login, asked for all of it', async (t) => {
@@ -955,6 +972,34 @@ test('oauth logout counts what it removed, asked or not, and a logout stopped re
     }),
     /halted/,
   )
+})
+
+test("the logins kept for one principal are theirs alone: the gateway's, or a user's", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'logins-of-'))
+  t.after(() => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+    } catch {}
+  })
+  const storage = new FileOAuthStorage(join(dir, 'oauth'))
+  const key = (principal: string) => ({
+    principal,
+    issuer: 'https://as.example',
+    resource: 'https://r.example/mcp',
+  })
+  for (const principal of ['local', 'user:a'])
+    for (const kind of ['grant', 'pending'] as const)
+      await storage.write({ kind, key: key(principal) }, { principal }, 0)
+  const of = (logins: Awaited<ReturnType<typeof loginsOf>>) =>
+    logins.map((one) => [one.kind, one.key.principal])
+  assert.deepEqual(of(await localLogins(storage)), [
+    ['grant', 'local'],
+    ['pending', 'local'],
+  ])
+  assert.deepEqual(of(await loginsOf(storage, 'user:a')), [
+    ['grant', 'user:a'],
+    ['pending', 'user:a'],
+  ])
 })
 
 test('a challenge is read as RFC 6750 writes it', () => {

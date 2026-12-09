@@ -678,6 +678,63 @@ test('a retry of a multi-round call goes to the server that has its state', asyn
   )
 })
 
+test('what no server lists is answered by one the user is to sign in to: by tool prefix wherever it is, else the first', async () => {
+  const noLog = { info: () => {}, error: () => {} }
+  const denies = (toolPrefix?: string): Spec => ({
+    answers: {
+      'tools/list': () => 'deny',
+      'prompts/list': () => 'deny',
+      'resources/list': () => 'deny',
+      'resources/templates/list': () => 'deny',
+    },
+    toolNames:
+      toolPrefix === undefined
+        ? undefined
+        : ToolNames.of({ toolPrefix }, noLog),
+  })
+  // In config order: one that lists, one to sign in to without a tool
+  // prefix, then one with.
+  const { open } = combine({
+    files: { tools: ['read'] },
+    plain: denies(),
+    up: denies('up_'),
+  })
+  // The denial is the request's failure, which the relay answers.
+  const signIn = async (method: string, params: Message) => {
+    const { request, failures } = open()
+    assert.equal(await request(method, params), undefined)
+    assert.equal(failures.length, 1)
+    return failures[0]
+  }
+  assert.equal(
+    await signIn('tools/call', { name: 'up_whoami' }),
+    'MCP error -31401: sign in to up',
+  )
+  assert.equal(
+    await signIn('tools/call', { name: 'whoami' }),
+    'MCP error -31401: sign in to plain',
+  )
+  assert.equal(
+    await signIn('prompts/get', { name: 'nothing' }),
+    'MCP error -31401: sign in to plain',
+  )
+  assert.equal(
+    await signIn('resources/read', { uri: 'x:nothing' }),
+    'MCP error -31401: sign in to plain',
+  )
+})
+
+test('a list that fails for another reason is no sign-in: what no server lists is unknown', async () => {
+  const { request } = combine({
+    files: { tools: ['read'] },
+    broken: { answers: { 'tools/list': () => 'die' } },
+  })
+  assert.deepEqual((await request('tools/call', { name: 'whoami' }))!.error, {
+    code: -32602,
+    message: 'Unknown tool: whoami',
+  })
+})
+
 test('a request continued on its child after the user signs in is never told the sign-in from before', async () => {
   // The only child used again is one kept for a multi-round call's retry,
   // and a retry goes to the server with its state, never to the lists that

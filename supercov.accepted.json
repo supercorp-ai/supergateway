@@ -1,0 +1,42 @@
+[
+  {
+    "id": "src/gateways/stdioToStatefulStreamableHttp.ts:112:58-112:72:StringLiteral:empty",
+    "anchor": null,
+    "reason": "The label reaches only a remote server's error lines, and a health probe's logger drops every error, so nothing logged or answered changes."
+  },
+  {
+    "id": "src/gateways/stdioToStatelessStreamableHttp.ts:115:58-115:72:StringLiteral:empty",
+    "anchor": null,
+    "reason": "The label reaches only a remote server's error lines, and a health probe's logger drops every error, so nothing logged or answered changes."
+  },
+  {
+    "id": "src/lib/combinedSpeaksModern.ts:78:54-78:58:BooleanLiteral:false",
+    "anchor": null,
+    "reason": "A placeholder: `ask.speaks` is replaced on the next line, before it is stored or returned."
+  },
+  {
+    "id": "src/lib/jsonLogger.ts:83:9-83:29:ConditionalExpression:false",
+    "anchor": null,
+    "reason": "JSON.stringify leaves out a `server` key whose value is undefined, so the line written is the same."
+  },
+  {
+    "id": "src/lib/peer.ts:104:16-104:20:BooleanLiteral:false",
+    "anchor": null,
+    "reason": "Once the timer has fired, `timer` stays set, so asked() returns before reading `done`, and answered() sets `done` itself."
+  },
+  {
+    "id": "src/lib/remoteSpeaksModern.ts:36:54-36:58:BooleanLiteral:false",
+    "anchor": null,
+    "reason": "A placeholder: `ask.speaks` is replaced on the next line, before it is stored or returned."
+  },
+  {
+    "id": "src/lib/requestTimeout.ts:67:32-67:56:ConditionalExpression:false",
+    "anchor": null,
+    "reason": "Only messages with an id are ever timed, so no timer or expired entry has an undefined id, and a message with neither a method nor an id passes either way."
+  },
+  {
+    "id": "src/lib/serve.ts:209:24-209:53:MethodExpression:removed",
+    "anchor": null,
+    "reason": "Every mount's first metadata path is already in `named`, so the loop skips it whether or not it is sliced off."
+  }
+]

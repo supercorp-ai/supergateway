@@ -114,6 +114,11 @@ const SECRET = new Set([
 const received = (name: string, value: unknown) =>
   SECRET.has(name) ? '' : `, received: ${shown(value)}`
 
+// Declared as strings, so one value is read as one string, as it always
+// was, yet repeatable on the command line, where yargs gathers repeats into
+// a list: the library takes a list for them too, as it does for an array.
+const REPEATABLE = new Set(['jwtIssuer', 'jwtAudience'])
+
 // The values of a flag given once per value: one, or a list.
 const valuesOf = (value: unknown) =>
   Array.isArray(value) ? (value as unknown[]) : [value]
@@ -147,7 +152,10 @@ export function argsOf(flags: unknown): { args: string[] } | { error: string } {
           error: `Error: ${flag} must be a number${received(name, value)}`,
         }
       args.push(`${flag}=${value}`)
-    } else if (kind === 'string') {
+    } else if (
+      kind === 'string' &&
+      (typeof value === 'string' || !REPEATABLE.has(name))
+    ) {
       if (typeof value !== 'string')
         return {
           error: `Error: ${flag} must be a string${received(name, value)}`,

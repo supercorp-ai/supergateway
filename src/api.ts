@@ -110,8 +110,8 @@ export interface SupergatewayFlags {
   /** `--oauthDir`: where OAuth logins are kept. */
   oauthDir?: string
   /** `--jwtIssuer` and `--jwtAudience` of `jwt` (see `SupergatewayJwtConfig`). */
-  jwtIssuer?: string
-  jwtAudience?: string
+  jwtIssuer?: string | string[]
+  jwtAudience?: string | string[]
 }
 
 /** How a server's tools are served, and to whom. Any may be set at the top level. */

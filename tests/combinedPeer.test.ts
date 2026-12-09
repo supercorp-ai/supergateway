@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { combinedPeer } from '../src/lib/combinedPeer.js'
 import { getVersion } from '../src/lib/getVersion.js'
+import { ToolNames } from '../src/lib/toolNames.js'
 import {
   fakeClient,
   fakeServer,
@@ -1322,4 +1323,91 @@ test("a server's __proto__ or constructor capability is a key like any other", a
   await client.request('logging/setLevel', { level: 'debug' })
   assert.equal(servers.quiet.methods().includes('logging/setLevel'), false)
   assert.equal(servers.odd.methods().includes('logging/setLevel'), false)
+})
+
+// --- Servers left out until the user signs in ---
+
+// A server whose user is yet to sign in to it, as initialize says so.
+const denying = (name: string, toolPrefix?: string) => ({
+  ...fakeServer(name, {
+    answers: {
+      initialize: () => ({
+        error: {
+          code: -31401,
+          message: `Login required: sign in to ${name}`,
+          data: { supergateway: { reason: 'loginRequired', server: name } },
+        },
+      }),
+    },
+  }),
+  toolNames:
+    toolPrefix === undefined
+      ? undefined
+      : ToolNames.of({ toolPrefix }, logs().logger),
+})
+
+test('what no server has is answered by a server the user is to sign in to: by tool prefix, else the first', async () => {
+  // In config order: a server that is there, one left out without a tool
+  // prefix, then two left out with one.
+  const client = fakeClient(
+    combinedPeer(
+      'tools',
+      [
+        fakeServer('files', { tools: ['read'] }),
+        denying('plain'),
+        denying('up', 'up_'),
+        denying('down', 'down_'),
+      ],
+      logs().logger,
+    ),
+  )
+  // Initialize says where to sign in to each, under its name.
+  assert.equal(
+    (await result(client.initialize())).instructions,
+    [
+      '## plain\n\nLogin required: sign in to plain',
+      '## up\n\nLogin required: sign in to up',
+      '## down\n\nLogin required: sign in to down',
+    ].join('\n\n'),
+  )
+  const signIn = async (method: string, params: Record<string, unknown>) => {
+    const answer = await error(client.request(method, params))
+    assert.equal(answer.code, -31401, JSON.stringify(answer))
+    return answer.data.supergateway.server
+  }
+  // A tool by the prefix of one: that one, wherever it is in the order.
+  assert.equal(await signIn('tools/call', { name: 'up_whoami' }), 'up')
+  assert.equal(await signIn('tools/call', { name: 'down_whoami' }), 'down')
+  // A tool no prefix starts: the first without a prefix.
+  assert.equal(await signIn('tools/call', { name: 'whoami' }), 'plain')
+  assert.equal(await signIn('tools/call', { name: 'whoami_up_' }), 'plain')
+  // A prompt or resource no server has: the first left out.
+  assert.equal(await signIn('prompts/get', { name: 'nothing' }), 'plain')
+  assert.equal(await signIn('resources/read', { uri: 'x:nothing' }), 'plain')
+  // What a server that is there has is its own as ever.
+  assert.equal(
+    (await result(client.request('tools/call', { name: 'read' }))).content[0]
+      .text,
+    'files ran read',
+  )
+})
+
+test('with only servers with a tool prefix left out, a tool no prefix starts is unknown; a prompt is theirs', async () => {
+  const client = fakeClient(
+    combinedPeer(
+      'tools',
+      [fakeServer('files', { tools: ['read'] }), denying('up', 'up_')],
+      logs().logger,
+    ),
+  )
+  await client.initialize()
+  assert.deepEqual(
+    await error(client.request('tools/call', { name: 'whoami' })),
+    { code: -32602, message: 'Unknown tool: whoami' },
+  )
+  assert.equal(
+    (await error(client.request('prompts/get', { name: 'nothing' }))).data
+      .supergateway.server,
+    'up',
+  )
 })

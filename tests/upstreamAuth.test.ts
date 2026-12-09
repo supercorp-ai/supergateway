@@ -896,6 +896,19 @@ test('oauth login refuses what cannot work, before asking anyone', async (t) => 
     failure: 'unsupported',
     message: /^remote signs in each user with their own account/,
   })
+  // A server that does not ask, and names nowhere to sign in.
+  const bare = await setUp(t, { as: { prm: 'none', metadata: 'none' } })
+  await assert.rejects(
+    bare.auth.loginNow({
+      ...how,
+      send: async () => new Response('open', { status: 200 }),
+    }),
+    {
+      name: 'OAuthLoginError',
+      failure: 'unsupported',
+      message: /does not ask for a login \(it answered 200 without a token\)/,
+    },
+  )
 })
 
 test('oauth logout counts what it removed, asked or not, and a logout stopped removes nothing', async (t) => {

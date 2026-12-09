@@ -9,15 +9,13 @@ name: Mutation testing
 # Run by hand only. It takes hours of runner time, so it is never part of a
 # push or a pull request, and never a required check.
 #
-# 1. measure: the suite under Supercov in parts, as the coverage gate does,
-#    with the probes the mutants' verdicts read (SUPERCOV_MUTANTS=1).
-# 2. baseline: the parts merged into one run of the whole suite. This is the
-#    baseline: a test that fails while measuring fails its part, and the pass
-#    does not start on a red suite (a failing test would "kill" everything).
-# 3. shard: each job takes that run and runs its share of the mutants without
-#    measuring again (Supercov makes the share's run from the merge, since
-#    every part measured the same command).
-# 4. report: the shards' runs merged; the summary and every verdict.
+# 1. baseline: the whole suite measured once under Supercov, with the probes
+#    the mutants' verdicts read (SUPERCOV_MUTANTS=1). A test that fails here
+#    fails the job, so the pass never starts on a red suite (a failing test
+#    would "kill" every mutant).
+# 2. shard: each job takes that run and runs its share of the mutants without
+#    measuring again, each mutant against only the test files that reach it.
+# 3. report: the shards' runs merged; the summary and every verdict.
 #
 # A shard stops at its budget and keeps what it decided. The report caches
 # the merged verdicts, so dispatching again on the same commit and base runs
@@ -43,28 +41,26 @@ permissions:
 
 env:
   SUPERCOV: supercov@4.36.0
-  # One command, measured in parts and run by the shards whole: Supercov
-  # reuses the merged parts only for the command each part measured, so the
-  # part is chosen by the environment, not the command's words. The build
-  # skips the type check: the strong pass compiles source with every mutant's
-  # switch in it, which strict tsc rejects (TS2722, "possibly undefined"),
-  # and the Tests workflow checks the types anyway.
+  # One command, measured by the baseline and run by the shards. Keep it
+  # literal, with no `$` and no --test-shard: Supercov narrows each run to
+  # the one test file it needs by rewriting this command, and gives up on a
+  # `$` outside single quotes, which ran all 294 files for every mutant. The
+  # build skips the type check: the strong pass compiles source with every
+  # mutant's switch in it, which strict tsc rejects (TS2722, "possibly
+  # undefined"), and the Tests workflow checks the types anyway.
   MUTATION_COMMAND: >-
     npm run build -- --noCheck &&
     node --import tsx --test --test-concurrency=1
     --experimental-test-module-mocks
-    --test-shard=${MUTATION_PART:-1}/${MUTATION_PARTS:-1}
     'tests/**/*.test.ts'
 
 jobs:
-  measure:
-    name: Measure (${{ matrix.part }}/4)
+  baseline:
+    name: Baseline
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: true
-      matrix:
-        part: [1, 2, 3, 4]
+    timeout-minutes: 75
+    outputs:
+      shards: ${{ steps.shards.outputs.shards }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -76,54 +72,14 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
-      - name: Measure part ${{ matrix.part }}
-        timeout-minutes: 40
+      # The whole suite in one job: about 25 to 30 minutes.
+      - name: Measure the suite
+        timeout-minutes: 70
         env:
           SUPERCOV_MUTANTS: '1'
-          MUTATION_PART: ${{ matrix.part }}
-          MUTATION_PARTS: '4'
         run: npx -y "$SUPERCOV" -- sh -c "$MUTATION_COMMAND"
       # The query index is rebuilt wherever the run is read, and is most of it.
       - name: Keep the run
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: mutation-measure-${{ matrix.part }}
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 3
-          path: |
-            .supercov/runs
-            !.supercov/runs/**/query-index.v1.bin
-
-  baseline:
-    name: Baseline
-    needs: measure
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    outputs:
-      shards: ${{ steps.shards.outputs.shards }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Set up Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 24
-      - name: The parts' runs
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: mutation-measure-*
-          merge-multiple: true
-          path: .supercov/runs
-      # Only the merge is kept: with the parts beside it, a shard would make
-      # its run from the newest part, which holds a quarter of the tests.
-      - name: Merge them into one run
-        run: |
-          ls .supercov/runs > parts.txt
-          npx -y "$SUPERCOV" merge
-          while read -r part; do rm -rf ".supercov/runs/$part"; done < parts.txt
-          ls .supercov/runs
-      - name: Keep the merged run
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mutation-baseline
@@ -152,9 +108,8 @@ jobs:
     strategy:
       fail-fast: false
       # The organization runs 120 jobs at once, shared with the regular CI;
-      # this workflow takes at most 40 of them. The four measure jobs end
-      # before any shard starts, and the baseline and report jobs run alone,
-      # so 40 is also the most of this workflow running at any moment.
+      # this workflow takes at most 40 of them. The baseline and report jobs
+      # run alone, so 40 is also the most of this workflow running at once.
       max-parallel: 40
       matrix:
         shard: ${{ fromJSON(needs.baseline.outputs.shards) }}
@@ -186,9 +141,9 @@ jobs:
           path: .supercov/runs
       - name: Note the runs restored
         run: ls .supercov/runs | tee restored.txt
-      # Exit 2 with no errors is a share whose mutants were all decided
-      # without running; exit 2 where mutants ended as errors (the command
-      # could not run them) fails the job, as does any other exit.
+      # A share fails if any mutant ended as an error (the command could not
+      # run it), whatever the exit; otherwise 0, or 2 with nothing left to
+      # run (every mutant decided without running), passes.
       - name: Run the share's mutants
         env:
           BASE: ${{ inputs.base }}
@@ -200,7 +155,8 @@ jobs:
           npx -y "$SUPERCOV" mutants --diff "$BASE" --shard "${{ matrix.shard }}/$SHARDS" --budget "$BUDGET" --json -- sh -c "$MUTATION_COMMAND" > mutation/shard-${{ matrix.shard }}.json || status=$?
           echo "exit $status"
           node -e 'const j = JSON.parse(require("fs").readFileSync("mutation/shard-${{ matrix.shard }}.json", "utf8")); console.log(JSON.stringify(j.summary))' || true
-          [ "$status" = 0 ] || { [ "$status" = 2 ] && node -e 'const { summary } = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.exit(summary.error === 0 ? 0 : 1)' "mutation/shard-${{ matrix.shard }}.json"; }
+          node -e 'const { summary } = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (summary.error > 0) { console.log(`::error::${summary.error} mutant(s) ended as errors`); process.exit(1) }' "mutation/shard-${{ matrix.shard }}.json"
+          [ "$status" = 0 ] || [ "$status" = 2 ]
       # Also when the job is cancelled: the pass saves what it decided on
       # SIGTERM. Only this share's run goes on: every job holds the rest.
       - name: Set the share's run apart

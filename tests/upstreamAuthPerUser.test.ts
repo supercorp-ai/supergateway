@@ -26,7 +26,11 @@ import type { GrantValue } from '../src/lib/oauthGrant.js'
 import { FileOAuthStorage, type OAuthRecord } from '../src/lib/oauthStorage.js'
 import { UpstreamAuth } from '../src/lib/upstreamAuth.js'
 import type { Fetch } from '../src/lib/upstreamFetch.js'
-import { ConnectPage, type Connect } from '../src/lib/connectPage.js'
+import {
+  ConnectPage,
+  type Connect,
+  type Started,
+} from '../src/lib/connectPage.js'
 import { remoteFor, remoteLogin } from '../src/lib/redirects.js'
 import type { RemoteServer } from '../src/lib/upstreamPeer.js'
 import { startOAuthServer, type OAuthServer } from './helpers/oauth-server.js'
@@ -257,6 +261,18 @@ const waiting = (user: User) =>
       return waits
     }
   })
+
+// What each start of `user`'s login from the page gave it.
+const started = (user: User) => {
+  const got: Started[] = []
+  const start = user.auth.connectLogin.bind(user.auth)
+  user.auth.connectLogin = async (challenge) => {
+    const one = await start(challenge)
+    got.push(one)
+    return one
+  }
+  return got
+}
 
 // Once a login asks for `record`'s lock (another holds it).
 const askedFor = (setup: Setup, kind: OAuthRecord['kind']) =>
@@ -649,6 +665,7 @@ test('a login another process holds: the page says so; one it completes, connect
     await new Promise<void>((resolve) => (release = resolve))
   })
   await holding
+  const starts = started(alice)
   const visit = await setup.browser('alice').connect(link)
   assert.equal(visit.response.status, 409)
   assert.match(
@@ -657,6 +674,7 @@ test('a login another process holds: the page says so; one it completes, connect
   )
   release()
   await held
+  assert.deepEqual(starts, [{ elsewhere: true }])
 })
 
 test('two servers at one resource, in one process: a sign-in for one is under way for the other, and its grant is both’s', async (t) => {
@@ -701,6 +719,7 @@ test('a login completed by another process while this one waited: connected', as
   await holding
   // The page's login waits for theirs, having read her grant first.
   const asking = askedFor(setup, 'pending')
+  const starts = started(alice)
   const browser = setup.browser('alice')
   const visiting = browser.connect(link)
   await asking
@@ -725,6 +744,8 @@ test('a login completed by another process while this one waited: connected', as
   const visit = await visiting
   assert.equal(visit.response.status, 200, visit.body)
   assert.match(visit.body, /You are signed in to remote/)
+  // Its login ended with no address to send her to: connected.
+  assert.deepEqual(starts, [{ connected: true }])
   assert.equal(await whoami(alice), 'alice@up')
 })
 

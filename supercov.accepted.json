@@ -1,0 +1,90 @@
+[
+  {
+    "id": "src/lib/oauthGrant.ts:264:6-264:35:ConditionalExpression:true",
+    "reason": "With no expiry, undefined minus a time is NaN and NaN < anything is false, so the token is used either way."
+  },
+  {
+    "id": "src/lib/oauthGrant.ts:337:5-337:34:ConditionalExpression:true",
+    "reason": "With no expiry, undefined minus a time is NaN and NaN < anything is false, so the token is used either way."
+  },
+  {
+    "id": "src/lib/oauthGrant.ts:397:35-397:40:Regex:\\s",
+    "reason": "Splitting on single spaces only adds empty strings, which filter(Boolean) removes, so the scope set is the same."
+  },
+  {
+    "id": "src/lib/oauthGrant.ts:401:54-401:59:EqualityOperator:<=",
+    "reason": "The compared names are an object's own keys, which are never equal, so < and <= sort them alike."
+  },
+  {
+    "id": "src/lib/oauthTokens.ts:131:38-131:55:ConditionalExpression:true",
+    "reason": "A kid of undefined is dropped when jose serializes the header, so the assertion's header is the same."
+  },
+  {
+    "id": "src/lib/oauthTokens.ts:322:26-322:53:StringLiteral:empty",
+    "reason": "The name only goes into the error of a bad shortcut, which is caught and dropped right there."
+  },
+  {
+    "id": "src/lib/oauthTokens.ts:345:7-345:33:ConditionalExpression:false",
+    "reason": "Without an endpoint, posting to undefined throws before anything is sent, and revokeToken turns that into false as well."
+  },
+  {
+    "id": "src/lib/oauthTokens.ts:350:7-350:28:StringLiteral:empty",
+    "reason": "The name only goes into a revocation error, which revokeToken catches and turns into false."
+  },
+  {
+    "id": "src/lib/oauthTokens.ts:93:7-93:25:ConditionalExpression:true",
+    "reason": "Only RSA keys have a modulus length, and undefined < 2048 is false, so other keys pass either way."
+  },
+  {
+    "id": "src/lib/upstreamAuth.ts:1338:5-1338:36:ConditionalExpression:false",
+    "reason": "With no clientId configured, the settings differ from {} only by the client document URL, and a grant of that document is found as an unregistered public client either way."
+  },
+  {
+    "id": "src/lib/upstreamAuth.ts:1431:45-1431:59:ObjectLiteral:{}",
+    "reason": "The listener only runs when the signal aborts, and an aborted signal never fires again, so leaving it on changes nothing."
+  },
+  {
+    "id": "src/lib/upstreamAuth.ts:1431:53-1431:57:BooleanLiteral:false",
+    "reason": "The listener only runs when the signal aborts, and an aborted signal never fires again, so leaving it on changes nothing."
+  },
+  {
+    "id": "src/lib/upstreamAuth.ts:394:12-394:38:ConditionalExpression:true",
+    "reason": "undefined > Date.now() is false, so an unset retryAt is never a pause either way."
+  },
+  {
+    "id": "src/lib/upstreamAuth.ts:551:49-551:63:ObjectLiteral:{}",
+    "reason": "The finally removes the listener anyway, and once it has run the signal is aborted and never fires again."
+  },
+  {
+    "id": "src/lib/upstreamAuth.ts:551:57-551:61:BooleanLiteral:false",
+    "reason": "The finally removes the listener anyway, and once it has run the signal is aborted and never fires again."
+  },
+  {
+    "id": "src/lib/upstreamAuth.ts:690:16-690:28:ConditionalExpression:true",
+    "reason": "lastFailed is read only by linkDenial, which runs only with tokenSharing user, so setting it for the gateway's own login is never seen."
+  },
+  {
+    "id": "src/lib/upstreamAuth.ts:708:26-708:56:ConditionalExpression:false",
+    "reason": "The principal goes only into a user's login prompt, which UpstreamAuth never shows or passes on (only its url and expiry are read)."
+  },
+  {
+    "id": "src/lib/upstreamAuth.ts:708:26-708:56:ConditionalExpression:true",
+    "reason": "Spreading true adds nothing, as spreading undefined does without a user; with a user, the principal goes only into a prompt that is never shown."
+  },
+  {
+    "id": "src/lib/upstreamAuth.ts:708:34-708:56:ObjectLiteral:{}",
+    "reason": "The principal goes only into a user's login prompt, which UpstreamAuth never shows or passes on (only its url and expiry are read)."
+  },
+  {
+    "id": "src/lib/upstreamAuth.ts:854:57-854:59:ArrayDeclaration:[\"Stryker was here\"]",
+    "reason": "removeKept reads only whether signOut removed anything; the revoke's warnings are dropped."
+  },
+  {
+    "id": "src/lib/upstreamAuth.ts:889:9-889:36:ObjectLiteral:{}",
+    "reason": "A challenge that did not ask is read only for its 403 status (undefined is not 403 either) and its scope and metadata, which are unset in both."
+  },
+  {
+    "id": "src/lib/upstreamAuth.ts:930:14-930:19:BooleanLiteral:true",
+    "reason": "The login opens the browser without waiting and ignores what open returns."
+  }
+]

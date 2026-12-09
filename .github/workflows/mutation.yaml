@@ -18,6 +18,10 @@ name: Mutation testing
 #    measuring again (Supercov makes the share's run from the merge, since
 #    every part measured the same command).
 # 4. report: the shards' runs merged; the summary and every verdict.
+#
+# A shard stops at its budget and keeps what it decided. The report caches
+# the merged verdicts, so dispatching again on the same commit and base runs
+# only the mutants still undecided (a second round).
 on:
   workflow_dispatch:
     inputs:
@@ -26,8 +30,8 @@ on:
         default: v4.4.0
         required: true
       shards:
-        description: How many jobs to split the mutants across (at most 256)
-        default: '90'
+        description: How many jobs to split the mutants across (at most 40, the most this workflow runs at once; more is cut to 40)
+        default: '40'
         required: true
       budget:
         description: Seconds each shard may spend before it stops and saves what it decided
@@ -133,9 +137,10 @@ jobs:
         id: shards
         env:
           SHARDS: ${{ inputs.shards }}
-        # 1..n for the matrix, which holds at most 256 jobs.
+        # 1..n for the matrix, at most 40 (see the shard job's max-parallel).
         run: |
-          n=$(( SHARDS < 1 ? 1 : SHARDS > 256 ? 256 : SHARDS ))
+          n=$(( SHARDS < 1 ? 1 : SHARDS > 40 ? 40 : SHARDS ))
+          [ "$n" = "$SHARDS" ] || echo "::warning::shards=$SHARDS is cut to $n: this workflow runs at most 40 jobs at once"
           echo "shards=[$(seq 1 "$n" | paste -sd, -)]" >> "$GITHUB_OUTPUT"
 
   shard:
@@ -146,9 +151,11 @@ jobs:
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      # The organization runs 120 jobs at once; this leaves the rest to the
-      # regular CI.
-      max-parallel: 100
+      # The organization runs 120 jobs at once, shared with the regular CI;
+      # this workflow takes at most 40 of them. The four measure jobs end
+      # before any shard starts, and the baseline and report jobs run alone,
+      # so 40 is also the most of this workflow running at any moment.
+      max-parallel: 40
       matrix:
         shard: ${{ fromJSON(needs.baseline.outputs.shards) }}
     steps:
@@ -164,11 +171,21 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
+      # The verdicts of an earlier round on this commit, if one ran out of
+      # budget: the pass keeps them and runs only what is left.
+      - name: The last round's verdicts
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .supercov/runs
+          key: mutation-${{ github.sha }}-${{ inputs.base }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: mutation-${{ github.sha }}-${{ inputs.base }}-
       - name: The baseline run
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: mutation-baseline
           path: .supercov/runs
+      - name: Note the runs restored
+        run: ls .supercov/runs | tee restored.txt
       # Exit 2 with no errors is a share whose mutants were all decided
       # without running; exit 2 where mutants ended as errors (the command
       # could not run them) fails the job, as does any other exit.
@@ -178,17 +195,20 @@ jobs:
           SHARDS: ${{ strategy.job-total }}
           BUDGET: ${{ inputs.budget }}
         run: |
-          ls .supercov/runs > restored.txt
           mkdir -p mutation
           status=0
           npx -y "$SUPERCOV" mutants --diff "$BASE" --shard "${{ matrix.shard }}/$SHARDS" --budget "$BUDGET" --json -- sh -c "$MUTATION_COMMAND" > mutation/shard-${{ matrix.shard }}.json || status=$?
           echo "exit $status"
           node -e 'const j = JSON.parse(require("fs").readFileSync("mutation/shard-${{ matrix.shard }}.json", "utf8")); console.log(JSON.stringify(j.summary))' || true
-          # Only this share's run goes on: every job holds the baseline.
+          [ "$status" = 0 ] || { [ "$status" = 2 ] && node -e 'const { summary } = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.exit(summary.error === 0 ? 0 : 1)' "mutation/shard-${{ matrix.shard }}.json"; }
+      # Also when the job is cancelled: the pass saves what it decided on
+      # SIGTERM. Only this share's run goes on: every job holds the rest.
+      - name: Set the share's run apart
+        if: always()
+        run: |
           mkdir -p share
           for run in $(ls .supercov/runs); do grep -qx "$run" restored.txt || mv ".supercov/runs/$run" share/; done
           ls share
-          [ "$status" = 0 ] || { [ "$status" = 2 ] && node -e 'const { summary } = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.exit(summary.error === 0 ? 0 : 1)' "mutation/shard-${{ matrix.shard }}.json"; }
       - name: Keep the share's run
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -235,7 +255,9 @@ jobs:
           runs=$(ls shares/share)
           echo "$(echo "$runs" | wc -l) shares' runs"
           mv shares/share/* .supercov/runs/
-          npx -y "$SUPERCOV" merge $runs
+          npx -y "$SUPERCOV" merge $runs 2>&1 | tee merge.log
+          grep -o 'merged run run_[0-9a-f]*' merge.log | cut -d' ' -f3 > merged.txt
+          test -s merged.txt
       - name: Summarize
         env:
           BASE: ${{ inputs.base }}
@@ -246,6 +268,19 @@ jobs:
           node scripts/mutation-summary.mjs mutation/mutants.jsonl "$BASE" > mutation/summary.md
           # A step summary holds at most 1 MiB; the whole is in the artifact.
           head -c 1000000 mutation/summary.md >> "$GITHUB_STEP_SUMMARY"
+      # For another round on this commit (the workflow dispatched again with
+      # the same base): the merged run holds every verdict so far.
+      - name: Keep only the merged run
+        run: |
+          merged=$(cat merged.txt)
+          for run in $(ls .supercov/runs); do [ "$run" = "$merged" ] || rm -rf ".supercov/runs/$run"; done
+          rm -f .supercov/runs/*/query-index.v1.bin
+          ls .supercov/runs
+      - name: Save the verdicts for another round
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .supercov/runs
+          key: mutation-${{ github.sha }}-${{ inputs.base }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Keep the verdicts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

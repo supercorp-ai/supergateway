@@ -5,6 +5,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as timers from 'node:timers/promises'
+import * as callbacks from '../src/lib/oauthCallback.js'
+import type { CallbackOptions } from '../src/lib/oauthCallback.js'
 import { discover, type AuthServer } from '../src/lib/oauthDiscovery.js'
 import type { GrantValue } from '../src/lib/oauthGrant.js'
 import {
@@ -28,6 +30,7 @@ import {
   type OAuthServer,
   type OAuthServerOptions,
 } from './helpers/oauth-server.js'
+import { pendingTimers } from './helpers/own-timers.js'
 
 // Signing in: in a browser that comes back to this machine, by pasting the
 // address back, or with a device code; once per grant across processes,
@@ -2195,28 +2198,34 @@ test('a login turned down keeps the client it registered: only one timed out let
 })
 
 test('a redirect kept for another server’s client is not this login’s to use again', async (t) => {
+  // The ports the login listens at, as it asks for them: whether a port
+  // is tried does not hang on what the system hands out for any free one.
+  const tried: string[] = []
+  t.mock.module('../src/lib/oauthCallback.js', {
+    namedExports: {
+      ...callbacks,
+      listenForCallback: (options: CallbackOptions) => {
+        tried.push(new URL(options.redirectUri).port)
+        return callbacks.listenForCallback(options)
+      },
+    },
+  })
+  const { login } =
+    (await import('../src/lib/oauthLogin.js?redirect-kept-elsewhere')) as typeof import('../src/lib/oauthLogin.js')
   const setup = await setUp(t)
-  const { createServer } = await import('node:http')
-  const probe = createServer()
-  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve))
-  const port = (probe.address() as { port: number }).port
-  await new Promise((resolve) => probe.close(resolve))
   await setup.storage.write(
     {
       kind: 'client',
       key: {
         issuer: 'https://other.example',
-        redirectUri: `http://localhost:${port}/callback`,
+        redirectUri: 'http://localhost:1/callback',
       },
     },
     { clientId: 'theirs' },
     0,
   )
   await login(setup.context)
-  const redirect = new URL(
-    new URL(setup.prompts[0].url).searchParams.get('redirect_uri')!,
-  )
-  assert.notEqual(redirect.port, String(port))
+  assert.deepEqual(tried, ['0'])
 })
 
 test('a metadata document’s client the server refuses is not looked for among registrations', async (t) => {
@@ -2374,6 +2383,33 @@ test('another process’s login that has run out is not shown to one waiting for
 })
 
 test('a login given up on while another holds it leaves nothing waiting behind', async (t) => {
+  // Its waits made timers, so the ones the login module sets are counted,
+  // and no other the process holds.
+  t.mock.module('node:timers/promises', {
+    namedExports: {
+      ...timers,
+      setTimeout: (
+        ms: number,
+        value: unknown,
+        options?: { signal?: AbortSignal },
+      ) =>
+        new Promise((resolve, reject) => {
+          const signal = options?.signal
+          if (signal?.aborted) return reject(signal.reason)
+          const timer = setTimeout(() => resolve(value), ms)
+          signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer)
+              reject(signal.reason)
+            },
+            { once: true },
+          )
+        }),
+    },
+  })
+  const { login, OAuthLoginError } =
+    (await import('../src/lib/oauthLogin.js?given-up-while-held')) as typeof import('../src/lib/oauthLogin.js')
   const setup = await setUp(t)
   const storage = setup.storage
   const controller = new AbortController()
@@ -2389,12 +2425,14 @@ test('a login given up on while another holds it leaves nothing waiting behind',
       return new Promise(() => {})
     },
   }
-  const timeouts = () =>
-    process.getActiveResourcesInfo().filter((one) => one === 'Timeout').length
-  const before = timeouts()
-  await assert.rejects(login(setup.context), rejects('cancelled'))
+  const pending = pendingTimers(t, /src[\\/]lib[\\/]oauthLogin\./)
+  await assert.rejects(login(setup.context), (error: unknown) => {
+    assert.ok(error instanceof OAuthLoginError, String(error))
+    assert.equal(error.failure, 'cancelled')
+    return true
+  })
   // Its next look at the other login, a second off, is not waited for.
-  assert.equal(timeouts(), before)
+  assert.equal(pending.size, 0)
 })
 
 test('a device code kept until this very moment is not resumed', async (t) => {

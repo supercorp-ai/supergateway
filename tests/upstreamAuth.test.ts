@@ -453,7 +453,8 @@ test('browsers stop opening after three logins nobody completed, until one does'
     const kept = await setup.storage.read(pending)
     if (kept) await setup.storage.remove(pending, kept.generation)
   }
-  for (let i = 0; i < OPENS + 2; i++) await unanswered()
+  // Past the brake more than once: it is said once, when it first holds.
+  for (let i = 0; i < OPENS + 3; i++) await unanswered()
   assert.equal(setup.opened.length, OPENS)
   assert.equal(
     setup.logs.filter((line) => /not opening a browser again/.test(line))

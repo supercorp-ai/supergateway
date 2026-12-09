@@ -1,5 +1,49 @@
 [
   {
+    "id": "src/api.ts:395:64-395:74:Regex:Error:",
+    "reason": "Every message failure() is given begins with \"Error: \", so anchoring the pattern or not removes the same prefix."
+  },
+  {
+    "id": "src/api.ts:591:21-591:23:ArrayDeclaration:[\"Stryker was here\"]",
+    "reason": "The library reads no positional arguments, so a stray one in the parsed arguments is never used."
+  },
+  {
+    "id": "src/api.ts:610:30-610:47:ObjectLiteral:{}",
+    "reason": "argsOf passes only declared flags it has already checked, so the parser's library mode never refuses or changes them."
+  },
+  {
+    "id": "src/api.ts:610:41-610:45:BooleanLiteral:false",
+    "reason": "argsOf passes only declared flags it has already checked, so the parser's library mode never refuses or changes them."
+  },
+  {
+    "id": "src/api.ts:670:50-670:56:StringLiteral:empty",
+    "reason": "loggerOf only compares the level with \"none\", so any other string, empty included, gives the same logger."
+  },
+  {
+    "id": "src/api.ts:695:9-695:16:ConditionalExpression:true",
+    "reason": "clearInterval(undefined) does nothing, so clearing without checking that a watcher exists is the same."
+  },
+  {
+    "id": "src/cli.ts:38:19-38:26:StringLiteral:empty",
+    "reason": "yargs showHelp with an empty level prints to stderr, as \"error\" does."
+  },
+  {
+    "id": "src/config/cliAuth.ts:99:7-99:24:Regex:\\boauth\\.(\\w)",
+    "reason": "cap() upper-cases only the first letter and the rest of the name stays in the text, so replacing \"oauth.c\" or \"oauth.callbackPort\" both give --oauthCallbackPort."
+  },
+  {
+    "id": "src/config/configProcesses.ts:234:11-234:49:ConditionalExpression:false",
+    "reason": "A key set neither on the entry nor at the top only marks itself used at the top, and only keys the top sets are reported as unused."
+  },
+  {
+    "id": "src/config/configProcesses.ts:65:9-65:43:ConditionalExpression:true",
+    "reason": "With no maxProcesses, minProcesses > undefined is false, so the refusal is not given either way."
+  },
+  {
+    "id": "src/config/configProcesses.ts:81:10-81:34:ConditionalExpression:true",
+    "reason": "minProcesses is read before processRestart is checked and deleted for \"none\", so the reason given is the same."
+  },
+  {
     "id": "src/config/jwtSettings.ts:237:7-237:31:ConditionalExpression:false",
     "reason": "Number.isInteger is false for anything that is not a number, so a non-number clockSkew fails with the same message."
   },
@@ -10,6 +54,42 @@
   {
     "id": "src/config/jwtSettings.ts:392:9-392:32:ConditionalExpression:true",
     "reason": "ASYMMETRIC.includes() of a non-string is false, so a non-string algorithm falls through to the same refusal."
+  },
+  {
+    "id": "src/config/oauthSettings.ts:281:48-281:50:ArrayDeclaration:[\"Stryker was here\"]",
+    "reason": "Without an issuer the list is only checked for more than one item, and a one-item placeholder is not more than one, as an empty list is not."
+  },
+  {
+    "id": "src/config/oauthSettings.ts:309:5-309:30:ConditionalExpression:true",
+    "reason": "includes() compares with SameValueZero, so a value that is not a string never equals one of the allowed strings."
+  },
+  {
+    "id": "src/config/oauthSettings.ts:320:13-322:6:BlockStatement:{}",
+    "reason": "An empty catch block falls off the function, which returns undefined as the removed return did."
+  },
+  {
+    "id": "src/config/oauthSettings.ts:330:3-330:28:ConditionalExpression:true",
+    "reason": "Number.isInteger is false for anything that is not a number, so the typeof check adds nothing."
+  },
+  {
+    "id": "src/config/oauthSettings.ts:368:5-368:30:ConditionalExpression:true",
+    "reason": "Number.isInteger is false for anything that is not a number, so the typeof check adds nothing."
+  },
+  {
+    "id": "src/flags.ts:132:26-132:28:ArrayDeclaration:[\"Stryker was here\"]",
+    "reason": "The library reads no positional arguments, so a stray one is never used."
+  },
+  {
+    "id": "src/invocation.ts:200:9-200:18:ConditionalExpression:true",
+    "reason": "An oauth value of undefined is read as absent, and unknown arguments are read only from the top command line."
+  },
+  {
+    "id": "src/launch.ts:166:9-166:35:ConditionalExpression:true",
+    "reason": "JSON drops a host that is undefined, so the status reported is the same with or without the check."
+  },
+  {
+    "id": "src/launch.ts:98:7-98:35:ConditionalExpression:false",
+    "reason": "loggerFor(undefined) returns the logger itself, both from the command line and the library."
   },
   {
     "id": "src/lib/browserGuard.ts:139:6-139:26:ConditionalExpression:true",
@@ -290,5 +370,73 @@
   {
     "id": "src/lib/upstreamAuth.ts:930:14-930:19:BooleanLiteral:true",
     "reason": "The login opens the browser without waiting and ignores what open returns."
+  },
+  {
+    "id": "src/loginCommand.ts:190:44-190:47:StringLiteral:empty",
+    "reason": "Every warning the library gives this caller is a single string, so joining its arguments with nothing or a space prints the same line."
+  },
+  {
+    "id": "src/loginCommand.ts:227:7-227:30:ConditionalExpression:true",
+    "reason": "The usage check before it already refuses --all without --user or --principal, so the principal is always set where this is read."
+  },
+  {
+    "id": "src/loginCommand.ts:236:63-236:65:ArrayDeclaration:[\"Stryker was here\"]",
+    "reason": "Flags write only fields the reader knows, so reading them gives no warnings to collect."
+  },
+  {
+    "id": "src/loginCommand.ts:236:68-236:77:ArrayDeclaration:[]",
+    "reason": "With no file there is no top-level block, so the top level's path is never read."
+  },
+  {
+    "id": "src/loginCommand.ts:236:69-236:76:StringLiteral:empty",
+    "reason": "With no file there is no top-level block, so the top level's path is never read."
+  },
+  {
+    "id": "src/loginCommand.ts:401:44-401:46:ArrayDeclaration:[\"Stryker was here\"]",
+    "reason": "API keys change neither the URL, the transport nor the headers the login reads from an entry."
+  },
+  {
+    "id": "src/loginCommand.ts:401:48-401:50:ArrayDeclaration:[\"Stryker was here\"]",
+    "reason": "API key files change neither the URL, the transport nor the headers the login reads from an entry."
+  },
+  {
+    "id": "src/loginCommand.ts:416:37-416:54:ObjectLiteral:{}",
+    "reason": "Arguments built from a loaded file always pass the parser's checks, so its library mode never changes the result."
+  },
+  {
+    "id": "src/loginCommand.ts:416:48-416:52:BooleanLiteral:false",
+    "reason": "Arguments built from a loaded file always pass the parser's checks, so its library mode never changes the result."
+  },
+  {
+    "id": "src/loginCommand.ts:492:7-492:28:CallExpression:empty",
+    "reason": "The login's own abort promise settles the race first, so this rejection is never the one observed."
+  },
+  {
+    "id": "src/loginCommand.ts:494:44-494:58:ObjectLiteral:{}",
+    "reason": "An AbortSignal dispatches \"abort\" once, so a listener added with or without once runs the same single time."
+  },
+  {
+    "id": "src/loginCommand.ts:494:52-494:56:BooleanLiteral:false",
+    "reason": "An AbortSignal dispatches \"abort\" once, so a listener added with or without once runs the same single time."
+  },
+  {
+    "id": "src/loginCommand.ts:497:34-497:41:StringLiteral:empty",
+    "reason": "A later abort only closes an interface already closed and rejects a promise already settled, both no-ops."
+  },
+  {
+    "id": "src/loginCommand.ts:538:63-538:77:ObjectLiteral:{}",
+    "reason": "An AbortSignal dispatches \"abort\" once, so a listener added with or without once runs the same single time."
+  },
+  {
+    "id": "src/loginCommand.ts:538:71-538:75:BooleanLiteral:false",
+    "reason": "An AbortSignal dispatches \"abort\" once, so a listener added with or without once runs the same single time."
+  },
+  {
+    "id": "src/loginCommand.ts:539:67-541:4:ObjectLiteral:{}",
+    "reason": "An AbortSignal dispatches \"abort\" once, so a listener added with or without once runs the same single time."
+  },
+  {
+    "id": "src/loginCommand.ts:540:11-540:15:BooleanLiteral:false",
+    "reason": "An AbortSignal dispatches \"abort\" once, so a listener added with or without once runs the same single time."
   }
 ]

@@ -45,6 +45,12 @@ for (const mode of ['sse', 'streamableHttp'] as const) {
     for (const secret of [TOKEN, HEADER])
       assert.equal(printed.includes(secret), false, `${secret} was printed`)
     assert.match(printed, /token=redacted/, 'the URL is printed, redacted')
+    // Alone, a bridge that stopped is the process: it exits with its code,
+    // with no other server to stop.
+    if (mode === 'streamableHttp') {
+      assert.equal(bridge.child.exitCode, 1)
+      assert.doesNotMatch(printed, /on stdio stopped/)
+    }
 
     assert.ok(upstream.seen.length > 0, 'the bridge reached the upstream')
     assert.equal(upstream.seen[0].headers.authorization, `Bearer ${HEADER}`)

@@ -86,7 +86,8 @@ function processReason(
   }
 }
 
-// Why a setting can't apply to an entry's URL.
+// Why a setting can't apply to an entry's URL; nothing for one that applies
+// wherever an entry is served.
 function urlReason(
   key: UrlSetting,
   served: Served,
@@ -111,8 +112,6 @@ function urlReason(
       )
         ? undefined
         : 'requests wait only when "maxProcesses" limits the processes'
-    default:
-      return undefined
   }
 }
 

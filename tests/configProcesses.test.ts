@@ -65,6 +65,16 @@ test('each setting is read and checked as its kind', () => {
       `mcpServers.a.${key}: ${message}`,
       `${key}: ${value}`,
     )
+  // A combined server's own, by where it is.
+  assert.equal(
+    errorOf({
+      a: {
+        outputTransport: 'sse',
+        mcpServers: { m: { ...local, maxProcesses: 0 } },
+      },
+    }),
+    'mcpServers.a.mcpServers.m.maxProcesses: Expected a whole number of at least 1',
+  )
 })
 
 test('without these settings, a server runs as before they existed', () => {
@@ -383,11 +393,19 @@ test('a top-level setting must apply to some server', () => {
     ),
     `processSharing: ${nowhere}`,
   )
-  // Used by one server and passed by for another: fine.
-  configOf(
+  // Set over by every server it could apply to: it applies to none.
+  assert.equal(
+    errorOf({ a: { ...sse, maxSessions: 3 } }, { maxSessions: 2 }),
+    `maxSessions: ${nowhere}`,
+  )
+  // Used by one server and passed by for another: fine, and only the one
+  // it applies to has it.
+  const passed = configOf(
     { a: { ...sse, processSharing: 'sequential' }, b: sse },
     { processIdleTimeout: 5 },
   )
+  assert.equal(run(passed, 'a').processes?.processIdleTimeout, 5)
+  assert.equal(run(passed, 'b').processes?.processIdleTimeout, undefined)
   // Set by an entry, a combined server takes it as its own default.
   configOf({
     a: {

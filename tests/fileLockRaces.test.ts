@@ -534,12 +534,12 @@ test('a lock with no owner, moved aside and then unreadable, is put back, never 
   })
   await assert.rejects(
     withFileLock(lock, async () => {}, {
-      lease: 150,
-      wait: 250,
+      lease: 40,
+      wait: 80,
       poll: 5,
       clock: ticking(),
     }),
-    /Waited 250 ms/,
+    /Waited 80 ms/,
   )
   assert.equal(readFileSync(join(lock, 'owner'), 'utf8'), 'not json')
 })

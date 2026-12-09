@@ -828,7 +828,7 @@ test('a grant is kept under its issuer without a trailing slash, and signed in, 
   assert.equal((await setup.fetch(setup.as.resource)).status, 200)
   assert.equal(setup.opened.length, 1)
   assert.notDeepEqual((await setup.storage.read(record))?.value, kept)
-  // `supergateway login` says the issuer as the server spells it.
+  // `supergateway oauth login` says the issuer as the server spells it.
   const got = await setup.auth.loginNow({
     method: 'browser',
     onPrompt: () => {},
@@ -1167,7 +1167,7 @@ test('a grant removed while its token was out is signed in to again', async (t) 
   assert.equal(setup.opened.length, 2)
 })
 
-test('the token store is the one configured, then $SUPERGATEWAY_TOKEN_DIR, then the default', async (t) => {
+test('the token store is the one configured, then $SUPERGATEWAY_OAUTH_DIR, then the default', async (t) => {
   const setup = await setUp(t)
   const env = { ...process.env }
   t.after(() => {
@@ -1178,10 +1178,10 @@ test('the token store is the one configured, then $SUPERGATEWAY_TOKEN_DIR, then 
     env: join(setup.dir, 'env'),
     xdg: join(setup.dir, 'xdg'),
   }
-  process.env.SUPERGATEWAY_TOKEN_DIR = dirs.env
+  process.env.SUPERGATEWAY_OAUTH_DIR = dirs.env
   process.env.XDG_CONFIG_HOME = dirs.xdg
   process.env.APPDATA = dirs.xdg
-  const signIn = async (tokenDir?: string) => {
+  const signIn = async (oauthDir?: string) => {
     const auth = new UpstreamAuth({
       url: new URL(setup.as.resource),
       headers: {},
@@ -1190,7 +1190,7 @@ test('the token store is the one configured, then $SUPERGATEWAY_TOKEN_DIR, then 
         settings: { clientId: 'gw' },
         problems: [],
         server: 'remote',
-        tokenDir,
+        oauthDir,
       },
       openBrowser: async (url) => {
         void browse(url).catch(() => {})
@@ -1214,7 +1214,7 @@ test('the token store is the one configured, then $SUPERGATEWAY_TOKEN_DIR, then 
   assert.equal(await granted(dirs.configured), 1)
   await signIn()
   assert.equal(await granted(dirs.env), 1)
-  delete process.env.SUPERGATEWAY_TOKEN_DIR
+  delete process.env.SUPERGATEWAY_OAUTH_DIR
   await signIn()
   assert.equal(await granted(defaultOAuthDir()), 1)
 })
@@ -1301,7 +1301,7 @@ test('an issuer configured that the resource does not name fails the login', asy
 
 test('upstreamFetch signs in with one UpstreamAuth for every request', async (t) => {
   const setup = await setUp(t)
-  const tokenDir = join(setup.dir, 'own')
+  const oauthDir = join(setup.dir, 'own')
   const seen: (string | null)[] = []
   const logs: string[] = []
   const send: Fetch = async (_input, init = {}) => {
@@ -1323,7 +1323,7 @@ test('upstreamFetch signs in with one UpstreamAuth for every request', async (t)
       settings: { clientId: 'gw', loginMethod: 'device', loginWait: 1 },
       problems: [],
       server: 'remote',
-      tokenDir,
+      oauthDir,
     },
   })
   // Nothing asked yet: nothing known.
@@ -1333,7 +1333,7 @@ test('upstreamFetch signs in with one UpstreamAuth for every request', async (t)
   for (let i = 0; i < 300 && !/ABCD-EFGH/.test(logs.join('')); i++)
     await delay(10)
   setup.as.approveDevices()
-  const storage = new FileOAuthStorage(tokenDir)
+  const storage = new FileOAuthStorage(oauthDir)
   for (let i = 0; i < 500 && !(await storage.list('grant')).length; i++)
     await delay(10)
   assert.equal((await fetch(setup.as.resource)).status, 200)

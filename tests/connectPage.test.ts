@@ -195,7 +195,7 @@ const setUp = async (
         clockSkew: 60_000,
         ...(principalClaims && { principalClaims }),
       },
-      tokenDir: dir,
+      oauthDir: dir,
       start: (...args) => setup.start(...args),
     })
   const connect = siteFor('files')
@@ -368,7 +368,7 @@ test('under a base path, on loopback http: the cookie is scoped there, and not S
     server: 'files',
     baseUrl: `${base}/`,
     jwt: { issuers: [setup.idp.issuer], algorithms: ['ES256'], clockSkew: 0 },
-    tokenDir: setup.dir,
+    oauthDir: setup.dir,
     start: setup.start,
   })
   assert.equal(connect.redirectUri, `${base}/.supergateway/oauth/callback`)
@@ -878,7 +878,7 @@ test('a client registered in advance is used, its secret read from a file', asyn
       algorithms: ['ES256'],
       clockSkew: 0,
     },
-    tokenDir: file.dir,
+    oauthDir: file.dir,
   })
   assert.equal(
     (await file.browser.connect((await site.link(file.login())).url)).response
@@ -1138,7 +1138,7 @@ const replica = async (t: TestContext, setup: Setup) => {
       algorithms: ['ES256'],
       clockSkew: 60_000,
     },
-    tokenDir: setup.dir,
+    oauthDir: setup.dir,
     start: async (): Promise<Started> => {
       other.starts++
       const state = `there-${other.starts}`
@@ -1360,7 +1360,7 @@ test('a page serving no server yet, or not the one a link is for, knows no link'
     server: 'not-files',
     baseUrl: BASE,
     jwt: { issuers: [setup.idp.issuer], algorithms: ['ES256'], clockSkew: 0 },
-    tokenDir: setup.dir,
+    oauthDir: setup.dir,
     start: setup.start,
   })
   assert.equal(await ask(other), 404)
@@ -2082,7 +2082,7 @@ test('the gateway’s own client document: public, asked of no hook, the one its
       server,
       baseUrl,
       jwt: { issuers: [], algorithms: ['ES256'], clockSkew: 60_000 },
-      tokenDir: dir,
+      oauthDir: dir,
       start: async () => assert.fail('no sign-in'),
       // A hook that refuses whatever has no token would refuse the
       // authorization server: it is not asked.

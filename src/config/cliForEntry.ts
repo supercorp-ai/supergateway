@@ -116,7 +116,7 @@ export function cliForEntry(
           members: server.members.map((member) =>
             memberServer(member, top, processOptions(entry), {
               entry: entry.name,
-              tokenDir: gateway.tokenDir,
+              oauthDir: gateway.oauthDir,
             }),
           ),
         }
@@ -134,7 +134,7 @@ export function cliForEntry(
     ...(jwt && { jwt }),
     ...nonEmpty('limits', limits),
     ...(entry.oauth && {
-      oauth: { ...entry.oauth, server: entry.name, tokenDir: gateway.tokenDir },
+      oauth: { ...entry.oauth, server: entry.name, oauthDir: gateway.oauthDir },
     }),
   }
 }
@@ -143,7 +143,7 @@ export function cliForEntry(
 export interface EntryOAuth extends OAuthBlock {
   /** The entry's name, said in every login prompt. */
   server: string
-  tokenDir?: string
+  oauthDir?: string
 }
 
 /** An entry's URL limits, its own or the top level's. */
@@ -232,7 +232,7 @@ const memberServer = (
   top: ProcessOptions,
   entry: ProcessOptions,
   // Named in its login prompts as `entry/member`.
-  signIn: { entry: string; tokenDir?: string },
+  signIn: { entry: string; oauthDir?: string },
 ): MemberServer => ({
   ...(member.source.kind === 'url'
     ? {}
@@ -257,7 +257,7 @@ const memberServer = (
             oauth: {
               ...member.oauth,
               server: `${signIn.entry}/${member.name}`,
-              tokenDir: signIn.tokenDir,
+              oauthDir: signIn.oauthDir,
             },
           }),
         }

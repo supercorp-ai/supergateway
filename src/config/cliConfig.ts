@@ -24,7 +24,7 @@ export const GATEWAY_FLAGS = [
   'healthEndpoint',
   'apiKey',
   'apiKeyFile',
-  'tokenDir',
+  'oauthDir',
 ] as const
 
 const CONFIG_FLAGS = ['config', 'printConfig', 'checkConfig']
@@ -53,7 +53,7 @@ const GATEWAY_FROM_CLI: FromCli<GatewaySettings> = {
   logFormat: (argv) => argv.logFormat as GatewaySettings['logFormat'],
   exitWithProcess: (argv) => argv.exitWithProcess,
   healthEndpoint: (argv) => (argv.healthEndpoint as unknown[]).map(String),
-  tokenDir: (argv) => argv.tokenDir,
+  oauthDir: (argv) => argv.oauthDir,
 }
 
 // `--healthEndpoint` is the gateway's own, so it is read above.

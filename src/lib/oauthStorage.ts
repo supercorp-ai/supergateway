@@ -82,7 +82,7 @@ export interface OAuthStorage {
    * Removes the record whatever it holds: one that cannot be read (half
    * written, damaged, another's, a newer version's) included, which
    * `remove` cannot name a generation for. Only for a user's own word
-   * (`supergateway logout`): it fences against nothing it has not read.
+   * (`supergateway oauth logout`): it fences against nothing it has not read.
    * Whether there was anything to remove.
    */
   discard(record: OAuthRecord): Promise<boolean>
@@ -181,11 +181,11 @@ export function defaultOAuthDir(
 }
 
 /**
- * Where tokens are kept: `tokenDir` if the file says, else
- * SUPERGATEWAY_TOKEN_DIR, else the default.
+ * Where tokens are kept: `oauthDir` if the file says, else
+ * SUPERGATEWAY_OAUTH_DIR, else the default.
  */
-export const tokenDirOf = (tokenDir: string | undefined) =>
-  tokenDir ?? process.env.SUPERGATEWAY_TOKEN_DIR ?? defaultOAuthDir()
+export const oauthDirOf = (oauthDir: string | undefined) =>
+  oauthDir ?? process.env.SUPERGATEWAY_OAUTH_DIR ?? defaultOAuthDir()
 
 export interface FileOAuthStorageOptions {
   lock?: FileLockOptions

@@ -512,6 +512,95 @@ test('refuses what is not a flag, or not a value the flag takes', async () => {
     )
 })
 
+test('--jwtIssuer and --jwtAudience take a list, as the command line takes them repeated; one value is one string', async () => {
+  const base = {
+    stdio: 'x',
+    outputTransport: 'streamableHttp',
+    baseUrl: 'https://gw.example',
+  } as const
+  const issuers = ['https://a.example', 'https://b.example']
+  const listed = await configOf({
+    ...base,
+    jwtIssuer: issuers,
+    jwtAudience: ['x', 'y'],
+  })
+  assert.deepEqual(listed.mcpServers!.default.jwt, {
+    issuer: issuers,
+    audience: ['x', 'y'],
+  })
+  // The command line, each repeated: the same config.
+  const printed = spawn(
+    process.execPath,
+    [
+      'dist/index.js',
+      ...Object.entries(base).flatMap(([name, value]) => [`--${name}`, value]),
+      ...issuers.flatMap((issuer) => ['--jwtIssuer', issuer]),
+      ...['--jwtAudience', 'x', '--jwtAudience', 'y', '--printConfig'],
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  )
+  let stdout = ''
+  printed.stdout.on('data', (chunk) => (stdout += chunk))
+  await new Promise((resolve) => printed.on('exit', resolve))
+  assert.deepEqual(JSON.parse(stdout), listed)
+  // A list of one is that one value, as one given once is.
+  const one = { issuer: issuers[0], audience: 'x' }
+  for (const flags of [
+    { jwtIssuer: issuers[0], jwtAudience: 'x' },
+    { jwtIssuer: [issuers[0]], jwtAudience: ['x'] },
+  ])
+    assert.deepEqual(
+      (await configOf({ ...base, ...flags })).mcpServers!.default.jwt,
+      one,
+    )
+  // Refused as any list flag's values are.
+  for (const name of ['jwtIssuer', 'jwtAudience']) {
+    for (const value of [[], 1, ['a', 2], null])
+      await refused(
+        { ...base, [name]: value },
+        new RegExp(
+          `^--${name} must be a string or a non-empty array of strings$`,
+        ),
+      )
+    await refused(
+      { ...base, [name]: ['a', ''] },
+      new RegExp(`^--${name} can't be an empty string$`),
+    )
+  }
+})
+
+test(
+  'the oauthStorage option is refused: reserved for a later version; no other option is',
+  options,
+  async () => {
+    const flags = {
+      stdio: mockCommand,
+      outputTransport: 'sse',
+      ...local,
+    } as const
+    for (const oauthStorage of [{}, null, false]) {
+      const outcome = startSupergateway(flags, {
+        oauthStorage,
+      } as Parameters<typeof startSupergateway>[1])
+      outcome.then(
+        (gateway) => gateway.close(),
+        () => {},
+      )
+      await assert.rejects(outcome, {
+        message: 'oauthStorage is not supported in this version',
+      })
+    }
+    // Left out, or another name it does not know: started, as before.
+    for (const given of [{ oauthStorage: undefined }, { tokenStore: {} }]) {
+      const gateway = await startSupergateway(
+        flags,
+        given as Parameters<typeof startSupergateway>[1],
+      )
+      await gateway.close()
+    }
+  },
+)
+
 test('refuses what the command line refuses, before starting anything', async () => {
   await refused(
     {},

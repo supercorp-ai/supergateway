@@ -157,7 +157,7 @@ test('with oauth set, OAuth is loaded when first needed, once', async () => {
       settings: {},
       problems: [],
       server: 'a',
-      tokenDir: '/nonexistent/never-used',
+      oauthDir: '/nonexistent/never-used',
     },
   })
   assert.notEqual(wrapped, send)

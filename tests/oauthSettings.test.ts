@@ -279,7 +279,7 @@ test('an entry’s settings go over the top level’s, which cannot hold one ser
 
 test('a remote server bridged to stdio takes its oauth, and the top level’s', () => {
   const { config, warnings } = loaded({
-    tokenDir: '/var/tokens',
+    oauthDir: '/var/tokens',
     oauth: { scopes: 'read' },
     mcpServers: { a: { ...remote, oauth: { clientId: 'gw', shiny: 1 } } },
   })
@@ -291,13 +291,13 @@ test('a remote server bridged to stdio takes its oauth, and the top level’s', 
     settings: { scopes: 'read', clientId: 'gw' },
     problems: [],
   })
-  assert.equal(config.gateway.tokenDir, '/var/tokens')
+  assert.equal(config.gateway.oauthDir, '/var/tokens')
   const run = cliForEntry(config, entry, [], [])
   assert.deepEqual(run.oauth, {
     settings: { scopes: 'read', clientId: 'gw' },
     problems: [],
     server: 'a',
-    tokenDir: '/var/tokens',
+    oauthDir: '/var/tokens',
   })
   const [served] = servedEntries(
     { config, extraKeys: [], extraKeyFiles: [] } as never,
@@ -651,7 +651,7 @@ test('--printConfig shows oauth as written, its secrets hidden', () => {
     (own.mcpServers.a.oauth as { clientSecret: string }).clientSecret,
     'SECRET-1',
   )
-  // The top level's own oauth is kept for `supergateway login <url>`.
+  // The top level's own oauth is kept for `supergateway oauth login <url>`.
   assert.deepEqual(config.oauth, {
     settings: { scopes: 'read' },
     problems: [],

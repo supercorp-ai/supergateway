@@ -27,7 +27,7 @@ import {
   RACES,
   racing,
   recordId,
-  tokenDirOf,
+  oauthDirOf,
   type OAuthRecord,
 } from '../src/lib/oauthStorage.js'
 
@@ -97,17 +97,23 @@ test('tokens live in the user’s own config directory unless told otherwise', (
   assert.match(defaultOAuthDir(), /supergateway[\\/]oauth$/)
 })
 
-test('the token directory is the one configured, else SUPERGATEWAY_TOKEN_DIR, else the default', (t) => {
-  const was = process.env.SUPERGATEWAY_TOKEN_DIR
+test('the token directory is the one configured, else SUPERGATEWAY_OAUTH_DIR, else the default; never SUPERGATEWAY_TOKEN_DIR', (t) => {
+  const was = {
+    SUPERGATEWAY_OAUTH_DIR: process.env.SUPERGATEWAY_OAUTH_DIR,
+    SUPERGATEWAY_TOKEN_DIR: process.env.SUPERGATEWAY_TOKEN_DIR,
+  }
   t.after(() => {
-    if (was === undefined) delete process.env.SUPERGATEWAY_TOKEN_DIR
-    else process.env.SUPERGATEWAY_TOKEN_DIR = was
+    for (const [name, value] of Object.entries(was))
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
   })
-  process.env.SUPERGATEWAY_TOKEN_DIR = '/from-env'
-  assert.equal(tokenDirOf('/configured'), '/configured')
-  assert.equal(tokenDirOf(undefined), '/from-env')
-  delete process.env.SUPERGATEWAY_TOKEN_DIR
-  assert.equal(tokenDirOf(undefined), defaultOAuthDir())
+  // The old name: an unknown variable, read by nothing.
+  process.env.SUPERGATEWAY_TOKEN_DIR = '/old-name'
+  process.env.SUPERGATEWAY_OAUTH_DIR = '/from-env'
+  assert.equal(oauthDirOf('/configured'), '/configured')
+  assert.equal(oauthDirOf(undefined), '/from-env')
+  delete process.env.SUPERGATEWAY_OAUTH_DIR
+  assert.equal(oauthDirOf(undefined), defaultOAuthDir())
 })
 
 test('each write is the next generation, read back by the same record in any field order', async (t) => {
@@ -829,7 +835,7 @@ test('a reader lists only the kinds it asks for: links and sign-ins beside grant
   )
 })
 
-// discard: a user's own `supergateway logout`, which must work on whatever
+// discard: a user's own `supergateway oauth logout`, which must work on whatever
 // the record holds.
 
 test('discarding removes a record, and its generations go on counting', async (t) => {

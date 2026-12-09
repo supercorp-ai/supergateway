@@ -139,7 +139,7 @@ const setUp = async (t: TestContext, another?: Setup): Promise<Setup> => {
             algorithms: ['ES256'],
             clockSkew: 60_000,
           },
-          tokenDir: join(dir, 'oauth'),
+          oauthDir: join(dir, 'oauth'),
           start: (user, challenge) =>
             latest.get(`${server}\0${user.id}`)!.connectLogin(challenge),
         })),

@@ -179,7 +179,7 @@ const listenerArgs = (
         server: remote.oauth!.server,
         baseUrl: argv.baseUrl!,
         jwt,
-        tokenDir: remote.oauth!.tokenDir,
+        oauthDir: remote.oauth!.oauthDir,
         // Through the user's view of it, in whichever process the page's
         // step reached.
         start: (user, challenge) =>

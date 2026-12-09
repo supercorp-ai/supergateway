@@ -16,7 +16,7 @@ import {
   OAuthConflictError,
   OAuthStorageError,
   racing,
-  tokenDirOf,
+  oauthDirOf,
   type OAuthRecord,
   type OAuthStorage,
 } from './oauthStorage.js'
@@ -90,14 +90,14 @@ export class ConnectPage {
    * The page as the users of one server (`server`, its name) reach it: at
    * `baseUrl`, proving who they are to its `jwt` issuer; `start` starts
    * their login to it. Links, sign-ins and a client the gateway registers
-   * at the issuer are kept in `tokenDir`, as the server's grants are. Each
+   * at the issuer are kept in `oauthDir`, as the server's grants are. Each
    * step of theirs passes `request` first, as the server's routes do.
    */
   site({
     server,
     baseUrl,
     jwt,
-    tokenDir,
+    oauthDir,
     start,
     request,
   }: {
@@ -107,11 +107,11 @@ export class ConnectPage {
       InboundJwt,
       'issuers' | 'oidc' | 'algorithms' | 'clockSkew' | 'principalClaims'
     >
-    tokenDir?: string
+    oauthDir?: string
     start: ConnectSite['start']
     request?: ConnectSite['request']
   }): Connect {
-    const dir = new FileOAuthStorage(tokenDirOf(tokenDir)).dir
+    const dir = new FileOAuthStorage(oauthDirOf(oauthDir)).dir
     // One store for each directory, whichever servers keep things there.
     const storage =
       [...this.sites.values()].find((site) => site.dir === dir)?.storage ??
@@ -924,7 +924,7 @@ export class ConnectPage {
 
   // Users' logins to servers that never ended (their process stopped):
   // removed a PRUNE after they expired, when nothing resumes them. The
-  // gateway's own (`supergateway login`'s) are left to it.
+  // gateway's own (`supergateway oauth login`'s) are left to it.
   private async dropPending(storage: OAuthStorage, now: number) {
     for (const one of await storage.list('pending')) {
       const { expiresAt } = Object(one.value) as { expiresAt?: unknown }
@@ -1200,7 +1200,7 @@ interface Found<V> {
 /**
  * Removes a user's links and sign-ins on the connect page, of one server
  * (`server`, its name) or of every one, and their record once nothing of
- * theirs is left: `supergateway logout --user`. How many were removed. A
+ * theirs is left: `supergateway oauth logout --user`. How many were removed. A
  * gateway running meanwhile finds them gone.
  */
 export async function forgetUser(

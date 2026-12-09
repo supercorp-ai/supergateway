@@ -1167,12 +1167,13 @@ test('a client token that is ending, refused or asked for otherwise is asked for
 test('a client token with exactly its margin left is still used; a moment less, and it is asked for again', async (t) => {
   const { as, context } = await clientSetUp(t)
   const first = await clientToken(context)
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
-  const now = Date.now()
+  // The clock stands still, so the margin left is exact.
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
   await change(context, { issuedAt: now - 3600_000, expiresAt: now + EARLY })
   assert.equal(await clientToken(context), first)
   assert.equal(as.grants.client_credentials, 1)
-  t.mock.timers.tick(1)
+  now += 1
   assert.notEqual(await clientToken(context), first)
   assert.equal(as.grants.client_credentials, 2)
 })

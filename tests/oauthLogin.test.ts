@@ -265,6 +265,10 @@ test('a registered client is asked for once, and its redirect’s port is used a
   assert.deepEqual(JSON.parse(registrations[0].body).redirect_uris, [
     `http://localhost:${port}/callback`,
   ])
+  assert.deepEqual(JSON.parse(registrations[0].body).grant_types, [
+    'authorization_code',
+    'refresh_token',
+  ])
 })
 
 test('a kept redirect’s port in use is passed over for a free one', async (t) => {
@@ -457,6 +461,20 @@ test('a code the server will not exchange is refused, and one it could not answe
     login(busy.context),
     rejects('failed', /temporarily_unavailable/, 'temporarily_unavailable'),
   )
+  // Busy said with a 400, or any error with a 429 or 500, may pass too.
+  for (const [status, code] of [
+    [400, 'temporarily_unavailable'],
+    [429, 'invalid_grant'],
+    [500, 'invalid_grant'],
+  ] as const) {
+    const passing = await setUp(t, {
+      tokenFailures: [{ status, body: { error: code } }],
+    })
+    await assert.rejects(
+      login(passing.context),
+      rejects('failed', new RegExp(code), code),
+    )
+  }
   const thrown = await setUp(t)
   // Anything else that goes wrong is passed on as it is.
   const original = thrown.storage.write.bind(thrown.storage)
@@ -578,12 +596,21 @@ test('a kept login is started anew if it expired, or would ask for anything else
         )
       },
     ],
+    [
+      'a redirect configured before, none now',
+      (setup) => void (setup.context.redirectUrl = undefined),
+    ],
   ]
   for (const [what, change] of changes) {
     const setup = await setUp(
       t,
       { clients: { gw: '', other: '' } },
-      { openBrowser: async () => false },
+      {
+        openBrowser: async () => false,
+        ...(what === 'a redirect configured before, none now' && {
+          redirectUrl: 'http://127.0.0.1:0/back',
+        }),
+      },
     )
     await leftAtPrompt(setup)
     await change(setup)
@@ -1350,6 +1377,10 @@ test('a device login where the server offers none, or will not start one, is ref
   await assert.rejects(login(none.context), (error: unknown) => {
     assert.ok(error instanceof OAuthLoginError, String(error))
     assert.equal(error.failure, 'unsupported')
+    assert.equal(
+      error.message,
+      `The authorization server ${none.as.issuer} offers no device sign-in`,
+    )
     return true
   })
   const unknown = await setUp(
@@ -2148,4 +2179,262 @@ test('a server configured by its endpoints alone, that names itself, is told how
     assert.doesNotMatch(error.message, /set its "issuer"/)
     return true
   })
+})
+
+test('a login turned down keeps the client it registered: only one timed out lets it go', async (t) => {
+  const setup = await setUp(
+    t,
+    { clients: {}, deny: true },
+    { clientSettings: {} },
+  )
+  await assert.rejects(
+    login(setup.context),
+    rejects('denied', undefined, 'access_denied'),
+  )
+  assert.equal((await setup.storage.list('client')).length, 1)
+})
+
+test('a redirect kept for another server’s client is not this login’s to use again', async (t) => {
+  const setup = await setUp(t)
+  const { createServer } = await import('node:http')
+  const probe = createServer()
+  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve))
+  const port = (probe.address() as { port: number }).port
+  await new Promise((resolve) => probe.close(resolve))
+  await setup.storage.write(
+    {
+      kind: 'client',
+      key: {
+        issuer: 'https://other.example',
+        redirectUri: `http://localhost:${port}/callback`,
+      },
+    },
+    { clientId: 'theirs' },
+    0,
+  )
+  await login(setup.context)
+  const redirect = new URL(
+    new URL(setup.prompts[0].url).searchParams.get('redirect_uri')!,
+  )
+  assert.notEqual(redirect.port, String(port))
+})
+
+test('a metadata document’s client the server refuses is not looked for among registrations', async (t) => {
+  const setup = await setUp(
+    t,
+    {
+      clients: {},
+      metadataChange: (metadata) => ({
+        ...metadata,
+        client_id_metadata_document_supported: true,
+      }),
+    },
+    {
+      method: 'device',
+      clientSettings: {
+        clientMetadataUrl: 'https://gw.example/client.json',
+        registration: 'cimd',
+      },
+    },
+  )
+  const storage = setup.storage
+  setup.context.storage = {
+    read: async (r) => {
+      if (r.kind === 'client') throw new Error('registrations unreadable')
+      return storage.read(r)
+    },
+    write: (r, v, e) => storage.write(r, v, e),
+    remove: (r, e) => storage.remove(r, e),
+    list: (k, m) => storage.list(k, m),
+    lock: (r, fn) => storage.lock(r, fn),
+  }
+  await assert.rejects(
+    login(setup.context),
+    rejects('refused', /invalid_client/, 'invalid_client'),
+  )
+})
+
+test('a device login the server cannot start now keeps the client it registered', async (t) => {
+  const setup = await setUp(
+    t,
+    { clients: {}, failing: { '/device': 503 } },
+    { method: 'device', clientSettings: {} },
+  )
+  await assert.rejects(login(setup.context), rejects('failed'))
+  assert.equal((await setup.storage.list('client')).length, 1)
+})
+
+test('a device login registers for the device grant, and the scope it asks for', async (t) => {
+  const { login } = await polling(t, 'device-register')
+  const setup = await setUp(
+    t,
+    { clients: {} },
+    { method: 'device', clientSettings: {} },
+  )
+  setup.context.onPrompt = (prompt) => {
+    setup.prompts.push(prompt)
+    setup.as.approveDevices()
+  }
+  await login(setup.context)
+  const registrations = setup.as.requests.filter((one) =>
+    one.path.endsWith('/register'),
+  )
+  assert.equal(registrations.length, 1)
+  const asked = JSON.parse(registrations[0].body)
+  assert.deepEqual(asked.grant_types, [
+    'urn:ietf:params:oauth:grant-type:device_code',
+    'refresh_token',
+  ])
+  assert.equal(asked.scope, 'read')
+  assert.deepEqual(asked.redirect_uris, [])
+})
+
+test('a device login is started with the request settings it was given', async (t) => {
+  const controller = new AbortController()
+  const setup = await setUp(
+    t,
+    {},
+    {
+      method: 'device',
+      signal: controller.signal,
+      onPrompt: () => controller.abort(),
+    },
+  )
+  setup.context.request = {
+    originHeaders: {
+      origin: setup.as.origin,
+      headers: { 'x-access': 'yes' },
+    },
+  }
+  await assert.rejects(login(setup.context), rejects('cancelled'))
+  const started = setup.as.requests.filter((one) => one.path === '/device')
+  assert.equal(started.length, 1)
+  assert.equal(started[0].headers['x-access'], 'yes')
+})
+
+test('a device login cancelled between polls stops at once, however long the server has it wait', async (t) => {
+  const controller = new AbortController()
+  let stopped = 0
+  const setup = await setUp(
+    t,
+    { deviceInterval: 30 },
+    {
+      method: 'device',
+      signal: controller.signal,
+      onPrompt: () => {
+        stopped = Date.now()
+        controller.abort()
+      },
+    },
+  )
+  await assert.rejects(login(setup.context), rejects('cancelled'))
+  // Not after the 30 s the server asked for.
+  assert.ok(Date.now() - stopped < 10_000)
+})
+
+test('another process’s login that has run out is not shown to one waiting for it', async (t) => {
+  const { login, OAuthLoginError } = await polling(t, 'watch-ran-out')
+  const setup = await setUp(t)
+  // Kept until this very moment: already over.
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const storage = setup.storage
+  const controller = new AbortController()
+  setup.context.signal = controller.signal
+  let looks = 0
+  setup.context.storage = {
+    read: async (r) => {
+      if (r.kind !== 'pending') return storage.read(r)
+      // Given up on after a few looks.
+      if (++looks === 5) controller.abort()
+      return {
+        value: {
+          method: 'browser',
+          clientId: 'gw',
+          scope: setup.context.scope,
+          resource: setup.context.resource,
+          expiresAt: now,
+          url: 'https://a.example/ran-out',
+        } satisfies PendingValue,
+        generation: 1,
+      }
+    },
+    write: (r, v, e) => storage.write(r, v, e),
+    remove: (r, e) => storage.remove(r, e),
+    list: (k, m) => storage.list(k, m),
+    lock: () => new Promise(() => {}),
+  }
+  await assert.rejects(login(setup.context), (error: unknown) => {
+    assert.ok(error instanceof OAuthLoginError, String(error))
+    assert.equal(error.failure, 'cancelled')
+    return true
+  })
+  assert.ok(looks >= 5)
+  assert.deepEqual(setup.prompts, [])
+})
+
+test('a login given up on while another holds it leaves nothing waiting behind', async (t) => {
+  const setup = await setUp(t)
+  const storage = setup.storage
+  const controller = new AbortController()
+  setup.context.signal = controller.signal
+  setup.context.storage = {
+    read: (r) => storage.read(r),
+    write: (r, v, e) => storage.write(r, v, e),
+    remove: (r, e) => storage.remove(r, e),
+    list: (k, m) => storage.list(k, m),
+    // Held by another; given up on once asked for.
+    lock: () => {
+      setImmediate(() => controller.abort())
+      return new Promise(() => {})
+    },
+  }
+  const timeouts = () =>
+    process.getActiveResourcesInfo().filter((one) => one === 'Timeout').length
+  const before = timeouts()
+  await assert.rejects(login(setup.context), rejects('cancelled'))
+  // Its next look at the other login, a second off, is not waited for.
+  assert.equal(timeouts(), before)
+})
+
+test('a device code kept until this very moment is not resumed', async (t) => {
+  const { login } = await polling(t, 'device-kept-to-now')
+  const setup = await setUp(t, {}, { method: 'device' })
+  await leftAtPrompt(setup, login)
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const kept = (await setup.storage.read(setup.pending))!
+  await setup.storage.write(
+    setup.pending,
+    { ...(kept.value as PendingValue), expiresAt: now },
+    kept.generation,
+  )
+  setup.context.onPrompt = (prompt) => {
+    setup.prompts.push(prompt)
+    setup.as.approveDevices()
+  }
+  await login(setup.context)
+  assert.equal(setup.prompts[1].resumed, false)
+})
+
+test('a device code that ends as polling begins is not polled', async (t) => {
+  const { login, OAuthLoginError } = await polling(t, 'device-ends-now')
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const setup = await setUp(t, { deviceExpiresIn: 60 }, { method: 'device' })
+  setup.context.onPrompt = (prompt) => {
+    setup.prompts.push(prompt)
+    setup.as.approveDevices()
+    // The code's last moment.
+    now = prompt.expiresAt
+  }
+  await assert.rejects(login(setup.context), (error: unknown) => {
+    assert.ok(error instanceof OAuthLoginError, String(error))
+    assert.equal(error.failure, 'expired')
+    return true
+  })
+  assert.equal(
+    setup.as.requests.filter((one) => one.path.endsWith('/token')).length,
+    0,
+  )
 })

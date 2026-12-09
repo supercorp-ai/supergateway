@@ -63,6 +63,7 @@ const refused = async (
     (error: unknown) => error,
   )
   assert.ok(error instanceof IdentityError, String(error))
+  assert.equal(error.name, 'IdentityError')
   assert.equal(error.kind, kind)
   assert.match(error.message, message)
   return error
@@ -83,6 +84,12 @@ test('the sign-in asks for openid, with state, nonce and PKCE (S256)', async (t)
   assert.equal(
     q.get('code_challenge'),
     createHash('sha256').update('v'.repeat(43)).digest('base64url'),
+  )
+  // The account signed in already is used, unless asked to choose.
+  assert.equal(q.get('prompt'), null)
+  assert.equal(
+    new URL(identityUrl(request, true)).searchParams.get('prompt'),
+    'select_account',
   )
 })
 
@@ -263,10 +270,14 @@ test('the issuer’s keys that can’t be had fail it, said why', async (t) => {
       delete metadata.jwks_uri
     },
   })
-  await refused(
+  const unnamed = await refused(
     identityOf(missing.request, await missing.answer(), CHECK),
     'failed',
     /Could not get the keys of .*: its metadata names no jwks_uri/,
+  )
+  assert.equal(
+    (unnamed.cause as Error).message,
+    'its metadata names no jwks_uri',
   )
   const failing = await setUp(t, { jwksFailures: [{ status: 500 }] })
   await refused(
@@ -303,7 +314,7 @@ test('the issuer’s keys that can’t be had fail it, said why', async (t) => {
   await refused(
     identityOf(steered, await elsewhere.answer(), CHECK),
     'failed',
-    /points at this machine/,
+    /The jwks_uri points at this machine/,
   )
 })
 
@@ -322,7 +333,13 @@ for (const [name, change, message] of [
           if (value === undefined) delete claims[key]
       },
     })
-    await refused(identityOf(request, await answer(), CHECK), 'failed', message)
+    const error = await refused(
+      identityOf(request, await answer(), CHECK),
+      'failed',
+      message,
+    )
+    // What jose said, kept as the cause.
+    assert.ok(error.message.endsWith(`: ${(error.cause as Error).message}`))
   })
 
 test('an ID token signed with an algorithm not accepted does not check out', async (t) => {
@@ -344,6 +361,17 @@ test('times are checked with the clock skew the `jwt` server allows', async (t) 
   await identityOf(request, await answer(), CHECK)
   await refused(
     identityOf(request, await answer(), { ...CHECK, clockSkew: 0 }),
+    'failed',
+    /"exp"/,
+  )
+  // Two minutes ago is past a minute's skew.
+  const late = await setUp(t, {
+    idTokenChange: (claims) => {
+      claims.exp = Math.floor(Date.now() / 1000) - 120
+    },
+  })
+  await refused(
+    identityOf(late.request, await late.answer(), CHECK),
     'failed',
     /"exp"/,
   )
@@ -411,6 +439,15 @@ test('a subject that is not a name is no one', async (t) => {
       /names no subject/,
     )
   }
+})
+
+test('an issuer that names itself with a trailing slash checks out as it names itself', async (t) => {
+  const { as, request, answer } = await setUp(t, { issuerSlash: true })
+  assert.ok(as.issuer.endsWith('/'))
+  assert.deepEqual(
+    await identityOf(request, await answer(), { ...CHECK, issuer: as.issuer }),
+    { principal: principalOf(as.issuer.replace(/\/$/, ''), 'alice') },
+  )
 })
 
 test('an issuer written with a trailing slash is the same issuer', async (t) => {

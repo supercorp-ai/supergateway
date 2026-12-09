@@ -88,6 +88,26 @@
     "reason": "With no Authorization header the placeholder's scheme is not Bearer, so there is no token, as with ''."
   },
   {
+    "id": "src/lib/oauthCallback.ts:146:39-146:49:Regex:\\[|\\]$",
+    "reason": "A URL's hostname holds '[' only as its first character, for an IPv6 address, so anchoring it at the start changes nothing."
+  },
+  {
+    "id": "src/lib/oauthCallback.ts:146:39-146:49:Regex:^\\[|\\]",
+    "reason": "A URL's hostname holds ']' only as its last character, for an IPv6 address, so anchoring it at the end changes nothing."
+  },
+  {
+    "id": "src/lib/oauthCallback.ts:204:5-204:33:CallExpression:empty",
+    "reason": "Every page is answered with Connection: close before close() stops the servers, and server.close() ends idle connections on the Node versions OAuth runs on (20+), so no connection is left for closeAllConnections to end."
+  },
+  {
+    "id": "src/lib/oauthClient.ts:393:71-393:73:ArrayDeclaration:[\"Stryker was here\"]",
+    "reason": "forgetClient finds the registration by issuer and redirect URI only, so the grant types passed with it are never read."
+  },
+  {
+    "id": "src/lib/oauthClient.ts:454:5-454:47:ConditionalExpression:true",
+    "reason": "Without an expiry the subtraction is NaN, and NaN < 60000 is false, which is what skipping the comparison gives."
+  },
+  {
     "id": "src/lib/oauthGrant.ts:264:6-264:35:ConditionalExpression:true",
     "reason": "With no expiry, undefined minus a time is NaN and NaN < anything is false, so the token is used either way."
   },
@@ -102,6 +122,46 @@
   {
     "id": "src/lib/oauthGrant.ts:401:54-401:59:EqualityOperator:<=",
     "reason": "The compared names are an object's own keys, which are never equal, so < and <= sort them alike."
+  },
+  {
+    "id": "src/lib/oauthLogin.ts:278:45-278:50:Regex:\\s",
+    "reason": "Splitting on single spaces only adds empty words, which filter(Boolean) drops, so the words are the same."
+  },
+  {
+    "id": "src/lib/oauthLogin.ts:391:3-391:21:ConditionalExpression:true",
+    "reason": "With no pending record, reading its value throws inside look(), whose failures are ignored, which is what returning early does."
+  },
+  {
+    "id": "src/lib/oauthLogin.ts:444:15-444:19:BooleanLiteral:false",
+    "reason": "An AbortSignal fires 'abort' at most once, so a listener left registered after it never runs again."
+  },
+  {
+    "id": "src/lib/oauthLogin.ts:444:7-444:21:ObjectLiteral:{}",
+    "reason": "An AbortSignal fires 'abort' at most once, so a listener left registered after it never runs again."
+  },
+  {
+    "id": "src/lib/oauthLogin.ts:521:16-521:27:ArrowFunction:undefined",
+    "reason": "The opener's promise is discarded (void), so what its failure handler returns is never read."
+  },
+  {
+    "id": "src/lib/oauthLogin.ts:521:22-521:27:BooleanLiteral:true",
+    "reason": "The opener's promise is discarded (void), so what its failure handler returns is never read."
+  },
+  {
+    "id": "src/lib/oauthLogin.ts:798:10-800:42:MethodExpression:removed",
+    "reason": "A kept redirect that is not a default one gives an undefined port, whose redirect URL cannot be made, so listenFirst passes over it as it does a taken port, and port 0 always follows."
+  },
+  {
+    "id": "src/lib/oauthLogin.ts:800:23-800:41:ConditionalExpression:true",
+    "reason": "A kept redirect that is not a default one gives an undefined port, whose redirect URL cannot be made, so listenFirst passes over it as it does a taken port, and port 0 always follows."
+  },
+  {
+    "id": "src/lib/oauthLogin.ts:935:11-935:25:ConditionalExpression:false",
+    "reason": "A poll made with the aborted signal is refused by fetch before anything is sent, and its failure is rethrown as the signal's reason just below, as the skipped check would."
+  },
+  {
+    "id": "src/lib/oauthLogin.ts:948:13-948:27:ConditionalExpression:false",
+    "reason": "A poll failing because the signal aborted is either rethrown, or polled again, where the aborted wait and the check after it throw the signal's reason; finish() and login() report a stopped login the same either way."
   },
   {
     "id": "src/lib/oauthTokens.ts:131:38-131:55:ConditionalExpression:true",

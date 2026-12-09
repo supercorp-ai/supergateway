@@ -532,3 +532,11 @@ test('a process the gateway could not end is not waited for', async (t) => {
   await owner.close()
   assert.equal(owner.running, 1)
 })
+
+test('a process that failed to spawn never counts as running', async () => {
+  const owner = new OwnedChildProcesses({ info() {}, error() {} })
+  // An asynchronous spawn failure: no PID, and no exit is ever reported.
+  owner.own(child(undefined))
+  owner.own(child(2000004345))
+  assert.equal(owner.running, 1)
+})

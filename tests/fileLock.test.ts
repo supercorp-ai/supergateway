@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -184,6 +185,11 @@ test('a lock with no owner to read is taken over after a lease too', async (t) =
     await withFileLock(lock, async () => {}, { lease: 200, poll: 10 })
     assert.ok(Date.now() - started >= 200, owner)
   }
+  // One with no owner at all has no name to be kept under: nothing is left.
+  assert.deepEqual(
+    readdirSync(dir).filter((name) => name.startsWith('grant-0.lock.')),
+    [],
+  )
 })
 
 test('a lock whose count is garbled is taken over after a lease too', async (t) => {
@@ -381,6 +387,89 @@ test('past its wait, a waiter that was itself away has not seen a stopped holder
   // Away starts the lease over, so it is taken over a lease after.
   assert.equal(outcome, 'taken')
   assert.ok(now >= 410 + 1200, `taken at ${now}`)
+})
+
+// A waiter whose clock moves on 10 ms a reading: it reads it once as it is
+// called, then twice a look, the look itself at every 20 ms. The holder
+// `owner` beats once, as the clock reads `at`, and is seen at the next look.
+const beatenOnce = async (
+  t: TestContext,
+  owner: Record<string, unknown>,
+  at: number,
+  options: { lease: number; wait: number },
+) => {
+  const lock = join(directory(t), 'grant.lock')
+  foreign(lock, owner)
+  let now = 0
+  const clock = () => {
+    now += 10
+    if (now === at) {
+      writeFileSync(join(lock, `beat.${owner.id}.1`), '0')
+      renameSync(
+        join(lock, `beat.${owner.id}.1`),
+        join(lock, `beat.${owner.id}`),
+      )
+    }
+    return now
+  }
+  const outcome = await withFileLock(lock, async () => 'taken', {
+    ...options,
+    poll: 0,
+    clock,
+  }).catch((error: Error) => error.name)
+  return { outcome, now }
+}
+
+test('past its wait, a holder last seen beating exactly one beat before the wait ran out has stopped', async (t) => {
+  // Beats every 200 ms, on a lease of 1000; the wait runs out at 520. Seen
+  // to beat at 320, exactly a beat before: stopped, so taken over at its
+  // lease, past the wait.
+  const owner = { id: 'later', lease: 1000, beat: 200 }
+  const options = { lease: 100, wait: 510 }
+  const stopped = await beatenOnce(t, owner, 310, options)
+  assert.equal(stopped.outcome, 'taken')
+  assert.ok(stopped.now >= 320 + 1000, `taken at ${stopped.now}`)
+  // Seen at 340, less than a beat before: live, and refused.
+  const live = await beatenOnce(t, owner, 330, options)
+  assert.equal(live.outcome, 'LockBusyError')
+})
+
+test('past its wait, a holder that does not say how often it beats is taken to beat three times a lease', async (t) => {
+  // A lease of 1200, so every 400 ms: seen to beat at 40, it has stopped by
+  // the end of a wait of 600, and is taken over at its lease.
+  const outcome = await beatenOnce(t, { id: 'older', lease: 1200 }, 30, {
+    lease: 100,
+    wait: 600,
+  })
+  assert.equal(outcome.outcome, 'taken')
+  assert.ok(outcome.now >= 40 + 1200, `taken at ${outcome.now}`)
+})
+
+test('a count that appears where there was none is a change: the lease starts over', async (t) => {
+  // An owner file and no count, then a count of 0 halfway through the
+  // waiter's lease: taken over a lease after the count appeared.
+  const outcome = await beatenOnce(t, { id: 'x' }, 510, {
+    lease: 1000,
+    wait: 20000,
+  })
+  assert.equal(outcome.outcome, 'taken')
+  assert.ok(outcome.now >= 520 + 1000, `taken at ${outcome.now}`)
+})
+
+test('a waiter that looks exactly every half a lease was never away, and takes the lock over exactly a lease after its first look', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  foreign(lock)
+  // A quarter of a lease a reading, two readings a look: the first look at
+  // 500, the third at 1500, exactly a lease on, which takes it over (and
+  // reads the clock once more, at 1750, before it is in).
+  let now = 0
+  await withFileLock(lock, async () => {}, {
+    lease: 1000,
+    wait: 20000,
+    poll: 0,
+    clock: () => (now += 250),
+  })
+  assert.ok(now <= 1750, `taken at ${now}`)
 })
 
 test('an owner file without a lease longer than the waiter’s own (as 4.5.0’s pre-releases write it) is given the waiter’s own', async (t) => {
@@ -725,12 +814,15 @@ test('a caller stopped while it waits its turn in this process leaves at once, a
     ),
     delay(2000).then(() => 'still waiting'),
   ])
+  const listening = getEventListeners(stop.signal, 'abort').length
   await delay(100)
   // The next has not run beside the first.
   const before = [...events]
   release()
   assert.equal(left, 'Caught SIGINT')
   assert.deepEqual(before, [])
+  // Stopped, it let go of its signal at once, not once the turn came.
+  assert.equal(listening, 0)
   await Promise.all([first, next])
   assert.deepEqual(events, ['first out', 'next in'])
   // A signal never raised is let go of once the turn comes: it holds no

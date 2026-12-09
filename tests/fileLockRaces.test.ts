@@ -65,6 +65,16 @@ const ticking = () => {
   return () => ++now
 }
 
+// Date.now, which a busy file's budget is counted by, as it is but moved on
+// by hand: a budget then allows as many tries on a slow runner as on a fast
+// one. Returns what moves it on, in ms.
+const skipping = (t: TestContext) => {
+  const real = Date.now.bind(Date)
+  let skipped = 0
+  t.mock.method(Date, 'now', () => real() + skipped)
+  return (ms: number) => (skipped += ms)
+}
+
 test('a lock taken by another just before this waiter moved it aside is put back, not removed', async (t) => {
   const lock = join(directory(t), 'grant.lock')
   foreign(lock, { id: 'died', beat: 7 })
@@ -310,9 +320,11 @@ test('a waiter that comes late to a lock another already took over moves nothing
   const lock = join(directory(t), 'grant.lock')
   foreign(lock, { id: 'died' })
   const moves: Array<Promise<unknown>> = []
+  let aside = ''
   const withFileLock = await fresh(t, 'late-waiter', {
     rename: (async (from: string, to: string) => {
       if (from === lock && to.endsWith('.gone') && moves.length === 0) {
+        aside = to
         // Another waiter that watched the same dead lock took it over, to
         // the same name, and a third made a live lock in its place.
         await fs.rename(lock, to)
@@ -336,6 +348,8 @@ test('a waiter that comes late to a lock another already took over moves nothing
   assert.equal(moves.length, 1)
   assert.match(String(await moves[0]), /^(ENOTEMPTY|EEXIST|EPERM)$/)
   assert.deepEqual(ownerOf(lock), { id: 'live' })
+  // What the other moved aside is the other's: left as it left it.
+  assert.deepEqual(readdirSync(aside), ['owner'])
 })
 
 test('a lock taken over is left aside, dated, and what locks left a day ago is cleared', async (t) => {
@@ -353,8 +367,10 @@ test('a lock taken over is left aside, dated, and what locks left a day ago is c
     ),
   )
   // Not a lock's, though named alike.
-  mkdirSync(join(dir, 'other.lock.x.gone'))
-  await fs.utimes(join(dir, 'other.lock.x.gone'), old, old)
+  for (const name of ['other.lock.x.gone', 'grant.lock.x.done.bak']) {
+    mkdirSync(join(dir, name))
+    await fs.utimes(join(dir, name), old, old)
+  }
   const { withFileLock } = await import('../src/lib/fileLock.js')
   await withFileLock(lock, async () => {}, { lease: 60, poll: 5 })
   const left = readdirSync(dir).sort()
@@ -365,8 +381,29 @@ test('a lock taken over is left aside, dated, and what locks left a day ago is c
   assert.deepEqual(readdirSync(join(dir, gone[0])).sort(), ['gone', 'owner'])
   assert.deepEqual(
     left.filter((name) => !gone.includes(name)),
-    ['grant.lock.d.gone', 'other.lock.x.gone'],
+    ['grant.lock.d.gone', 'grant.lock.x.done.bak', 'other.lock.x.gone'],
   )
+})
+
+test('what a lock left exactly a day ago is kept; a moment older, it is cleared', async (t) => {
+  const dir = directory(t)
+  const lock = join(dir, 'grant.lock')
+  foreign(lock, { id: 'died' })
+  // Whole seconds, which every file system keeps exactly.
+  const now = Math.floor(Date.now() / 2000) * 2000
+  const { LEFTOVER, withFileLock } = await import('../src/lib/fileLock.js')
+  for (const [name, age] of [
+    ['day.gone', LEFTOVER],
+    ['older.gone', LEFTOVER + 2000],
+  ] as const) {
+    mkdirSync(`${lock}.${name}`)
+    await fs.utimes(`${lock}.${name}`, (now - age) / 1000, (now - age) / 1000)
+  }
+  t.mock.method(Date, 'now', () => now)
+  await withFileLock(lock, async () => {}, { lease: 60, poll: 5 })
+  const left = readdirSync(dir)
+  assert.ok(left.includes('grant.lock.day.gone'), String(left))
+  assert.ok(!left.includes('grant.lock.older.gone'), String(left))
 })
 
 test('an owner that cannot be read now is an error, not a lost lock; on Windows a busy one is read again', async (t) => {
@@ -483,4 +520,137 @@ test('a process that exits while its release is moving the lock aside still lets
   // What the process does on its way out.
   releaseHeld()
   assert.equal(existsSync(lock), false)
+})
+
+test('a lock with no owner, moved aside and then unreadable, is put back, never removed unread', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  mkdirSync(lock)
+  writeFileSync(join(lock, 'owner'), 'not json')
+  const withFileLock = await fresh(t, 'ownerless-unreadable', {
+    readFile: (async (path: string, options: unknown) => {
+      if (/\.gone[\\/]owner$/.test(String(path))) throw failure('EIO')
+      return fs.readFile(path, options as 'utf8')
+    }) as typeof fs.readFile,
+  })
+  await assert.rejects(
+    withFileLock(lock, async () => {}, {
+      lease: 150,
+      wait: 250,
+      poll: 5,
+      clock: ticking(),
+    }),
+    /Waited 250 ms/,
+  )
+  assert.equal(readFileSync(join(lock, 'owner'), 'utf8'), 'not json')
+})
+
+test('a lock with no owner that another waiter clears just after this one moved it aside is no error', async (t) => {
+  const dir = directory(t)
+  const lock = join(dir, 'grant.lock')
+  // Not empty, or it is simply renamed over.
+  mkdirSync(lock)
+  writeFileSync(join(lock, 'stray'), '')
+  const withFileLock = await fresh(t, 'ownerless-cleared', {
+    rm: (async (path: string, options: Parameters<typeof fs.rm>[1]) => {
+      // Cleared first by one that took it for a day-old leftover.
+      if (String(path).endsWith('.gone')) rmSync(path, { recursive: true })
+      return fs.rm(path, options)
+    }) as typeof fs.rm,
+  })
+  assert.equal(
+    await withFileLock(lock, async () => 'taken', { lease: 60, poll: 5 }),
+    'taken',
+  )
+  assert.deepEqual(readdirSync(dir), [])
+})
+
+test('on Windows, a waiter gives up on an owner file held open for a third of its lease', async (t) => {
+  onWindows(t)
+  const skip = skipping(t)
+  const lock = join(directory(t), 'grant.lock')
+  foreign(lock, { id: 'other' })
+  let tries = 0
+  const withFileLock = await fresh(t, 'waiter-busy-owner', {
+    readFile: (async (path: string, options: unknown) => {
+      if (String(path) === join(lock, 'owner')) {
+        tries++
+        // A sixth of the lease each time: given up on at the second.
+        skip(100)
+        throw failure('EBUSY')
+      }
+      return fs.readFile(path, options as 'utf8')
+    }) as typeof fs.readFile,
+  })
+  await assert.rejects(
+    withFileLock(lock, async () => {}, { lease: 600, poll: 5 }),
+    { code: 'EBUSY' },
+  )
+  assert.ok(tries <= 2, `tried ${tries} times`)
+})
+
+test('on Windows, a lock moved aside whose owner stays held open for a third of a lease is put back', async (t) => {
+  onWindows(t)
+  const skip = skipping(t)
+  const lock = join(directory(t), 'grant.lock')
+  foreign(lock, { id: 'died' })
+  let busy = 4
+  let putBack = 0
+  const withFileLock = await fresh(t, 'aside-busy-owner', {
+    readFile: (async (path: string, options: unknown) => {
+      if (/\.gone[\\/]owner$/.test(String(path)) && busy > 0) {
+        busy--
+        // A sixth of the lease each time: put back by the second.
+        skip(25)
+        throw failure('EBUSY')
+      }
+      return fs.readFile(path, options as 'utf8')
+    }) as typeof fs.readFile,
+    rename: (async (from: string, to: string) => {
+      if (from.endsWith('.gone') && to === lock) putBack++
+      return fs.rename(from, to)
+    }) as typeof fs.rename,
+  })
+  assert.equal(
+    await withFileLock(lock, async () => 'taken', {
+      lease: 150,
+      poll: 5,
+      clock: ticking(),
+    }),
+    'taken',
+  )
+  assert.ok(putBack >= 2, `put back ${putBack} times`)
+})
+
+test('on Windows, a beat held open for a third of the lease is given up on until the next', async (t) => {
+  onWindows(t)
+  const skip = skipping(t)
+  const lock = join(directory(t), 'grant.lock')
+  // Each renewal reads the owner file, then tries its beat: how many times
+  // each renewal tried.
+  const tries: number[] = []
+  const withFileLock = await fresh(t, 'beat-busy', {
+    readFile: (async (path: string, options: unknown) => {
+      if (String(path) === join(lock, 'owner')) tries.push(0)
+      return fs.readFile(path, options as 'utf8')
+    }) as typeof fs.readFile,
+    writeFile: (async (...args: Parameters<typeof fs.writeFile>) => {
+      const path = String(args[0])
+      if (dirname(path) === lock && basename(path).startsWith('beat.')) {
+        tries[tries.length - 1]++
+        // A sixth of the lease each time: given up on at the second.
+        skip(100)
+        throw failure('EBUSY')
+      }
+      return fs.writeFile(...args)
+    }) as typeof fs.writeFile,
+  })
+  await withFileLock(
+    lock,
+    async () => {
+      // Until the second renewal.
+      while (tries.length < 2) await delay(5)
+    },
+    { lease: 600 },
+  )
+  assert.ok(tries[0] >= 1 && tries[0] <= 2, `tried ${tries}`)
 })

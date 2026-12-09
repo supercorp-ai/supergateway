@@ -461,9 +461,10 @@ test('a code the server will not exchange is refused, and one it could not answe
     login(busy.context),
     rejects('failed', /temporarily_unavailable/, 'temporarily_unavailable'),
   )
-  // Busy said with a 400, or any error with a 500, may pass too.
+  // Busy said with a 400, or any error with a 429 or 500, may pass too.
   for (const [status, code] of [
     [400, 'temporarily_unavailable'],
+    [429, 'invalid_grant'],
     [500, 'invalid_grant'],
   ] as const) {
     const passing = await setUp(t, {

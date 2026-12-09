@@ -1743,6 +1743,61 @@ test('another tab’s sign-in that joined a login takes no answer once the login
   assert.equal(setup.answers.length, 2)
 })
 
+test('another tab’s answer that arrives before its login is seen to end is still not taken', async (t) => {
+  const setup = await setUp(t, { limits: { holdFor: 2000 } })
+  const standIn = setup.start
+  let started: Promise<Started> | undefined
+  setup.start = (...args) => (started ??= standIn(...args))
+  const other = new Browser(setup.rewrite)
+  const tab = (browser: Browser) =>
+    toServerAnswer({ ...setup, browser } as Setup)
+  const first = await tab(setup.browser)
+  const second = await tab(other)
+  assert.equal(setup.starts, 1)
+  // The login's end, on its way to the other's sign-in, is held until the
+  // other's page has written its answer.
+  let reached!: () => void
+  const outcomeHeld = new Promise<void>((resolve) => (reached = resolve))
+  let asked!: () => void
+  const answerWritten = new Promise<void>((resolve) => (asked = resolve))
+  const storage = storeOf(setup) as unknown as Record<
+    string,
+    (...args: unknown[]) => Promise<unknown>
+  >
+  const write = storage.write
+  let held = false
+  storage.write = async function (this: unknown, ...args: unknown[]) {
+    const record = args[0] as OAuthRecord
+    const value = args[1] as Record<string, unknown> | undefined
+    if (record.kind === 'signin' && !value?.taken) {
+      if (held && value?.answer !== undefined) asked()
+      if (!held && value?.outcome !== undefined) {
+        held = true
+        reached()
+        await answerWritten
+      }
+    }
+    return write.apply(this, args)
+  }
+  t.after(() => {
+    storage.write = write
+  })
+  // Marking the other as answered fails, and how the login ended reaches
+  // the other's sign-in only after its page has taken its answer and
+  // started waiting: the slow order a busy machine can give.
+  intercept(
+    setup,
+    'write',
+    (record, value) => record.kind === 'signin' && value!.answered === true,
+    () => Promise.reject(new Error('disk failed')),
+  )
+  const firstDone = setup.browser.request(first)
+  await outcomeHeld
+  await notThis(other.request(second))
+  assert.equal((await firstDone).status, 200)
+  assert.equal(setup.answers.length, 1)
+})
+
 test('a sign-in gone while its login waits for the answer is skipped; the login gives up in time', async (t) => {
   const setup = await setUp(t)
   const given = new AbortController()

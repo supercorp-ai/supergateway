@@ -671,8 +671,9 @@ export class ConnectPage {
     )
     const outcome = ended?.value.outcome
     const failure = ended?.value.failure
-    // Failed before it took this answer: it had given up waiting.
-    if (outcome === 'failed' && !ended!.value.taken)
+    // Ended without taking this answer: it had given up waiting, or took
+    // another tab's answer that the page could not mark in time.
+    if (outcome !== undefined && !ended!.value.taken)
       return this.ended(res, flow, 400, { lines: [NOT_THIS] })
     return this.ended(
       res,

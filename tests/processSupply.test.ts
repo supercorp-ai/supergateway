@@ -10,6 +10,7 @@ import {
   localSupply,
   pooledHealth,
   prepareSupplies,
+  refuseSession,
   supplyOf,
   suppliesOf,
   type Admission,
@@ -49,11 +50,16 @@ function client(
 ) {
   const received: Message[] = []
   const events: string[] = []
+  // What failed, for each failure: the process, its stdin, ...
+  const kinds: string[] = []
   const owner: ChildOwner = {
     message: (message) => received.push(message),
     nonJson: (line) => events.push(`nonJson ${line}`),
     stderr: (text) => events.push(`stderr ${text}`),
-    failure: (_kind, err) => events.push(`failure ${err.message}`),
+    failure: (kind, err) => {
+      kinds.push(kind)
+      events.push(`failure ${err.message}`)
+    },
     exit: () => events.push('exit'),
     output: () => undefined,
   }
@@ -66,7 +72,7 @@ function client(
     }
     throw new Error(`no answer to ${id}`)
   }
-  return { peer, received, events, answer }
+  return { peer, received, events, kinds, answer }
 }
 
 const initialize = (id: number, name = 'client') => ({
@@ -230,6 +236,7 @@ test('a client let in by its server (a combined one) waits for room, or is told 
     await delay(20)
   assert.match(waiting.events[0], /no server process was free within 200 ms/)
   assert.deepEqual(waiting.events.slice(1), ['exit'])
+  assert.deepEqual(waiting.kinds, ['process'])
   assert.equal(waiting.peer.gone, true)
   // Room freed while it waits: it gets the process, and what it sent.
   const next = client(supply)
@@ -391,6 +398,7 @@ test('all: a process that keeps stopping turns the server unhealthy, and new cli
     await delay(5)
   assert.match(refused.events[0], /keeps stopping/)
   assert.deepEqual(refused.events.slice(1), ['exit'])
+  assert.deepEqual(refused.kinds, ['process'])
   assert.equal(refused.peer.gone, true)
   refused.peer.write(initialize(1))
   refused.peer.end()
@@ -514,6 +522,7 @@ function response() {
       delete handlers[event]
     },
     close: () => handlers.close?.(),
+    handlers,
   }
   res.status = (code: number) => {
     res.statusCode = code
@@ -529,6 +538,14 @@ test('a client turned away is told why, if it is still there', async (t) => {
   assert.equal(admitSession(supply, busy), undefined)
   assert.equal(busy.statusCode, 503)
   assert.equal(busy.headers['Retry-After'], '1')
+  assert.deepEqual(busy.body, {
+    jsonrpc: '2.0',
+    error: {
+      code: -32000,
+      message: 'Server: every server process is busy (maxProcesses 1)',
+    },
+    id: null,
+  })
   // Gone already: nobody to tell.
   const gone = response()
   gone.destroyed = true
@@ -553,6 +570,7 @@ test('a client turned away is told why, if it is still there', async (t) => {
   const ok = response()
   const admitted = await admitRequest(supply, 'legacy', ok)
   assert.ok(admitted)
+  assert.deepEqual(ok.handlers, {})
   supply.abandon(admitted)
   void PoolAborted
   void PoolBusy
@@ -628,6 +646,7 @@ test('what a kept or 2026-07-28 process says beside its messages is logged', asy
   child.hold(undefined)
   await assert.rejects(child.send(call(1, 'ping') as never), /closed/)
   await child.start()
+  const before = lines.length
   await child.send(call(3, 'noisy') as never)
   await child.send({ jsonrpc: '2.0', method: 'notifications/x' } as never)
   // As long as it takes under load: a fixed wait failed under a full run.
@@ -636,6 +655,12 @@ test('what a kept or 2026-07-28 process says beside its messages is logged', asy
     await delay(25)
   }
   assert.ok(heard.some((m) => m.method === 'notifications/message'))
+  // Logged as this request's process says it, not only once it is idle.
+  await until(
+    () =>
+      lines.slice(before).includes('Child non-JSON message: not json') &&
+      lines.slice(before).some((line) => /^Child stderr: careful/.test(line)),
+  )
   ;(supply.pool as any).held.forEach((slot: any) => {
     slot.process.child.emit('error', new Error('one'))
     slot.process.child.emit('error', new Error('two'))
@@ -1004,6 +1029,13 @@ test('all: a place given up lets go of the shared process', async (t) => {
   supply.abandon(await supply.admit('legacy'))
   // Its one use given up: the process is replaced, not left running.
   assert.equal(supply.pool.size, 0)
+  // One let in by its server lets go of it as it leaves.
+  const joined = client(supply)
+  joined.peer.write(initialize(1))
+  await joined.answer(1)
+  assert.equal(supply.pool.size, 1)
+  await joined.peer.stop()
+  assert.equal(supply.pool.size, 0)
 })
 
 test('2026-07-28: an admitted request uses its own room, and gives it back if closed unstarted', async (t) => {
@@ -1081,4 +1113,95 @@ test('2026-07-28: a request closed while it waits leaves the queue at once', asy
   assert.equal(supply.pool.queued, 0)
   await first.close()
   await starting
+})
+
+test('all: a session and a client let in by its server share one process; health asks it too', async (t) => {
+  const { supply } = setup(t, { processSharing: 'all' })
+  const session = client(supply, admitSession(supply, response()))
+  session.peer.write(initialize(1))
+  const pid = pidOf(await session.answer(1))
+  const joined = client(supply)
+  joined.peer.write(initialize(1))
+  assert.equal(pidOf(await joined.answer(1)), pid)
+  assert.deepEqual(await supply.health(), { ok: true })
+  assert.equal(supply.pool.size, 1)
+  await joined.peer.stop()
+  await session.peer.stop()
+})
+
+test('sequential: a process whose first message was no handshake is not kept as if it made one', async (t) => {
+  const { supply } = setup(t, { processSharing: 'sequential' })
+  const a = client(supply, await supply.admit('legacy'))
+  a.peer.write(call(1, 'ping'))
+  await a.answer(1)
+  await a.peer.stop()
+  // The next client's handshake is the server's own answer, not the call's.
+  const b = client(supply, await supply.admit('legacy'))
+  b.peer.write(initialize(1))
+  assert.ok(pidOf(await b.answer(1)))
+  await b.peer.stop()
+})
+
+test('sequential: a client that stops after it ended leaves the next client its process', async (t) => {
+  const { supply } = setup(t, { processSharing: 'sequential' })
+  const a = client(supply, await supply.admit('legacy'))
+  a.peer.write(initialize(1))
+  const pid = pidOf(await a.answer(1))
+  a.peer.end()
+  const b = client(supply, await supply.admit('legacy'))
+  b.peer.write(initialize(1))
+  assert.equal(pidOf(await b.answer(1)), pid)
+  // a, done already, is stopped too: b still hears its process.
+  await a.peer.stop()
+  b.peer.write(call(2, 'ping'))
+  assert.equal((await b.answer(2)).result.content[0].text, pid)
+  await b.peer.stop()
+})
+
+test('2026-07-28: a notification owes nothing, and a second close changes nothing', async (t) => {
+  const { supply } = setup(t, { processSharing: 'sequential' })
+  const start = async () => {
+    const child = supply.modernChild()
+    const received: Message[] = []
+    child.onmessage = (message) => received.push(message)
+    let closed = 0
+    child.onclose = () => closed++
+    await child.start()
+    return { child, received, closes: () => closed }
+  }
+  const pidOfCall = async (request: Awaited<ReturnType<typeof start>>) => {
+    await request.child.send(call(1, 'ping') as never)
+    await until(() => request.received.length > 0)
+    return request.received[0].result.content[0].text as string
+  }
+  const a = await start()
+  const pid = await pidOfCall(a)
+  await a.child.close()
+  // Only a notification: it is kept for the next.
+  const b = await start()
+  await b.child.send({ jsonrpc: '2.0', method: 'notifications/x' } as never)
+  await b.child.close()
+  const c = await start()
+  assert.equal(await pidOfCall(c), pid)
+  // b, closed already, is closed again: c still hears its process.
+  await b.child.close()
+  assert.equal(b.closes(), 1)
+  c.received.length = 0
+  assert.equal(await pidOfCall(c), pid)
+  await c.child.close()
+})
+
+test('a session past maxSessions is refused, and told when to retry', () => {
+  const res = response()
+  refuseSession(res, 3)
+  assert.equal(res.statusCode, 503)
+  assert.equal(res.headers['Retry-After'], '1')
+  assert.deepEqual(res.body, {
+    jsonrpc: '2.0',
+    error: {
+      code: -32000,
+      message: 'The gateway already serves 3 sessions (maxSessions)',
+    },
+    id: null,
+  })
 })

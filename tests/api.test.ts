@@ -569,6 +569,38 @@ test('--jwtIssuer and --jwtAudience take a list, as the command line takes them 
   }
 })
 
+test(
+  'the oauthStorage option is refused: reserved for a later version; no other option is',
+  options,
+  async () => {
+    const flags = {
+      stdio: mockCommand,
+      outputTransport: 'sse',
+      ...local,
+    } as const
+    for (const oauthStorage of [{}, null, false]) {
+      const outcome = startSupergateway(flags, {
+        oauthStorage,
+      } as Parameters<typeof startSupergateway>[1])
+      outcome.then(
+        (gateway) => gateway.close(),
+        () => {},
+      )
+      await assert.rejects(outcome, {
+        message: 'oauthStorage is not supported in this version',
+      })
+    }
+    // Left out, or another name it does not know: started, as before.
+    for (const given of [{ oauthStorage: undefined }, { tokenStore: {} }]) {
+      const gateway = await startSupergateway(
+        flags,
+        given as Parameters<typeof startSupergateway>[1],
+      )
+      await gateway.close()
+    }
+  },
+)
+
 test('refuses what the command line refuses, before starting anything', async () => {
   await refused(
     {},

@@ -637,6 +637,10 @@ export async function startSupergateway(
   flags: SupergatewayFlags,
   options: SupergatewayOptions = {},
 ): Promise<Supergateway> {
+  // Reserved for a token store of the caller's own: refused, not ignored,
+  // so code that passes one never runs on the file store unknowingly.
+  if ((options as Record<string, unknown>).oauthStorage !== undefined)
+    throw failure('oauthStorage is not supported in this version')
   const { env = process.env, logger: given } = options
   const { resolution, files } = resolved(flags, options)
   const run = (resolution as { run: Invocation }).run

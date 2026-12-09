@@ -1416,7 +1416,8 @@ const sameCookie = (value: string, hash: string) =>
   timingSafeEqual(digest(value), Buffer.from(hash, 'hex'))
 
 const cookieAttributes = (site: ConnectSite) => [
-  `Path=${new URL(site.base).pathname.replace(/\/+$/, '')}${CONNECT_PATH}`,
+  // The page's path as a browser has it, dot segments resolved.
+  `Path=${new URL(`${site.base}${CONNECT_PATH}`).pathname}`,
   'HttpOnly',
   'SameSite=Lax',
   ...(new URL(site.base).protocol === 'https:' ? ['Secure'] : []),

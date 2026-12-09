@@ -212,7 +212,7 @@ jobs:
       # the gateways the tests start are built from the measured source.
       - name: Measure coverage (part ${{ matrix.shard }} of 3)
         timeout-minutes: 30
-        run: npx -y supercov@4.36.0 -- sh -c "npm run build && node --import tsx --test --test-concurrency=1 --experimental-test-module-mocks --test-shard=${{ matrix.shard }}/3 'tests/**/*.test.ts'"
+        run: npx -y supercov@5.0.1 -- sh -c "npm run build && node --import tsx --test --test-concurrency=1 --experimental-test-module-mocks --test-shard=${{ matrix.shard }}/3 'tests/**/*.test.ts'"
         env:
           TS_NODE_TRANSPILE_ONLY: 'true'
       # The run as recorded, for the gate. The query index is rebuilt from
@@ -256,10 +256,10 @@ jobs:
           merge-multiple: true
           path: .supercov/runs
       - name: Merge them into one run
-        run: npx -y supercov@4.36.0 merge
+        run: npx -y supercov@5.0.1 merge
       - name: Enforce 100%
         run: >-
-          npx -y supercov@4.36.0 runs latest check --per-file
+          npx -y supercov@5.0.1 runs latest check --per-file
           --min-lines 100 --min-statements 100 --min-functions 100
           --min-branches 100 --min-mcdc 100
       - name: Stop the rest of the run (this job failed)

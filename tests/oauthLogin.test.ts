@@ -2210,8 +2210,10 @@ test('a redirect kept for another server’s client is not this login’s to use
       },
     },
   })
-  const { login } =
-    (await import('../src/lib/oauthLogin.js?redirect-kept-elsewhere')) as typeof import('../src/lib/oauthLogin.js')
+  const copy = 'redirect-kept-elsewhere'
+  const { login } = (await import(
+    `../src/lib/oauthLogin.js?${copy}`
+  )) as typeof import('../src/lib/oauthLogin.js')
   const setup = await setUp(t)
   await setup.storage.write(
     {
@@ -2408,8 +2410,10 @@ test('a login given up on while another holds it leaves nothing waiting behind',
         }),
     },
   })
-  const { login, OAuthLoginError } =
-    (await import('../src/lib/oauthLogin.js?given-up-while-held')) as typeof import('../src/lib/oauthLogin.js')
+  const copy = 'given-up-while-held'
+  const { login, OAuthLoginError } = (await import(
+    `../src/lib/oauthLogin.js?${copy}`
+  )) as typeof import('../src/lib/oauthLogin.js')
   const setup = await setUp(t)
   const storage = setup.storage
   const controller = new AbortController()

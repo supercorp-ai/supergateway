@@ -222,6 +222,28 @@ test('values that cannot be used are problems for the login, never for the load'
       'oauth.callbackPort must be a port, 0 to 65535',
     ],
   )
+  // Partly right is wrong: a URL in a list, a list with an empty name in it,
+  // parameters not all strings.
+  assert.deepEqual(
+    (
+      read({
+        tokenUrl: ['https://as.example/token'],
+        issuer: ['https://as.example', ''],
+        authorizationParams: { prompt: 'consent', max_age: 0 },
+      }).block as { problems: string[] }
+    ).problems,
+    [
+      'oauth.tokenUrl must be an http(s) URL',
+      'oauth.issuer must be a string or a list of strings',
+      'oauth.authorizationParams must be an object of strings',
+    ],
+  )
+  // Every port is one, the first and the last.
+  for (const callbackPort of [0, 65535])
+    assert.deepEqual(read({ callbackPort }).block, {
+      settings: { callbackPort },
+      problems: [],
+    })
 })
 
 test('reserved fields and the login’s own parameters are problems; conflicting secrets wait for the merge', () => {

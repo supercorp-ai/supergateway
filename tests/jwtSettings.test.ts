@@ -515,7 +515,13 @@ test('"tokenSharing": "user" without a usable "baseUrl" fails the load, said whe
     refused(noBase),
     /^mcpServers\.a\.oauth: "tokenSharing": "user" sends each user a link to the gateway's connect page, which needs the URL people reach the gateway at: set "baseUrl" \(such as "https:\/\/mcp\.example\.com"\)/,
   )
-  for (const baseUrl of ['http://gw.example', 'ftp://gw.example', 'gw.example'])
+  // Only http is allowed on this machine: not another scheme there.
+  for (const baseUrl of [
+    'http://gw.example',
+    'ftp://gw.example',
+    'ftp://127.0.0.1',
+    'gw.example',
+  ])
     assert.match(
       refused({ ...perUser(), baseUrl }),
       new RegExp(

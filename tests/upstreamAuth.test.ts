@@ -19,6 +19,7 @@ import { LoginDenialError } from '../src/lib/loginDenial.js'
 import { probing } from '../src/lib/serverHealth.js'
 import type { GrantValue } from '../src/lib/oauthGrant.js'
 import { OAuthHttpError } from '../src/lib/oauthHttp.js'
+import type { LoginPrompt } from '../src/lib/oauthLogin.js'
 import {
   defaultOAuthDir,
   FileOAuthStorage,
@@ -844,6 +845,103 @@ test('a grant is kept under its issuer without a trailing slash, and signed in, 
       }),
   })
   assert.equal(got.issuer, setup.as.issuer)
+})
+
+test('oauth login asks the server as a gateway would, and says which server each prompt is for', async (t) => {
+  const setup = await setUp(t, { headers: { 'x-tenant': 't1' } })
+  const asked: RequestInit[] = []
+  const prompts: LoginPrompt[] = []
+  const got = await setup.auth.loginNow({
+    method: 'browser',
+    onPrompt: (prompt) => void prompts.push(prompt),
+    send: async (_url, init = {}) => {
+      asked.push(init)
+      // No body to let go of.
+      return new Response(null, {
+        status: 401,
+        headers: { 'www-authenticate': challenge(setup.as) },
+      })
+    },
+  })
+  assert.equal(got.issuer, setup.as.issuer)
+  assert.equal(asked.length, 1)
+  assert.equal(asked[0].method, 'POST')
+  assert.deepEqual(asked[0].headers, {
+    'x-tenant': 't1',
+    'content-type': 'application/json',
+    accept: 'application/json, text/event-stream',
+  })
+  assert.deepEqual(JSON.parse(String(asked[0].body)), {
+    jsonrpc: '2.0',
+    id: 0,
+    method: 'ping',
+  })
+  assert.equal(prompts.length, 1)
+  assert.equal(prompts[0].server, 'remote')
+  assert.equal('principal' in prompts[0], false)
+})
+
+test('oauth login refuses what cannot work, before asking anyone', async (t) => {
+  const send: Fetch = async () => assert.fail('nothing is asked')
+  const how = { method: 'browser' as const, onPrompt: () => {}, send }
+  const setup = await setUp(t, { problems: ['one is wrong', 'two is too'] })
+  await assert.rejects(setup.auth.loginNow(how), {
+    name: 'OAuthLoginError',
+    failure: 'unsupported',
+    message: 'one is wrong; two is too',
+  })
+  const each = await setUp(t, { settings: { tokenSharing: 'user' } })
+  await assert.rejects(each.auth.loginNow(how), {
+    name: 'OAuthLoginError',
+    failure: 'unsupported',
+    message: /^remote signs in each user with their own account/,
+  })
+})
+
+test('oauth logout counts what it removed, asked or not, and a logout stopped removes nothing', async (t) => {
+  const setup = await setUp(t)
+  await setup.fetch(setup.as.resource)
+  const asks: Fetch = async () =>
+    new Response('no', {
+      status: 401,
+      headers: { 'www-authenticate': challenge(setup.as) },
+    })
+  assert.equal((await setup.auth.logout({ send: asks })).removed, 1)
+  assert.equal(await grantOf(setup), undefined)
+  // Signed in again; the server cannot be asked now.
+  await setup.fetch(setup.as.resource)
+  const down: Fetch = async () => {
+    throw new Error('could not reach it')
+  }
+  const out = await setup.auth.logout({ send: down })
+  assert.equal(out.removed, 1)
+  assert.match(out.warnings[0], /removed without being revoked/)
+  assert.equal(await grantOf(setup), undefined)
+  // Stopped while it asks: it fails, and what is kept stays.
+  await setup.fetch(setup.as.resource)
+  const stop = new AbortController()
+  const stopped: Fetch = async () => {
+    stop.abort(new Error('stopped'))
+    throw new Error('stopped')
+  }
+  await assert.rejects(
+    setup.auth.logout({ send: stopped, signal: stop.signal }),
+    /stopped/,
+  )
+  assert.ok(await grantOf(setup))
+  // With nothing kept too: stopped is stopped, never "nothing to remove".
+  const fresh = await setUp(t)
+  const halt = new AbortController()
+  await assert.rejects(
+    fresh.auth.logout({
+      send: async () => {
+        halt.abort(new Error('halted'))
+        throw new Error('halted')
+      },
+      signal: halt.signal,
+    }),
+    /halted/,
+  )
 })
 
 test('a challenge is read as RFC 6750 writes it', () => {
@@ -1892,4 +1990,17 @@ test('signing out reads and removes a grant under its lock, and revokes every lo
   )
   assert.equal(removes, 1)
   storage.remove = remove
+  // A read that fails for another reason than what is kept is no damaged
+  // grant: nothing is removed.
+  let failed = 0
+  storage.read = async (one) => {
+    if (failed++ === 0) throw new Error('permission denied')
+    return read(one)
+  }
+  await assert.rejects(
+    signOut(storage, busy, async () => []),
+    /permission denied/,
+  )
+  storage.read = read
+  assert.ok(await storage.read(busy))
 })

@@ -156,6 +156,26 @@
     "reason": "no() is only used as `moved`, which is only tested for truthiness, and undefined is as falsy as false."
   },
   {
+    "id": "src/lib/hooks.ts:175:12-175:40:ConditionalExpression:false",
+    "reason": "A combined member whose remote does not sign in each user becomes a copy holding the same upstream object; nothing keys on the member object, so the copy is used exactly as the member is."
+  },
+  {
+    "id": "src/lib/hooks.ts:216:26-216:50:ConditionalExpression:true",
+    "reason": "isNotification is used only in passes(), where isRequest(message) || isNotification(message) is 'method' in message either way."
+  },
+  {
+    "id": "src/lib/hooks.ts:396:11-396:17:ConditionalExpression:true",
+    "reason": "Storing undefined for a request in the WeakMap reads back as undefined, the same as storing nothing, and nothing asks whether a request is in it."
+  },
+  {
+    "id": "src/lib/hooks.ts:76:61-76:66:EqualityOperator:<=",
+    "reason": "Object.entries never yields two equal keys, so the comparator never sees a tie."
+  },
+  {
+    "id": "src/lib/hooks.ts:76:61-76:66:EqualityOperator:>=",
+    "reason": "Sorted the other way, every env still gets one partition string whatever its key order, and the string is only compared for equality, never shown."
+  },
+  {
     "id": "src/lib/inboundAuth.ts:151:7-151:20:ConditionalExpression:false",
     "reason": "new URL() of a missing or empty baseUrl throws, which the catch right after turns into the same undefined."
   },
@@ -318,6 +338,78 @@
   {
     "id": "src/lib/oauthTokens.ts:93:7-93:25:ConditionalExpression:true",
     "reason": "Only RSA keys have a modulus length, and undefined < 2048 is false, so other keys pass either way."
+  },
+  {
+    "id": "src/lib/processPool.ts:219:12-219:29:ConditionalExpression:true",
+    "reason": "With no cap, a count compared with >= undefined is false, so dropping the max !== undefined check gives the same answer."
+  },
+  {
+    "id": "src/lib/processPool.ts:330:13-330:30:ConditionalExpression:true",
+    "reason": "With no cap, held.size >= undefined is false, so dropping the max !== undefined check gives the same answer."
+  },
+  {
+    "id": "src/lib/processPool.ts:345:27-345:49:ConditionalExpression:true",
+    "reason": "bind's key is undefined only without a client, and then the unclaimed fallback finds the same first idle process with no key."
+  },
+  {
+    "id": "src/lib/processPool.ts:448:11-448:23:EqualityOperator:>",
+    "reason": "A give-up kept in the map at exactly its end is never read there: share() compares the time itself and drops the entry."
+  },
+  {
+    "id": "src/lib/processPool.ts:488:9-488:26:ConditionalExpression:true",
+    "reason": "take() gets an undefined key only for a slot whose key is already undefined (share and bind find only those for it), so assigning it changes nothing."
+  },
+  {
+    "id": "src/lib/processPool.ts:571:9-571:32:ConditionalExpression:true",
+    "reason": "With no queue limit, waiting.length >= undefined is false, so dropping the maxQueued !== undefined check gives the same answer."
+  },
+  {
+    "id": "src/lib/processPool.ts:600:59-600:63:BooleanLiteral:false",
+    "reason": "An AbortSignal dispatches abort only once, and the listener is removed when the wait ends either way."
+  },
+  {
+    "id": "src/lib/processSupply.ts:186:31-186:35:BooleanLiteral:false",
+    "reason": "An admission holds a lease only with processSharing 'all', whose shared pool ignores the reusable flag on release."
+  },
+  {
+    "id": "src/lib/processSupply.ts:204:74-204:78:BooleanLiteral:false",
+    "reason": "This lease is from the shared pool of processSharing 'all', which ignores the reusable flag on release."
+  },
+  {
+    "id": "src/lib/processSupply.ts:226:57-226:65:StringLiteral:empty",
+    "reason": "Only a combined server's members take this path, so every 2026-07-28 child of that supply gets the same key; '' still differs from 'legacy', and the key is never shown."
+  },
+  {
+    "id": "src/lib/processSupply.ts:308:37-308:45:StringLiteral:empty",
+    "reason": "LeasedPeer serves only sharing other than 'all', where admit() ignores the era and reserves room."
+  },
+  {
+    "id": "src/lib/processSupply.ts:317:23-317:25:ArrayDeclaration:[\"Stryker was here\"]",
+    "reason": "Once the reservation is set, write() never reads held again, so what it is reset to is never used."
+  },
+  {
+    "id": "src/lib/processSupply.ts:399:18-399:33:ConditionalExpression:true",
+    "reason": "Without an id the mutant deletes undefined from fromClient, which never holds undefined: ids are added only when present."
+  },
+  {
+    "id": "src/lib/processSupply.ts:471:48-471:56:StringLiteral:empty",
+    "reason": "LeasedModernChild serves only sharing other than 'all', where admit() ignores the era and reserves room."
+  },
+  {
+    "id": "src/lib/processSupply.ts:485:41-485:49:StringLiteral:empty",
+    "reason": "The key only tells kept 2026-07-28 processes from legacy ones, whose keys are a handshake's JSON or undefined, never '' or 'modern'."
+  },
+  {
+    "id": "src/lib/sharedProcess.ts:286:7-286:44:EqualityOperator:<=",
+    "reason": "Two levels with the same index are the same level, so picking either on a tie gives the same result."
+  },
+  {
+    "id": "src/lib/sharedProcess.ts:313:11-313:32:ConditionalExpression:true",
+    "reason": "A uri's set of sessions is never empty (it is deleted with its last), so unsubscribing a session not in it deletes nothing and sends nothing."
+  },
+  {
+    "id": "src/lib/sharedProcess.ts:506:9-506:33:ConditionalExpression:false",
+    "reason": "With no level set, LEVELS.indexOf(undefined) is -1, so every level compares as heard, as the early return says."
   },
   {
     "id": "src/lib/upstreamAuth.ts:1338:5-1338:36:ConditionalExpression:false",

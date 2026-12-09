@@ -136,6 +136,14 @@ test('past the cap, a client waits, and is refused when the queue is full or the
   })
   assert.equal(pool.queued, 0)
   await pool.close()
+  // A longer wait: retried after it, in whole seconds.
+  const long = poolOf({ max: 1, maxQueued: 0, queueTimeout: 2500 }).pool
+  await long.lease(undefined)
+  await assert.rejects(
+    long.lease(undefined),
+    (error) => error instanceof PoolBusy && error.retryAfter === 3,
+  )
+  await long.close()
 })
 
 test('a waiting client that leaves is dropped from the queue', async () => {
@@ -143,12 +151,14 @@ test('a waiting client that leaves is dropped from the queue', async () => {
   await pool.lease(undefined)
   const gone = new AbortController()
   gone.abort()
-  await assert.rejects(pool.reserve(gone.signal), PoolAborted)
+  const left = (error: unknown) =>
+    error instanceof PoolAborted && error.message === 'The client left'
+  await assert.rejects(pool.reserve(gone.signal), left)
   const leaving = new AbortController()
   const waiting = pool.reserve(leaving.signal)
   assert.equal(pool.queued, 1)
   leaving.abort()
-  await assert.rejects(waiting, PoolAborted)
+  await assert.rejects(waiting, left)
   assert.equal(pool.queued, 0)
   // Without a limit or a signal, a client waits as long as the timeout.
   const unlimited = poolOf({ max: 1, queueTimeout: 20 }).pool
@@ -215,6 +225,12 @@ test('kept processes start up front, serve any handshake, and wait idle only so 
   await delay(60)
   // Past the idle time one is stopped; the one kept from the start stays.
   assert.equal(pool.size, 1)
+  // Kept as it is: not stopped and started again.
+  assert.equal(spawned.length, 2)
+  assert.deepEqual(
+    spawned.map((fake) => fake.stopped),
+    [true, false],
+  )
   await pool.close()
 })
 
@@ -261,23 +277,34 @@ test('a process retired by its uses is not retired again by its age', async () =
 
 test('a process over its memory limit is stopped', async () => {
   const sizes = new Map<number, number | undefined>()
+  const asked = new Set<number | undefined>()
   const { pool, spawned } = poolOf(
     { maxMemory: 100 },
-    { memoryOf: async (pid) => sizes.get(pid) },
+    {
+      memoryOf: async (pid) => {
+        asked.add(pid)
+        return sizes.get(pid)
+      },
+    },
   )
   const small = await pool.lease(undefined)
   const big = await pool.lease(undefined)
   const unknown = await pool.lease(undefined)
   const unstarted = await pool.lease(undefined)
+  const limit = await pool.lease(undefined)
   unstarted.slot.process.pid = undefined
   sizes.set(small.slot.process.pid!, 50)
   sizes.set(big.slot.process.pid!, 150)
   sizes.set(unknown.slot.process.pid!, undefined)
+  // At its limit, a process is within it.
+  sizes.set(limit.slot.process.pid!, 100)
   await delay(40)
   assert.deepEqual(
     spawned.map((fake) => fake.stopped),
-    [false, true, false, false],
+    [false, true, false, false, false],
   )
+  // One with no PID is not measured.
+  assert.equal(asked.has(undefined), false)
   assert.match(
     lines.join('\n'),
     /uses 150 MB, more than processMaxMemory \(100\)/,
@@ -365,9 +392,13 @@ test('a process measured past its limit after it was replaced is left alone', as
   // Being measured; meanwhile the process stops and is replaced.
   spawned[0].crash()
   await delay(30)
+  const before = lines.length
   pending.get(spawned[0].pid!)!(1000)
   await delay(5)
   assert.equal(spawned[1].stopped, false)
+  // Nor is the one it replaced stopped again, nor said to use too much.
+  assert.equal(spawned[0].stopped, false)
+  assert.deepEqual(lines.slice(before), [])
   await pool.close()
 })
 
@@ -453,7 +484,13 @@ test('a shared process that stops is restarted in its place, until it keeps stop
   }
   assert.equal(lost.length, 1)
   assert.equal(pool.unhealthy, true)
-  assert.throws(() => pool.share('k'), PoolBusy)
+  assert.throws(
+    () => pool.share('k'),
+    (error) =>
+      error instanceof PoolBusy &&
+      error.retryAfter === 60 &&
+      /the server keeps stopping; not taking clients/.test(error.message),
+  )
   assert.match(lines.join('\n'), /stopped 6 times within 60 s/)
   await pool.close()
 })
@@ -534,14 +571,17 @@ test('a crash frees room for a waiting client', async () => {
 test('closing refuses what waits and stops every process', async () => {
   const closedShared = sharing().pool
   await closedShared.close()
-  assert.throws(() => closedShared.share('k'), PoolAborted)
+  const shuttingDown = (error: unknown) =>
+    error instanceof PoolAborted && error.message === 'Shutting down'
+  assert.throws(() => closedShared.share('k'), shuttingDown)
   const { pool, spawned } = poolOf({ max: 1 })
   await pool.lease(undefined)
   const waiting = pool.reserve()
   await pool.close()
-  await assert.rejects(waiting, PoolAborted)
+  await assert.rejects(waiting, shuttingDown)
   assert.equal(spawned[0].stopped, true)
-  await assert.rejects(pool.reserve(), PoolAborted)
+  await assert.rejects(pool.reserve(), shuttingDown)
+  assert.throws(() => pool.tryReserve(), shuttingDown)
   // A process ending after the close changes nothing.
   spawned[0].crash()
 })
@@ -645,7 +685,13 @@ test('a shared partition: its process stops once idle, and a restart keeps its e
 test('a partition makes room under the cap from an idle process, or is turned away', async () => {
   const { pool, spawned } = partitioned({ max: 1 }, true)
   const anns = pool.share('legacy', ann)
-  assert.throws(() => pool.share('legacy', bob), PoolBusy)
+  assert.throws(
+    () => pool.share('legacy', bob),
+    (error) =>
+      error instanceof PoolBusy &&
+      error.retryAfter === 1 &&
+      error.message === 'test: every server process is busy (maxProcesses 1)',
+  )
   anns.release(true)
   pool.share('legacy', bob)
   assert.equal(spawned[0].stopped, true)
@@ -658,7 +704,9 @@ test('with partitions, the cap holds for everyone: a partition shares its own, o
   const anns = pool.share('legacy', ann)
   pool.share('legacy', bob)
   // Ann's next client joins her process rather than being turned away.
-  assert.equal(pool.share('legacy', ann).slot, anns.slot)
+  const joined = pool.share('legacy', ann)
+  assert.equal(joined.slot, anns.slot)
+  assert.equal(joined.fresh, false)
   // A client with no key would be a third process: it waits.
   assert.throws(() => pool.share('legacy'), PoolBusy)
   assert.equal(pool.size, 2)
@@ -747,6 +795,14 @@ test("a partition given up on is logged, and its other process's next stop is co
     [
       "test: the server stopped 6 times within 60 s for one serverProcess key; not taking that key's clients for 60 s",
     ],
+  )
+  // Her next client is told to come back once the window is over.
+  assert.throws(
+    () => pool.share('legacy', ann),
+    (error) =>
+      error instanceof PoolBusy &&
+      error.retryAfter === 60 &&
+      /keeps stopping for this client/.test(error.message),
   )
   // Ann's other process stops: started again, not given up on at once.
   const restarts = pool.snapshot.restarts
@@ -865,12 +921,83 @@ test(
     t.mock.timers.tick(10)
     t.mock.timers.tick(10)
     assert.equal(measured, 1)
-    // A process again: measured once each time, as before.
+    // A process again, a moment later: measured once each time, as before,
+    // counted from when it started rather than on the old beat.
+    t.mock.timers.tick(5)
     await pool.lease(undefined)
-    t.mock.timers.tick(10)
+    t.mock.timers.tick(5)
+    assert.equal(measured, 1)
+    t.mock.timers.tick(5)
     assert.equal(measured, 2)
     t.mock.timers.tick(10)
     assert.equal(measured, 3)
     await pool.close()
   },
 )
+
+test('a process kept with no client is counted idle; a busy one is not', async () => {
+  const { pool } = reusing()
+  const busy = await pool.lease('k')
+  const kept = await pool.lease('k')
+  kept.release(true)
+  assert.equal(pool.snapshot.idle, 1)
+  busy.release(true)
+  assert.equal(pool.snapshot.idle, 2)
+  await pool.close()
+})
+
+test('a full pool makes room for a new handshake from an idle process, never a busy one', async () => {
+  const { pool, spawned } = reusing({ max: 2 })
+  await pool.lease('k1')
+  ;(await pool.lease('k2')).release(true)
+  await pool.lease('k3')
+  assert.deepEqual(
+    spawned.map((fake) => fake.stopped),
+    [false, true, false],
+  )
+  await pool.close()
+})
+
+test('a leased process that stops is started again only to keep minProcesses', async () => {
+  const { pool, spawned } = reusing({ min: 1, max: 3, restart: true })
+  pool.prestart()
+  await pool.lease('k')
+  const extra = await pool.lease('k')
+  // The one kept from the start still runs: nothing to replace.
+  extra.slot.process.crash()
+  assert.equal(pool.snapshot.restarts, 0)
+  await delay(30)
+  assert.equal(spawned.length, 2)
+  await pool.close()
+})
+
+test("a partition's idle process does not keep the gateway running while it waits", async () => {
+  const timers = () =>
+    process.getActiveResourcesInfo().filter((kind) => kind === 'Timeout').length
+  const { pool } = partitioned({}, true)
+  const before = timers()
+  pool.share('legacy', ann).release(true)
+  assert.equal(pool.snapshot.idle, 1)
+  assert.equal(timers(), before)
+  await pool.close()
+})
+
+test('a restart exactly a window ago still counts', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 })
+  const { pool, spawned } = sharing(
+    { restart: true },
+    { restartWindowMs: 1000, backoff: [10] },
+  )
+  pool.share('k')
+  // RESTART_LIMIT stops, each restarted 10 ms later...
+  for (let i = 0; i < RESTART_LIMIT; i++) {
+    spawned.at(-1)!.crash()
+    t.mock.timers.tick(10)
+  }
+  assert.equal(spawned.length, RESTART_LIMIT + 1)
+  // ...and one more when the first is exactly the window old: still within.
+  t.mock.timers.tick(1000 - RESTART_LIMIT * 10)
+  spawned.at(-1)!.crash()
+  assert.equal(pool.unhealthy, true)
+  await pool.close()
+})

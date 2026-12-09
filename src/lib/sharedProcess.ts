@@ -265,10 +265,10 @@ export class SharedProcess {
     }
   }
 
-  // A request of the gateway's own, whose answer only matters to it.
+  // A request of the gateway's own, whose answer nothing waits for: as an
+  // id no session sent, it goes nowhere.
   private call(method: string, params: object) {
     const id = this.nextId('own')
-    this.own.set(id, () => {})
     this.send({ jsonrpc: '2.0', id, method, params })
   }
 

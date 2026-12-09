@@ -33,8 +33,9 @@ test('what a server says reaches its owner: messages, other lines, stderr, its e
   const children = new OwnedChildProcesses(quiet)
   const { owner, events } = recorder()
   const server = new ServerProcess(
+    // Blank lines, even of spaces, are no messages: skipped, not reported.
     script(
-      'process.stdout.write("\\n" + JSON.stringify({ jsonrpc: "2.0", method: "x" }) + "\\nnot json\\n"); console.error("careful"); setTimeout(() => process.exit(4), 100)',
+      'process.stdout.write("\\n \\t\\n" + JSON.stringify({ jsonrpc: "2.0", method: "x" }) + "\\nnot json\\n"); console.error("careful"); setTimeout(() => process.exit(4), 100)',
     ),
     children,
     {},

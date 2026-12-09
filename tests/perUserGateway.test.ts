@@ -25,6 +25,7 @@ import {
   type GuardedMcpServer,
 } from './helpers/guarded-mcp-server.js'
 import { Browser } from './helpers/browser.js'
+import { pendingTimers } from './helpers/own-timers.js'
 import {
   gatewayTimeout,
   launchGateway,
@@ -1933,5 +1934,31 @@ test(
     })
     const after = await read()
     assert.equal(after.message.error?.code, -32002, JSON.stringify(after))
+  },
+)
+
+test(
+  'a sign-in page waiting on its login is let go when the library closes: nothing of the page’s keeps looking',
+  options,
+  async (t) => {
+    const setup = await setUp(t, perUser('stateless'))
+    const alice = await setup.tokenOf('alice')
+    const link = linkOf(await whoami(setup, 'stateless', alice))
+    const { browser, upstream } = await toServer(setup, 'alice', link)
+    // The code is never exchanged, so the page waits on the login's outcome.
+    setup.as.options.tokenFailures = [{ hang: true }]
+    const approved = await browser.request(upstream.href)
+    const back = approved.headers.get('location')!
+    const pending = pendingTimers(t, /[\\/]lib[\\/]connectPage\./)
+    const visit = browser.request(back).catch(() => {})
+    while (!setup.as.grants.hung || pending.size === 0)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    await setup.gateway.close()
+    await visit
+    // Over several of its looks at the store, none is waited for.
+    for (const until = Date.now() + 1000; Date.now() < until;) {
+      assert.equal(pending.size, 0)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
   },
 )

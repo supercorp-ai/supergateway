@@ -129,6 +129,21 @@ test('on Windows, a record held open for a moment is saved and read once it is f
   assert.deepEqual(await storage.read(grant), { value: tokens, generation: 1 })
 })
 
+test('on Windows, the directory is never opened to sync it', async (t) => {
+  onWindows(t)
+  const opened: string[] = []
+  const { FileOAuthStorage } = await storageWith(t, 'windows-no-sync', {
+    open: (async (...args: Parameters<typeof fs.open>) => {
+      opened.push(String(args[0]))
+      return fs.open(...args)
+    }) as typeof fs.open,
+  })
+  const storage = new FileOAuthStorage(directory(t))
+  assert.equal(await storage.write(grant, tokens, 0), 1)
+  assert.ok(opened.length > 0)
+  assert.ok(!opened.includes(storage.dir), String(opened))
+})
+
 test('on Windows, one held open for longer than allowed is kept beside it', async (t) => {
   onWindows(t)
   const { FileOAuthStorage } = await storageWith(t, 'windows-held', {
@@ -489,9 +504,11 @@ test('a generation that cannot be created where links are missing is an error, a
     },
   )
   const storage = new FileOAuthStorage(directory(t))
-  await assert.rejects(storage.write(grant, tokens, 0), {
-    name: 'OAuthStorageError',
-    message: 'Could not save the grant record',
+  await assert.rejects(storage.write(grant, tokens, 0), (error: Error) => {
+    assert.equal(error.name, 'OAuthStorageError')
+    assert.equal(error.message, 'Could not save the grant record')
+    assert.equal((error.cause as NodeJS.ErrnoException).code, 'ENOSPC')
+    return true
   })
   fail = 'EEXIST'
   await assert.rejects(storage.write(grant, tokens, 0), OAuthConflictError)
@@ -522,9 +539,14 @@ test('a newest generation half written, or left so, is waited on, then passed ov
     60,
   )
   assert.deepEqual(await storage.read(grant), { value: rotated, generation: 2 })
-  // Never finished: the one before, at the newer number.
+  // Never finished: the one before, at the newer number, found in the one
+  // look at the directory.
   writeFileSync(`${base}.3.json`, '')
+  const all = storage['all'].bind(storage)
+  let listed = 0
+  storage['all'] = () => (listed++, all())
   assert.deepEqual(await storage.read(grant), { value: rotated, generation: 3 })
+  assert.equal(listed, 1)
   assert.equal(await storage.write(grant, tokens, 3), 4)
   assert.deepEqual(await storage.read(grant), { value: tokens, generation: 4 })
 })

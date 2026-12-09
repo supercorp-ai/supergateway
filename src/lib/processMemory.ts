@@ -70,10 +70,9 @@ export function treeMemory(listing: string, root: number) {
     const [pid, parent, size] = line.trim().split(/\s+/).map(Number)
     if (!Number.isFinite(pid) || !Number.isFinite(size)) return
     bytes.set(pid, size)
-    // A process listed as its own parent (the System Idle Process) is no
-    // one's child.
-    if (parent !== pid)
-      children.set(parent, [...(children.get(parent) ?? []), pid])
+    // A process listed as its own parent (the System Idle Process) is its
+    // own child here: visited once, as any loop is.
+    children.set(parent, [...(children.get(parent) ?? []), pid])
   })
   if (!bytes.has(root)) return undefined
   let total = 0

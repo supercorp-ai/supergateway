@@ -45,7 +45,13 @@ const run = (ops: Op[]) => {
     else if (op.kind === 'dec') counter.dec(op.session, 'property')
     else counter.clear(op.session, op.runCleanup, 'property')
   }
-  return { cleaned, errors, counter }
+  // Cancel what the sequence left waiting: a session brought to no access
+  // starts a 60 s idle timer, and left running it keeps the file's process
+  // alive a minute after its tests end. Clearing without cleanup changes
+  // nothing either property looks at.
+  const ended = [...cleaned]
+  for (const id of ['a', 'b', 'c']) counter.clear(id, false, 'end of sequence')
+  return { cleaned: ended, errors, counter }
 }
 
 test(

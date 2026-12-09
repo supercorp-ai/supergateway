@@ -56,7 +56,7 @@ spec:
             {{- end }}
             {{- if $tokens }}
             {{- /* A directory the gateway makes in the volume, so it owns it, as the gateway requires. */}}
-            - name: SUPERGATEWAY_TOKEN_DIR
+            - name: SUPERGATEWAY_OAUTH_DIR
               value: {{ printf "%s/oauth" (trimSuffix "/" .Values.tokenStorage.mountPath) | quote }}
             {{- end }}
             {{- with .Values.extraEnv }}

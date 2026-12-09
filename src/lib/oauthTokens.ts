@@ -48,10 +48,10 @@ const SIGNS_WITH: Record<string, string> = {
   ed25519: 'EdDSA',
 }
 // The algorithms a JWK may name, by the kind of key that can make them: an
-// EC key only its own curve's (RFC 7518 §3.4).
+// EC key only its own curve's (RFC 7518 §3.4). A JWK is never an RSA-PSS
+// key: Node reads every RSA one as `rsa`.
 const ALGORITHMS: Record<string, string[]> = {
   rsa: ['RS256', 'RS384', 'RS512', 'PS256', 'PS384', 'PS512'],
-  'rsa-pss': ['PS256', 'PS384', 'PS512'],
   prime256v1: ['ES256'],
   secp384r1: ['ES384'],
   secp521r1: ['ES512'],

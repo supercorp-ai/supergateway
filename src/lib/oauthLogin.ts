@@ -741,11 +741,11 @@ const defaultRedirect = (context: LoginContext, port: number) => {
   )
 }
 
-// The port of a default redirect URI, if it is one.
+// The port of a default redirect URI, if it is one. One without a port is
+// none: its href never matches the default's at port 0.
 const defaultPort = (context: LoginContext, redirectUri: string) => {
   const url = new URL(redirectUri)
-  return url.port !== '' &&
-    defaultRedirect(context, Number(url.port)).href === url.href
+  return defaultRedirect(context, Number(url.port)).href === url.href
     ? Number(url.port)
     : undefined
 }

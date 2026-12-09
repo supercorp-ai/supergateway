@@ -74,7 +74,7 @@ extraEnv: []
 # A volume for OAuth sign-ins: the logins of servers whose entry in `config`
 # has "oauth", kept across restarts and upgrades. It is mounted at
 # `mountPath`, and the gateway keeps them in its `oauth` directory (given to
-# it as SUPERGATEWAY_TOKEN_DIR; leave `tokenDir` out of `config`). Off, they
+# it as SUPERGATEWAY_OAUTH_DIR; leave `oauthDir` out of `config`). Off, they
 # live as long as the pod, and each new pod has to sign in again.
 #
 # The pod's user (1000, group 1000 with `fsGroup`) must be able to write to

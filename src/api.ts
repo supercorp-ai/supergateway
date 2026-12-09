@@ -107,11 +107,11 @@ export interface SupergatewayFlags {
   oauthScopes?: string
   oauthResource?: string
   oauthCallbackPort?: number
-  /** `--tokenDir`: where OAuth logins are kept. */
-  tokenDir?: string
+  /** `--oauthDir`: where OAuth logins are kept. */
+  oauthDir?: string
   /** `--jwtIssuer` and `--jwtAudience` of `jwt` (see `SupergatewayJwtConfig`). */
-  jwtIssuer?: string
-  jwtAudience?: string
+  jwtIssuer?: string | string[]
+  jwtAudience?: string | string[]
 }
 
 /** How a server's tools are served, and to whom. Any may be set at the top level. */
@@ -225,7 +225,7 @@ export interface SupergatewayConfig extends SupergatewayEndpointConfig {
   /** Defaults for every remote server's sign-in, and turns it on for them. */
   oauth?: boolean | SupergatewayOAuthConfig
   /** Where sign-ins are kept, if not the user's own config directory. */
-  tokenDir?: string
+  oauthDir?: string
   mcpServers: Record<string, SupergatewayServerConfig>
   [clientOnlyKey: string]: unknown
 }
@@ -637,6 +637,10 @@ export async function startSupergateway(
   flags: SupergatewayFlags,
   options: SupergatewayOptions = {},
 ): Promise<Supergateway> {
+  // Reserved for a token store of the caller's own: refused, not ignored,
+  // so code that passes one never runs on the file store unknowingly.
+  if ((options as Record<string, unknown>).oauthStorage !== undefined)
+    throw failure('oauthStorage is not supported in this version')
   const { env = process.env, logger: given } = options
   const { resolution, files } = resolved(flags, options)
   const run = (resolution as { run: Invocation }).run

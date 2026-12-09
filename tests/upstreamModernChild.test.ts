@@ -406,6 +406,8 @@ test('a remote server that lists the version among those it supports speaks it',
   })
   const request = JSON.parse(body as string)
   assert.equal(request.method, 'server/discover')
+  // An id of the gateway's own, which a server may echo in its logs.
+  assert.equal(request.id, 'supergateway-discover')
   assert.equal(
     request.params._meta['io.modelcontextprotocol/protocolVersion'],
     MODERN_VERSION,

@@ -164,15 +164,16 @@ test('a legacy server that does not answer in processStartTimeout fails and is s
       message() {},
       nonJson() {},
       stderr() {},
-      failure: (_kind, err) => failures.push(err.message),
+      failure: (kind, err) => failures.push(`${kind}: ${err.message}`),
       exit: () => resolve(),
       output: () => undefined,
     })
     peer.write(request)
   })
   await exited
+  // The process's failure, as combined servers name it in their log.
   assert.deepEqual(failures, [
-    'The server did not answer within 200 ms of its first request (processStartTimeout)',
+    'process: The server did not answer within 200 ms of its first request (processStartTimeout)',
   ])
   await children.close()
 })

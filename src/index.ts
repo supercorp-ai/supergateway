@@ -26,21 +26,22 @@ import { hideBin } from 'yargs/helpers'
 import { parseCli, unknownArguments } from './cli.js'
 import { getLogger } from './lib/getLogger.js'
 import { invocation } from './invocation.js'
-import { isLoginCommand } from './loginArguments.js'
+import { isOAuthCommand } from './loginArguments.js'
 import { type Host, isOnStdio, launch, prepare } from './launch.js'
 import { exitWithError } from './exits.js'
 import { watchProcess } from './lib/exitWithProcess.js'
 import { onSignals, requestShutdown } from './lib/onSignals.js'
 
 /**
- * `supergateway login …` and `supergateway logout …` (isLoginCommand says
- * when a command line is one). Its locks are let go on the way out, as the
+ * `supergateway oauth login …` and `supergateway oauth logout …`
+ * (isOAuthCommand says when a command line is one; `args` are the words
+ * after `oauth`). Its locks are let go on the way out, as the
  * gateway's are: the process exits through `process.exit`, after a signal
  * too. A first signal cancels a login under way; a second does not wait for
  * it.
  */
 async function account(args: string[]) {
-  const { runLoginCommand } = await import('./loginCommand.js')
+  const { runOAuthCommand } = await import('./loginCommand.js')
   const controller = new AbortController()
   ;(['SIGINT', 'SIGTERM', 'SIGHUP'] as const).forEach((signal) =>
     process.on(signal, () => {
@@ -49,7 +50,7 @@ async function account(args: string[]) {
       controller.abort(new Error(`Caught ${signal}`))
     }),
   )
-  const code = await runLoginCommand(args, {
+  const code = await runOAuthCommand(args, {
     env: process.env,
     stdin: process.stdin,
     stderr: process.stderr,
@@ -65,7 +66,7 @@ async function account(args: string[]) {
 
 async function main() {
   const args = hideBin(process.argv)
-  if (isLoginCommand(args)) return account(args)
+  if (isOAuthCommand(args)) return account(args.slice(1))
   const cli = parseCli(args)
   const cliLogger = getLogger({
     logLevel: cli.logLevel,

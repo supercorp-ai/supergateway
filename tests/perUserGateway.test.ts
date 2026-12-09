@@ -25,6 +25,7 @@ import {
   type GuardedMcpServer,
 } from './helpers/guarded-mcp-server.js'
 import { Browser } from './helpers/browser.js'
+import { pendingTimers } from './helpers/own-timers.js'
 import {
   gatewayTimeout,
   launchGateway,
@@ -141,7 +142,7 @@ const setUp = async (
     host: '127.0.0.1',
     port: 0,
     baseUrl: BASE,
-    tokenDir: tokens,
+    oauthDir: tokens,
     jwt: { issuer: idp.issuer },
     ...(typeof top === 'function' ? top(idp) : top),
     mcpServers: { remote: entry(mcp, idp), ...others?.(mcp, idp) },
@@ -493,7 +494,7 @@ for (const [provider, shape] of Object.entries(shapes))
   )
 
 test(
-  'a user logged out with supergateway logout --user is sent a link by a gateway running meanwhile',
+  'a user logged out with supergateway oauth logout --user is sent a link by a gateway running meanwhile',
   options,
   async (t) => {
     const setup = await setUp(t, perUser('stateless'))
@@ -519,7 +520,7 @@ test(
         '--user',
         setup.idp.issuer,
         'alice',
-        '--tokenDir',
+        '--oauthDir',
         setup.tokens,
       ],
       {
@@ -583,7 +584,7 @@ test(
           '--user',
           spelling,
           name,
-          '--tokenDir',
+          '--oauthDir',
           slashed.tokens,
         ],
         {
@@ -888,7 +889,7 @@ test(
         host: '127.0.0.1',
         port,
         baseUrl: BASE,
-        tokenDir: join(setup.tokens, '..', 'cli-tokens'),
+        oauthDir: join(setup.tokens, '..', 'cli-tokens'),
         jwt: { issuer: setup.idp.issuer },
         mcpServers: { remote: perUser('stateless')(setup.mcp) },
       }),
@@ -974,11 +975,35 @@ test(
       }),
       /\/\.supergateway\/mcp is where the gateway's connect page is/,
     )
+    // Any of a server's paths: SSE's messages too.
+    await assert.rejects(
+      refused({
+        jwt: { issuer: idp.issuer },
+        mcpServers: {
+          a: {
+            ...remote,
+            outputTransport: 'sse',
+            path: '/',
+            messagePath: '/.supergateway/message',
+          },
+        },
+      }),
+      /\/\.supergateway\/message is where the gateway's connect page is/,
+    )
     // Without jwt, no page: the same paths start.
     const without = await start({
       mcpServers: { a: remote, b: { ...local, path: '/.supergateway' } },
     })
     await without.close()
+    // With jwt but no server that signs in each user, no page either.
+    const shared = await start({
+      jwt: { issuer: idp.issuer },
+      mcpServers: {
+        a: { ...remote, oauth: { tokenSharing: 'shared' } },
+        b: { ...local, path: '/.supergateway' },
+      },
+    })
+    await shared.close()
   },
 )
 
@@ -1153,6 +1178,41 @@ test(
     assert.equal(setup.logins.length, 2)
     // Only Alice signed in.
     assert.equal(setup.as.grants.authorization_code, 1)
+  },
+)
+
+test(
+  '2026-07-28, servers combined: one user’s answer to whether they speak it is not another’s',
+  options,
+  async (t) => {
+    // A server of the version before only: as Alice, signed in, it says it
+    // does not speak 2026-07-28.
+    const setup = await setUp(t, (mcp) => ({
+      path: '/',
+      outputTransport: 'streamableHttp',
+      mcpServers: {
+        up: {
+          url: `${mcp.origin}/mcp`,
+          type: 'streamableHttp',
+          oauth: { tokenSharing: 'user' },
+        },
+      },
+    }))
+    const alice = await setup.tokenOf('alice')
+    const bob = await setup.tokenOf('bob')
+    assert.ok((await whoami(setup, 'stateless', alice)).error)
+    await setup.browser('alice').connect(setup.logins[0].url)
+    const hers = await modern(setup, alice, 'whoami')
+    assert.equal(hers.status, 400, JSON.stringify(hers))
+    assert.match(hers.message.error.message, /Unsupported protocol version/)
+    // Bob, with no grant, cannot be asked yet: taken to speak it, he is
+    // sent his own link.
+    const his = await modern(setup, bob, 'whoami')
+    assert.equal(linkOf(his.message), setup.logins.at(-1)!.url)
+    assert.equal(
+      setup.logins.at(-1)!.principal,
+      principalOf(setup.idp.issuer, 'bob'),
+    )
   },
 )
 
@@ -1874,5 +1934,31 @@ test(
     })
     const after = await read()
     assert.equal(after.message.error?.code, -32002, JSON.stringify(after))
+  },
+)
+
+test(
+  'a sign-in page waiting on its login is let go when the library closes: nothing of the page’s keeps looking',
+  options,
+  async (t) => {
+    const setup = await setUp(t, perUser('stateless'))
+    const alice = await setup.tokenOf('alice')
+    const link = linkOf(await whoami(setup, 'stateless', alice))
+    const { browser, upstream } = await toServer(setup, 'alice', link)
+    // The code is never exchanged, so the page waits on the login's outcome.
+    setup.as.options.tokenFailures = [{ hang: true }]
+    const approved = await browser.request(upstream.href)
+    const back = approved.headers.get('location')!
+    const pending = pendingTimers(t, /[\\/]lib[\\/]connectPage\./)
+    const visit = browser.request(back).catch(() => {})
+    while (!setup.as.grants.hung || pending.size === 0)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    await setup.gateway.close()
+    await visit
+    // Over several of its looks at the store, none is waited for.
+    for (const until = Date.now() + 1000; Date.now() < until;) {
+      assert.equal(pending.size, 0)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
   },
 )

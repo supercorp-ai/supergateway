@@ -142,6 +142,12 @@ test(
     const late = c.status === 503 ? c : d
     assert.equal(late.headers.get('retry-after'), '1')
     assert.match(await busy(late), /no server process was free within 100 ms/)
+    // A refused request is answered and nothing more: no server is started
+    // or asked for it, so nothing fails over it.
+    for (const { gateway } of [refusing, impatient]) {
+      const said = gateway.output() + gateway.errors()
+      assert.doesNotMatch(said, /Child process failure|ERR_HTTP_HEADERS_SENT/)
+    }
   },
 )
 
@@ -209,7 +215,7 @@ test(
   options,
   async (t) => {
     for (const limit of [{ maxSessions: 1 }, { maxProcesses: 1 }]) {
-      const { base } = await gateway(t, {
+      const { base, gateway: launched } = await gateway(t, {
         ...countingServer(pidDirectory(t)),
         outputTransport: 'sse',
         ...limit,
@@ -237,6 +243,11 @@ test(
       }
       assert.equal(third!.status, 200)
       await third!.body!.cancel()
+      // The refused session was answered and nothing more: none was opened.
+      assert.doesNotMatch(
+        launched.output() + launched.errors(),
+        /Failed to open SSE session/,
+      )
     }
   },
 )

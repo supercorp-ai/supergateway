@@ -1006,11 +1006,18 @@ test(
   options,
   async (t) => {
     const as = await issuerOf(t, `${BASE}/message`)
+    // A server that answers nothing for a minute: the client's initialize
+    // is still unanswered when the token expires.
     const setup = await started(t, as, {
       baseUrl: BASE,
       outputTransport: 'ws',
       mcpServers: {
-        files: { ...mock, path: '/', jwt: jwtFor(as, { clockSkew: 0 }) },
+        files: {
+          command: process.execPath,
+          args: ['tests/helpers/slow-start-peer.mjs', '60000'],
+          path: '/',
+          jwt: jwtFor(as, { clockSkew: 0 }),
+        },
       },
     })
     const token = await shortLived(as, setup.url)
@@ -1018,6 +1025,7 @@ test(
       headers: bearer(token),
     })
     t.after(() => socket.close())
+    socket.on('open', () => socket.send(JSON.stringify(initialize(1))))
     const [code, reason] = await new Promise<[number, string]>(
       (resolve, reject) => {
         socket.on('error', reject)
@@ -1032,6 +1040,12 @@ test(
           line,
         ),
       ),
+      setup.lines.join('\n'),
+    )
+    // An expired token is no client leaving: its server is not kept for
+    // whoever sends the same initialize next.
+    assert.ok(
+      !setup.lines.some((line) => /keeping the server/.test(line)),
       setup.lines.join('\n'),
     )
   },

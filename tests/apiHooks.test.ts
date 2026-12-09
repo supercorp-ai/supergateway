@@ -118,6 +118,7 @@ test(
       headers: { 'x-team': 'b' },
     })
     assert.equal(other.status, 403)
+    assert.match(other.headers.get('content-type')!, /^application\/json\b/)
     assert.deepEqual(await other.json(), {
       jsonrpc: '2.0',
       error: { code: -32042, message: 'Not your team' },

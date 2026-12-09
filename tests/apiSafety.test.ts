@@ -320,17 +320,22 @@ test(
       lines.join('\n'),
     )
     // A valid refusal, at the edges of what is allowed, is sent as given.
+    const statuses = [400, 599]
+    let edge = 0
     const edges = await started(
       t,
       { stdio: whoamiCommand, outputTransport: 'streamableHttp', ...local },
       {
         onRequest: () => ({
-          refuse: { message: 'edge', status: 599, code: 7 },
+          refuse: { message: 'edge', status: statuses[edge++], code: 7 },
         }),
       },
     )
-    const edge = await rpc(edges.servers[0].url!, initialize())
-    assert.equal(edge.response.status, 599)
+    for (const status of statuses)
+      assert.equal(
+        (await rpc(edges.servers[0].url!, initialize())).response.status,
+        status,
+      )
 
     const choices: unknown[] = [
       { env: null },
@@ -345,6 +350,8 @@ test(
       { envs: { A: 'misspelt' } },
       { env: { 'A=B': 'x' } },
       { env: { A: 'nul\0inside' } },
+      // Partly right is wrong.
+      { env: { A: 'fine', 'B=C': 'x' } },
       Promise.resolve({ env: { A: 'async' } }),
     ]
     let choice = 0
@@ -364,10 +371,13 @@ test(
         (await rpc(processes.servers[0].url!, initialize())).response.status,
         500,
       )
-    assert.ok(
-      lines.some((line) =>
+    // Each said to be what it is: none taken for a hook that failed.
+    assert.equal(
+      lines.filter((line) =>
         /serverProcess hook returned what is not/.test(line),
-      ),
+      ).length,
+      choices.length,
+      lines.join('\n'),
     )
   },
 )

@@ -240,3 +240,37 @@ test("a later answer under initialize's id does not change the version the sessi
   assert.equal(posts[2].headers.get('mcp-protocol-version'), '2025-06-18')
   await peer.stop()
 })
+
+// Bounded: a session that never fails would otherwise hang the file.
+test(
+  'an SSE event stream that cannot be reached fails the session at once, before anything is sent',
+  { timeout: 10000 },
+  async (t) => {
+    t.mock.method(globalThis, 'fetch', async () => {
+      throw new TypeError('fetch failed')
+    })
+    let failed!: (err: Error) => void
+    const failure = new Promise<Error>((resolve) => (failed = resolve))
+    const received: unknown[] = []
+    const peer = upstreamPeer(
+      { url: new URL('http://remote.test/sse'), type: 'sse', headers: {} },
+      new OwnedChildProcesses(logger),
+      logger,
+      'Session',
+    )({
+      message: (message) => received.push(message),
+      nonJson() {},
+      stderr() {},
+      failure: (kind, err) => {
+        assert.equal(kind, 'upstream')
+        failed(err)
+      },
+      exit() {},
+      output: () => undefined,
+    })
+    // Stopped even when it never fails, so nothing is left retrying.
+    t.after(() => peer.stop())
+    assert.match((await failure).message, /fetch failed/)
+    assert.deepEqual(received, [])
+  },
+)

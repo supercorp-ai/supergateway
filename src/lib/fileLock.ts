@@ -17,8 +17,8 @@ import { busy, untilFree } from './busyFile.js'
 
 /**
  * A lock across processes: the gateway, its per-connection children, replicas
- * on a shared volume and `supergateway login` all refresh one OAuth grant,
- * and a rotating refresh token sent twice revokes the whole grant.
+ * on a shared volume and `supergateway oauth login` all refresh one OAuth
+ * grant, and a rotating refresh token sent twice revokes the whole grant.
  *
  * Node has no kernel file lock, so this one is a directory that appears
  * whole (made aside, then renamed into place) holding an `owner` file, which

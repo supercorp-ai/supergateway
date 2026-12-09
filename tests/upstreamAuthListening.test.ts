@@ -87,7 +87,7 @@ const started = async (
       config: {
         host: '127.0.0.1',
         port: 0,
-        tokenDir: setup.tokens,
+        oauthDir: setup.tokens,
         ...more,
         mcpServers,
       },
@@ -127,7 +127,7 @@ const errorOf = (message: Record<string, unknown>) =>
   }
 
 test(
-  'the command line flags sign in as a file does: --oauth<Field> and --tokenDir, the server named by its URL',
+  'the command line flags sign in as a file does: --oauth<Field> and --oauthDir, the server named by its URL',
   options,
   async (t) => {
     const setup = await setUp(t)
@@ -139,7 +139,7 @@ test(
         outputTransport: 'streamableHttp',
         host: '127.0.0.1',
         port: 0,
-        tokenDir: setup.tokens,
+        oauthDir: setup.tokens,
         oauthClientId: 'gw',
         oauthLoginMethod: 'device',
       },
@@ -156,7 +156,7 @@ test(
     // The request waits for the login (loginWait is a file's only), which
     // is a device login named by the URL; signed in, it goes through.
     const waiting = rpc(url, initialize())
-    // Kept where --tokenDir says.
+    // Kept where --oauthDir says.
     await signIn(setup)
     assert.equal(setup.logins[0].server, server)
     assert.equal(setup.logins[0].userCode, 'ABCD-EFGH')
@@ -432,7 +432,7 @@ const onStdio = async (mcpServers: object, tokens: string) => {
     process.execPath,
     [
       'tests/helpers/api-start.mjs',
-      JSON.stringify({ config: { tokenDir: tokens, mcpServers } }),
+      JSON.stringify({ config: { oauthDir: tokens, mcpServers } }),
     ],
     { env: { ...process.env, LOGINS: '1', STATUS_AFTER_MS: '4000' } },
   )

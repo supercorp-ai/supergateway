@@ -222,6 +222,23 @@ test('an unknown key nothing resembles has no hint', () => {
   )
 })
 
+test('"tokenDir", the old name of "oauthDir", is an unknown key as any other', () => {
+  const top = file({ a: local }, { tokenDir: '/t' })
+  assert.equal(
+    errorOf(top),
+    `Error: ${at(top, '"tokenDir"')}: tokenDir: Unknown key "tokenDir".`,
+  )
+  const entry = file({ a: { ...local, tokenDir: '/t' } })
+  assert.equal(
+    errorOf(entry),
+    `Error: ${at(entry, '"tokenDir"')}: mcpServers.a.tokenDir: Unknown key "tokenDir".`,
+  )
+  assert.equal(
+    configOf(file({ a: local }, { oauthDir: '/t' })).gateway.oauthDir,
+    '/t',
+  )
+})
+
 test('the hint allows two edits, or one per four characters of a long key', () => {
   const hint = (key: string) => {
     const text = file({ a: { ...local, [key]: 1 } })

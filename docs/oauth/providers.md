@@ -34,7 +34,7 @@ clients register themselves. Register an app with the provider, then:
   `"authorizationUrl": "<your app's authorize URL>"`. Nothing is looked up
   then. `issuer`, if set, names it.
 - A provider that takes only https redirects: set `redirectUrl` to one it
-  takes, and sign in with `supergateway login tasks --config servers.json --oauthLoginMethod paste`.
+  takes, and sign in with `supergateway oauth login tasks --config servers.json --oauthLoginMethod paste`.
   Open the address it prints, then paste back the whole address the browser
   ends at.
 
@@ -45,7 +45,7 @@ your own, with its client id and secret. For GitHub, use
 **Headless servers.** `"loginMethod": "device"` signs in with a code entered
 on the provider's page, from any device. It needs an authorization server
 whose metadata lists a device endpoint; one configured by `tokenUrl` has
-none. Otherwise, sign in with `supergateway login --oauthLoginMethod paste` from a
+none. Otherwise, sign in with `supergateway oauth login --oauthLoginMethod paste` from a
 terminal, as above.
 
 ## Google
@@ -183,15 +183,15 @@ container's own `localhost`. Pick one:
 
 - **A device login.** `"loginMethod": "device"` needs no callback: the
   address and code are in the log and in clients' errors.
-- **Sign in outside, first.** Run `supergateway login` with the same
-  `tokenDir` on a machine with a browser, or in the container with
+- **Sign in outside, first.** Run `supergateway oauth login` with the same
+  `oauthDir` on a machine with a browser, or in the container with
   `--oauthLoginMethod device` or `paste` (`docker exec -it`).
 
 Keep the token directory on a volume, so logins survive a new container.
-supergateway's images already set `SUPERGATEWAY_TOKEN_DIR` to
+supergateway's images already set `SUPERGATEWAY_OAUTH_DIR` to
 `/var/lib/supergateway/oauth`, so a volume at `/var/lib/supergateway` keeps
 them (`-v supergateway-tokens:/var/lib/supergateway`). In another image, set
-`SUPERGATEWAY_TOKEN_DIR` to a directory **inside** the mount, such as
+`SUPERGATEWAY_OAUTH_DIR` to a directory **inside** the mount, such as
 `/data/oauth` on a volume at `/data`. supergateway makes it, private to its
 user. A directory owned by another user, or one others can write to, is
 refused: a volume's root often is one of those. A group directory marked
@@ -202,7 +202,7 @@ The token directory must be writable. A read-only volume, such as a
 Kubernetes Secret or ConfigMap mount, can't be it. Nor can
 `/var/lib/supergateway` in a container run as an arbitrary user id
 (OpenShift): mount a volume that user can write, or point
-`SUPERGATEWAY_TOKEN_DIR` at one.
+`SUPERGATEWAY_OAUTH_DIR` at one.
 
 Behind a proxy, a container signs in through it only as the next section says;
 when a sign-in request fails with `HTTPS_PROXY` set but not followed, its
@@ -228,7 +228,7 @@ If it says `Sign-in did not complete. Return to the terminal to see why.`,
 or can't be reached, the gateway that started the login may have stopped
 or restarted, or another supergateway sharing the token directory may have
 taken the login over. A login cut short is kept for up to 10 minutes from
-when it started, and the next gateway or `supergateway login` that asks for
+when it started, and the next gateway or `supergateway oauth login` that asks for
 the same thing resumes it at the same address. Once one is waiting again, **reload the page**: it
 hands the same answer to the one now waiting.
 
@@ -274,7 +274,7 @@ their own account, through the gateway's connect page:
   client's error (`url`), and through `onLogin`.
 - To remove a user's logins and links (they left, or asked to be
   forgotten):
-  `supergateway logout tasks --config servers.json --user https://login.example.com <subject>`.
+  `supergateway oauth logout tasks --config servers.json --user https://login.example.com <subject>`.
   `--all` in place of `tasks` does it for every server.
 
 ## Requiring a sign-in from clients (`jwt`)

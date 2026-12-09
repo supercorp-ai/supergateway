@@ -22,7 +22,7 @@ RUN echo "$PACKAGE_SHA256  /tmp/supergateway.tgz" | sha256sum -c - \
 # user owns the directory, so a new named volume does too, and the gateway
 # makes `oauth` in it whether it runs as root or as `node`.
 RUN install -d -o node -g node -m 700 /var/lib/supergateway
-ENV SUPERGATEWAY_TOKEN_DIR=/var/lib/supergateway/oauth
+ENV SUPERGATEWAY_OAUTH_DIR=/var/lib/supergateway/oauth
 
 EXPOSE 8000
 

@@ -348,7 +348,8 @@ test('algorithms: asymmetric only; none and shared secrets are refused by name',
       refused(onEntry({ issuer, algorithms: value })),
       /jwt\.algorithms: Expected a non-empty list of algorithms, such as \["RS256"\]/,
     )
-  for (const value of ['rs256', 'RSA-OAEP', 1, 'NONE'])
+  // Named a shared secret only where its name begins so, and is a name.
+  for (const value of ['rs256', 'RSA-OAEP', 1, 'NONE', 'XHS256', ['HS256']])
     assert.match(
       refused(onEntry({ issuer, algorithms: [value] })),
       /jwt\.algorithms\[0\]: Expected one of "RS256", .*"Ed25519"/,
@@ -515,7 +516,13 @@ test('"tokenSharing": "user" without a usable "baseUrl" fails the load, said whe
     refused(noBase),
     /^mcpServers\.a\.oauth: "tokenSharing": "user" sends each user a link to the gateway's connect page, which needs the URL people reach the gateway at: set "baseUrl" \(such as "https:\/\/mcp\.example\.com"\)/,
   )
-  for (const baseUrl of ['http://gw.example', 'ftp://gw.example', 'gw.example'])
+  // Only http is allowed on this machine: not another scheme there.
+  for (const baseUrl of [
+    'http://gw.example',
+    'ftp://gw.example',
+    'ftp://127.0.0.1',
+    'gw.example',
+  ])
     assert.match(
       refused({ ...perUser(), baseUrl }),
       new RegExp(

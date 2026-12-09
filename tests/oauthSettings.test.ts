@@ -222,6 +222,28 @@ test('values that cannot be used are problems for the login, never for the load'
       'oauth.callbackPort must be a port, 0 to 65535',
     ],
   )
+  // Partly right is wrong: a URL in a list, a list with an empty name in it,
+  // parameters not all strings.
+  assert.deepEqual(
+    (
+      read({
+        tokenUrl: ['https://as.example/token'],
+        issuer: ['https://as.example', ''],
+        authorizationParams: { prompt: 'consent', max_age: 0 },
+      }).block as { problems: string[] }
+    ).problems,
+    [
+      'oauth.tokenUrl must be an http(s) URL',
+      'oauth.issuer must be a string or a list of strings',
+      'oauth.authorizationParams must be an object of strings',
+    ],
+  )
+  // Every port is one, the first and the last.
+  for (const callbackPort of [0, 65535])
+    assert.deepEqual(read({ callbackPort }).block, {
+      settings: { callbackPort },
+      problems: [],
+    })
 })
 
 test('reserved fields and the login’s own parameters are problems; conflicting secrets wait for the merge', () => {
@@ -279,7 +301,7 @@ test('an entry’s settings go over the top level’s, which cannot hold one ser
 
 test('a remote server bridged to stdio takes its oauth, and the top level’s', () => {
   const { config, warnings } = loaded({
-    tokenDir: '/var/tokens',
+    oauthDir: '/var/tokens',
     oauth: { scopes: 'read' },
     mcpServers: { a: { ...remote, oauth: { clientId: 'gw', shiny: 1 } } },
   })
@@ -291,13 +313,13 @@ test('a remote server bridged to stdio takes its oauth, and the top level’s', 
     settings: { scopes: 'read', clientId: 'gw' },
     problems: [],
   })
-  assert.equal(config.gateway.tokenDir, '/var/tokens')
+  assert.equal(config.gateway.oauthDir, '/var/tokens')
   const run = cliForEntry(config, entry, [], [])
   assert.deepEqual(run.oauth, {
     settings: { scopes: 'read', clientId: 'gw' },
     problems: [],
     server: 'a',
-    tokenDir: '/var/tokens',
+    oauthDir: '/var/tokens',
   })
   const [served] = servedEntries(
     { config, extraKeys: [], extraKeyFiles: [] } as never,
@@ -651,7 +673,7 @@ test('--printConfig shows oauth as written, its secrets hidden', () => {
     (own.mcpServers.a.oauth as { clientSecret: string }).clientSecret,
     'SECRET-1',
   )
-  // The top level's own oauth is kept for `supergateway login <url>`.
+  // The top level's own oauth is kept for `supergateway oauth login <url>`.
   assert.deepEqual(config.oauth, {
     settings: { scopes: 'read' },
     problems: [],

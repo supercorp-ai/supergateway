@@ -9,5 +9,5 @@ export function isLoopback(hostname: string) {
   const host = hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '')
   if (host.toLowerCase() === 'localhost') return true
   if (isIP(host) === 4) return host.startsWith('127.')
-  return isIP(host) === 6 && host === '::1'
+  return host === '::1'
 }

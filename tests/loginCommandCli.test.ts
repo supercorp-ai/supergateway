@@ -2,6 +2,7 @@ import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -13,7 +14,7 @@ import {
   type GuardedMcpServer,
 } from './helpers/guarded-mcp-server.js'
 
-// `supergateway login` and `logout` as a user runs them: the built CLI in
+// `supergateway oauth login` and `oauth logout` as a user runs them: the built CLI in
 // a process of its own, with no terminal (stdin a pipe). A login made so is
 // the one a gateway then uses, without asking anyone.
 
@@ -49,7 +50,7 @@ const setUp = async (t: TestContext): Promise<Setup> => {
   writeFileSync(
     config,
     JSON.stringify({
-      tokenDir: tokens,
+      oauthDir: tokens,
       mcpServers: {
         remote: {
           url: `${mcp.origin}/mcp`,
@@ -105,7 +106,7 @@ test('a login that needs a terminal exits 3 when there is none', async (t) => {
     ['remote', '--config', setup.config, '--oauthLoginMethod', 'paste'],
     [
       `${setup.mcp.origin}/mcp`,
-      '--tokenDir',
+      '--oauthDir',
       setup.tokens,
       '--oauthClientId',
       'gw',
@@ -113,7 +114,7 @@ test('a login that needs a terminal exits 3 when there is none', async (t) => {
       'paste',
     ],
   ]) {
-    const login = cli(t, ['login', ...args])
+    const login = cli(t, ['oauth', 'login', ...args])
     assert.equal(await login.exited, 3)
     assert.match(login.stderr(), /there is no terminal to paste into/)
   }
@@ -123,9 +124,10 @@ test('a login that needs a terminal exits 3 when there is none', async (t) => {
 test('a login that prints, with no terminal, prints the address and waits for the browser to come back', async (t) => {
   const setup = await setUp(t)
   const login = cli(t, [
+    'oauth',
     'login',
     `${setup.mcp.origin}/mcp`,
-    '--tokenDir',
+    '--oauthDir',
     setup.tokens,
     '--oauthClientId',
     'gw',
@@ -144,6 +146,7 @@ test('a login that prints, with no terminal, prints the address and waits for th
 test('a login made with the command is the one the gateway uses, without asking anyone', async (t) => {
   const setup = await setUp(t)
   const login = cli(t, [
+    'oauth',
     'login',
     'remote',
     '--config',
@@ -212,6 +215,7 @@ test('a login made with the command is the one the gateway uses, without asking 
 test('logout removes what login kept, and is done again when there is nothing; a broken record is removed too', async (t) => {
   const setup = await setUp(t)
   const login = cli(t, [
+    'oauth',
     'login',
     'remote',
     '--config',
@@ -222,11 +226,11 @@ test('logout removes what login kept, and is done again when there is nothing; a
   await said(login, /ABCD-EFGH/)
   setup.as.approveDevices()
   assert.equal(await login.exited, 0, login.stderr())
-  const out = cli(t, ['logout', 'remote', '--config', setup.config])
+  const out = cli(t, ['oauth', 'logout', 'remote', '--config', setup.config])
   assert.equal(await out.exited, 0, out.stderr())
   assert.equal(out.stderr(), 'Logged out of remote\n')
   assert.equal(setup.as.revocations.length, 2)
-  const again = cli(t, ['logout', 'remote', '--config', setup.config])
+  const again = cli(t, ['oauth', 'logout', 'remote', '--config', setup.config])
   assert.equal(await again.exited, 0)
   assert.equal(again.stderr(), 'Not logged in to remote: nothing to remove\n')
 
@@ -237,7 +241,7 @@ test('logout removes what login kept, and is done again when there is nothing; a
     /^grant-.*\.json$/.test(name),
   )
   writeFileSync(join(setup.tokens, file), '{"format": 99}')
-  const broken = cli(t, ['logout', 'remote', '--config', setup.config])
+  const broken = cli(t, ['oauth', 'logout', 'remote', '--config', setup.config])
   assert.equal(await broken.exited, 0, broken.stderr())
   assert.match(
     broken.stderr(),
@@ -253,6 +257,7 @@ test(
   async (t) => {
     const setup = await setUp(t)
     const first = cli(t, [
+      'oauth',
       'login',
       'remote',
       '--config',
@@ -267,6 +272,7 @@ test(
     // Taken up at once by the next, as its own: had the lock been left,
     // it would say another supergateway is signing in.
     const second = cli(t, [
+      'oauth',
       'login',
       'remote',
       '--config',
@@ -287,6 +293,7 @@ test(
   async (t) => {
     const setup = await setUp(t)
     const first = cli(t, [
+      'oauth',
       'login',
       'remote',
       '--config',
@@ -304,6 +311,7 @@ test(
     // Gone before the first could say why it stopped.
     assert.doesNotMatch(first.stderr(), /\nError: /)
     const second = cli(t, [
+      'oauth',
       'login',
       'remote',
       '--config',
@@ -318,8 +326,47 @@ test(
   },
 )
 
-test('login or logout anywhere but first is a stray argument, warned about and ignored, as before', async (t) => {
-  for (const word of ['login', 'logout']) {
+test(
+  'a logout stopped by a signal says which, and exits 1',
+  { skip: process.platform === 'win32' && 'no catchable signals' },
+  async (t) => {
+    // A server that takes the request, and never answers it.
+    let asked!: () => void
+    const reached = new Promise<void>((resolve) => (asked = resolve))
+    const silent = createServer((req) => {
+      req.resume()
+      asked()
+    })
+    await new Promise<void>((resolve) =>
+      silent.listen(0, '127.0.0.1', () => resolve()),
+    )
+    t.after(() => {
+      silent.closeAllConnections()
+      silent.close()
+    })
+    const { port } = silent.address() as { port: number }
+    const dir = mkdtempSync(join(tmpdir(), 'login-command-cli-'))
+    t.after(() => {
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+      } catch {}
+    })
+    const out = cli(t, [
+      'oauth',
+      'logout',
+      `http://127.0.0.1:${port}/mcp`,
+      '--oauthDir',
+      dir,
+    ])
+    await reached
+    out.kill('SIGTERM')
+    assert.equal(await out.exited, 1)
+    assert.equal(out.stderr(), 'Error: Caught SIGTERM\n')
+  },
+)
+
+test('oauth, login or logout anywhere but first is a stray argument, warned about and ignored, as before', async (t) => {
+  for (const word of ['oauth', 'login', 'logout']) {
     const child = spawn(
       process.execPath,
       ['dist/index.js', '--stdio', 'node x.js', word, '--printConfig'],
@@ -354,7 +401,7 @@ const ran = async (args: string[]) => {
   return { code, stdout, stderr }
 }
 
-test('login or logout first, with an option only the gateway takes, is the gateway’s command line as before', async (t) => {
+test('oauth login or logout first, with an option only the gateway takes, is the gateway’s command line as before', async (t) => {
   const setup = await setUp(t)
   for (const word of ['login', 'logout'])
     for (const rest of [
@@ -365,16 +412,17 @@ test('login or logout first, with an option only the gateway takes, is the gatew
       // Two names are not one login.
       ['remote', 'other', '--config', setup.config, '--printConfig'],
     ]) {
-      const first = await ran([word, ...rest])
-      const last = await ran([...rest, word])
-      // As it always ran: the word a stray argument, warned about (in the
+      const first = await ran(['oauth', word, ...rest])
+      const last = await ran([...rest, 'oauth', word])
+      // As it always ran: the words stray arguments, warned about (in the
       // order the arguments came).
       const lines = (run: { stderr: string }) => run.stderr.split('\n').sort()
       assert.deepEqual(
         [first.code, first.stdout, lines(first)],
         [last.code, last.stdout, lines(last)],
-        [word, ...rest].join(' '),
+        ['oauth', word, ...rest].join(' '),
       )
+      assert.match(first.stderr, /Ignored unexpected argument oauth /)
       assert.match(
         first.stderr,
         new RegExp(`Ignored unexpected argument ${word} `),
@@ -383,29 +431,77 @@ test('login or logout first, with an option only the gateway takes, is the gatew
     }
   // Only its own options, and one name or logout --prune: the command.
   const command = await ran([
+    'oauth',
     'logout',
     '--config',
     setup.config,
     '--prune',
-    '--tokenDir',
+    '--oauthDir',
     setup.tokens,
   ])
   assert.equal(command.code, 0, command.stderr)
   assert.doesNotMatch(command.stderr, /Ignored/)
-  const help = await ran(['login', '-h'])
+  const help = await ran(['oauth', 'login', '-h'])
   assert.equal(help.code, 0)
-  assert.match(help.stderr, /^Usage:\n {2}supergateway login /)
+  assert.match(help.stderr, /^Usage:\n {2}supergateway oauth login /)
   // Nothing named: the gateway, as before there was a login command. It
-  // runs until stopped; the word was warned about, as a stray one is.
+  // runs until stopped; the words were warned about, as stray ones are.
   for (const args of [
-    ['login', '--config', setup.config],
-    ['login', `--config=${setup.config}`],
-    ['logout', '--no-browser', '--config', setup.config],
+    ['oauth', 'login', '--config', setup.config],
+    ['oauth', 'login', `--config=${setup.config}`],
+    ['oauth', 'logout', '--no-browser', '--config', setup.config],
+    // Without oauth, the words are the gateway's whatever follows them.
+    ['login', 'remote', '--config', setup.config],
+    ['logout', '--prune', '--config', setup.config],
   ]) {
     const gateway = cli(t, args)
-    await said(gateway, /Ignored unexpected argument (login|logout) /)
+    await said(gateway, /Ignored unexpected argument (oauth|login|logout) /)
     assert.doesNotMatch(gateway.stderr(), /Usage:|Error: /)
     gateway.kill('SIGKILL')
     await gateway.exited
+  }
+})
+
+test('login or logout without oauth is what 4.4.0 ran: the gateway, saying all it said then', async () => {
+  // Each as supergateway@4.4.0 ran it, word for word.
+  const unexpected = (word: string) =>
+    `[supergateway] Ignored unexpected argument ${word} (an --stdio command with spaces must be quoted)\n`
+  const noServer =
+    '[supergateway] Error: You must specify one of --stdio, --sse, or --streamableHttp\n'
+  for (const [args, stderr] of [
+    [['login'], unexpected('login') + noServer],
+    [['login', 'x'], unexpected('login') + unexpected('x') + noServer],
+    [['logout'], unexpected('logout') + noServer],
+    [['logout', 'x'], unexpected('logout') + unexpected('x') + noServer],
+    [
+      ['login', '-h'],
+      '[supergateway] Ignored unknown option -h (see --help)\n' +
+        unexpected('login') +
+        noServer,
+    ],
+    [
+      ['login', 'https://r.example/mcp', '--tokenDir', 'd'],
+      '[supergateway] Ignored unknown option --tokenDir (see --help)\n' +
+        unexpected('login') +
+        unexpected('https://r.example/mcp') +
+        noServer,
+    ],
+  ] as const) {
+    const run = await ran([...args])
+    assert.deepEqual(run, { code: 1, stdout: '', stderr }, args.join(' '))
+  }
+})
+
+test('oauth alone, or with a command it does not know, says how to use it and exits 1, as a usage error does', async () => {
+  const usage =
+    'Usage:\n  supergateway oauth login <name|url> [options]\n  supergateway oauth logout <name|url> [options]\n\nsupergateway oauth login --help says more.\n'
+  for (const [args, code, stderr] of [
+    [['oauth'], 1, `Error: oauth takes a command: login or logout\n\n${usage}`],
+    [['oauth', 'status'], 1, `Error: Unknown command oauth status\n\n${usage}`],
+    [['oauth', '-h'], 0, usage],
+    [['oauth', '--help'], 0, usage],
+  ] as const) {
+    const run = await ran([...args])
+    assert.deepEqual(run, { code, stdout: '', stderr }, args.join(' '))
   }
 })

@@ -516,7 +516,7 @@ test(
       { name: 'tokens', mountPath: '/var/lib/supergateway' },
     )
     assert.deepEqual(pod.containers[0].env, [
-      { name: 'SUPERGATEWAY_TOKEN_DIR', value: '/var/lib/supergateway/oauth' },
+      { name: 'SUPERGATEWAY_OAUTH_DIR', value: '/var/lib/supergateway/oauth' },
     ])
     // A claim of one's own, or another volume: no claim made.
     const own = render(
@@ -543,7 +543,7 @@ test(
       { name: 'tokens', persistentVolumeClaim: { claimName: 'kept' } },
     )
     assert.deepEqual(ownPod.containers[0].env, [
-      { name: 'SUPERGATEWAY_TOKEN_DIR', value: '/data/oauth' },
+      { name: 'SUPERGATEWAY_OAUTH_DIR', value: '/data/oauth' },
     ])
     const nfs = { server: 'nfs.example.com', path: '/exports/gw' }
     const shared = render(

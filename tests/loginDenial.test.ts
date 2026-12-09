@@ -10,7 +10,8 @@ import {
 } from '../src/lib/loginDenial.js'
 import { upstreamFetch, type Fetch } from '../src/lib/upstreamFetch.js'
 import { errorResponse } from '../src/lib/bridgeResponses.js'
-import { openSseTransport } from '../src/gateways/sseUpstream.js'
+import { openSseTransport, Upstream } from '../src/gateways/sseUpstream.js'
+import type { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import type { EntryOAuth } from '../src/config/cliForEntry.js'
 import type { OAuthSettings } from '../src/config/oauthSettings.js'
 import type { JSONRPCRequest } from '@modelcontextprotocol/sdk/types.js'
@@ -157,7 +158,7 @@ test('with oauth set, OAuth is loaded when first needed, once', async () => {
       settings: {},
       problems: [],
       server: 'a',
-      tokenDir: '/nonexistent/never-used',
+      oauthDir: '/nonexistent/never-used',
     },
   })
   assert.notEqual(wrapped, send)
@@ -201,4 +202,125 @@ test('an SSE event stream that cannot open for another reason is not a denial', 
   await assert.rejects(transport.start())
   assert.equal(stream.denial, undefined)
   assert.equal(stream.opened, false)
+})
+
+test('the SSE bridge exits when its event stream closes, unless it was stopped', async () => {
+  const open = () => {
+    const logs: string[] = []
+    const exits: number[] = []
+    const opened = openSseTransport(
+      new URL('http://127.0.0.1:1/sse'),
+      {},
+      logger(logs),
+      (code) => void exits.push(code),
+      () => {},
+    )
+    return { ...opened, logs, exits }
+  }
+  const closed = open()
+  await closed.transport.close()
+  assert.deepEqual(closed.logs, ['SSE connection closed'])
+  assert.deepEqual(closed.exits, [1])
+  const stopped = open()
+  await stopped.stop()
+  assert.deepEqual(stopped.logs, [])
+  assert.deepEqual(stopped.exits, [])
+})
+
+// The upstream SSE server, in memory: it answers initialize, and refuses
+// whatever `refuse` says with a login denial; starting it fails with one
+// when `start` does.
+const sseUpstream = (
+  behave: {
+    start?: LoginDenialError
+    refuse?: (method: string) => boolean
+  } = {},
+) => {
+  const stream = { opened: false, within: 30_000, denial: behave.start }
+  const transport = {
+    onmessage: undefined as ((message: object) => void) | undefined,
+    onclose: undefined as (() => void) | undefined,
+    onerror: undefined as ((error: Error) => void) | undefined,
+    async start() {
+      if (behave.start) throw behave.start
+    },
+    async send(message: Record<string, any>) {
+      if (message.id === undefined) return
+      if (behave.refuse?.(message.method)) throw denial
+      queueMicrotask(() =>
+        transport.onmessage?.({
+          jsonrpc: '2.0',
+          id: message.id,
+          result:
+            message.method === 'initialize'
+              ? {
+                  protocolVersion: message.params.protocolVersion,
+                  capabilities: {},
+                  serverInfo: { name: 'up', version: '1' },
+                }
+              : {},
+        }),
+      )
+    },
+    async close() {
+      transport.onclose?.()
+    },
+  }
+  return new Upstream(
+    transport as unknown as SSEClientTransport,
+    stream,
+    new URL('http://up.example/sse'),
+    logger([]),
+  )
+}
+
+test("only the SSE bridge client's initialize says whether it can show an address", async () => {
+  const signal = new AbortController().signal
+  const codeOf = (request: Promise<unknown>) =>
+    request.then(
+      () => assert.fail('not refused'),
+      (error: McpError) => error.code,
+    )
+  const canShow = { elicitation: { url: {} } }
+  const asked = (capabilities: object) => ({
+    ...initialize(capabilities),
+    params: {
+      ...initialize(capabilities).params,
+      protocolVersion: '2025-06-18',
+    },
+  })
+  // Refused at the handshake: told as the initialize asked.
+  assert.equal(
+    await codeOf(
+      sseUpstream({ start: denial }).request(asked(canShow), signal),
+    ),
+    -32042,
+  )
+  // A first request that is no initialize says nothing of the client,
+  // whatever its params.
+  assert.equal(
+    await codeOf(
+      sseUpstream({ start: denial }).request(
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/list',
+          params: { capabilities: canShow },
+        },
+        signal,
+      ),
+    ),
+    LOGIN_REQUIRED,
+  )
+  // Refused later: still as the first initialize asked; another initialize
+  // after it changes nothing.
+  const later = sseUpstream({ refuse: (method) => method === 'tools/list' })
+  await later.request(asked(canShow), signal)
+  await later.request({ ...asked({}), id: 2 }, signal)
+  assert.equal(
+    await codeOf(
+      later.request({ jsonrpc: '2.0', id: 3, method: 'tools/list' }, signal),
+    ),
+    -32042,
+  )
 })

@@ -217,6 +217,7 @@ test('what a server answers to a registration is checked before it is kept', asy
     ['not json', 400, /\(status 400\)/],
     ['<html>registered</html>', 201, /\(status 201\)/],
     [{ client_id: 'half' }, 400, /\(status 400\)/],
+    [{ client_id: 'elsewhere' }, 300, /\(status 300\)/],
   ]
   for (const [body, status, message] of answers) {
     const { authServer, storage } = await setUp(t, {
@@ -251,20 +252,40 @@ test('what a server answers to a registration is checked before it is kept', asy
     message: `The authorization server ${keyed.authServer.issuer} registered supergateway to authenticate with private_key_jwt, which it cannot do. Register it by hand, and set clientId`,
   })
   // Odd fields are left out, not trusted.
-  const { authServer, storage } = await setUp(t, {
+  for (const secret of ['', 12345]) {
+    const { authServer, storage } = await setUp(t, {
+      registrationChange: (answer) => ({
+        body: {
+          ...answer,
+          client_secret: secret,
+          // Not said: left to the server's default.
+          token_endpoint_auth_method: undefined,
+          client_secret_expires_at: 'never',
+        },
+      }),
+    })
+    const client = await clientFor(authServer, {}, needs, storage)
+    assert.equal(client.clientSecret, undefined)
+    assert.equal(client.authMethod, undefined)
+  }
+})
+
+test('a registration whose secret lasts a minute more is still used', async (t) => {
+  const now = Math.ceil(Date.now() / 1000) * 1000
+  t.mock.method(Date, 'now', () => now)
+  const { as, authServer, storage } = await setUp(t, {
     registrationChange: (answer) => ({
       body: {
         ...answer,
-        client_secret: '',
-        // Not said: left to the server's default.
-        token_endpoint_auth_method: undefined,
-        client_secret_expires_at: 'never',
+        client_secret: 'sec',
+        token_endpoint_auth_method: 'client_secret_post',
+        client_secret_expires_at: (now + 60_000) / 1000,
       },
     }),
   })
-  const client = await clientFor(authServer, {}, needs, storage)
-  assert.equal(client.clientSecret, undefined)
-  assert.equal(client.authMethod, undefined)
+  const first = await clientFor(authServer, {}, needs, storage)
+  assert.deepEqual(await clientFor(authServer, {}, needs, storage), first)
+  assert.equal(registrations(as).length, 1)
 })
 
 test('a registration is kept whole, as the server answered it; one this version cannot use is made again, in memory only', async (t) => {
@@ -554,6 +575,19 @@ test('a server that registers nobody says what to do instead', async (t) => {
   })
 })
 
+test('a registration endpoint that cannot be reached is named', async (t) => {
+  const { authServer, storage } = await setUp(t)
+  const gone = {
+    ...authServer,
+    registrationEndpoint: new URL('http://127.0.0.1:1/register'),
+  }
+  await assert.rejects(clientFor(gone, {}, needs, storage), {
+    name: 'OAuthHttpError',
+    message:
+      /^Could not reach the registration endpoint at http:\/\/127\.0\.0\.1:1: /,
+  })
+})
+
 test('a registration the server forgot is forgotten here too, and only that one', async (t) => {
   const { as, authServer, storage } = await setUp(t)
   const first = await clientFor(authServer, {}, needs, storage)
@@ -606,6 +640,19 @@ test('a store that fails is heard; one another writer won is read again', async 
       fake(async () => {
         throw new Error('disk full')
       }, undefined),
+    ),
+    /disk full/,
+  )
+  // Nor is one another process wrote meanwhile used in its stead.
+  reads = 0
+  await assert.rejects(
+    clientFor(
+      authServer,
+      {},
+      needs,
+      fake(async () => {
+        throw new Error('disk full')
+      }, stored),
     ),
     /disk full/,
   )

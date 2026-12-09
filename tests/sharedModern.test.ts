@@ -248,9 +248,71 @@ test('the process output that is not a message is logged', () => {
   })
   process.owner.nonJson('garbage')
   process.owner.stderr('warning')
-  process.owner.failure('stdin', new Error('pipe'))
+  const pipe = new Error('pipe')
+  process.owner.failure('stdin', pipe)
   assert.equal(process.owner.output(), undefined)
-  assert.equal(lines.length, 3)
+  assert.deepEqual(lines, [
+    ['Child non-JSON: garbage'],
+    ['Child stderr: warning'],
+    ['Shared server process failure:', pipe],
+  ])
+})
+
+test("the process sees the gateway's own ids and progress tokens, counted up from one", async () => {
+  const { process, request } = setup()
+  const a = request()
+  const b = request()
+  await a.child.start()
+  await b.child.start()
+  await a.child.send(call(1, { progressToken: 'p' }) as never)
+  await b.child.send(call(1, { progressToken: 'p' }) as never)
+  assert.deepEqual(
+    process.written.map((m) => [m.id, m.params._meta.progressToken]),
+    [
+      ['sg:1', 'sg:p2'],
+      ['sg:3', 'sg:p4'],
+    ],
+  )
+  // Both in flight at once, each answered and told its own progress.
+  process.say({
+    jsonrpc: '2.0',
+    method: 'notifications/progress',
+    params: { progressToken: 'sg:p4', progress: 1 },
+  })
+  process.say({ jsonrpc: '2.0', id: 'sg:3', result: { for: 'b' } })
+  process.say({ jsonrpc: '2.0', id: 'sg:1', result: { for: 'a' } })
+  assert.deepEqual(
+    a.received.map((m) => m.result?.for),
+    ['a'],
+  )
+  assert.deepEqual(
+    b.received.map((m) => m.result?.for ?? m.method),
+    ['notifications/progress', 'b'],
+  )
+})
+
+test('what the process says with neither an id nor a method is for the one request in flight', async () => {
+  const { process, request } = setup()
+  const a = request()
+  await a.child.start()
+  await a.child.send(call(1) as never)
+  process.say({ jsonrpc: '2.0', result: {} })
+  assert.deepEqual(a.received, [{ jsonrpc: '2.0', result: {} }])
+})
+
+test('a request closed before it started never reaches the shared process', async () => {
+  let reached = 0
+  let released = 0
+  const child = new SharedModernChild(
+    () => {
+      reached++
+      throw new Error('not to be reached')
+    },
+    () => released++,
+  )
+  await child.close()
+  assert.equal(reached, 0)
+  assert.equal(released, 1)
 })
 
 test('a child with no listeners takes what reaches it quietly', async () => {

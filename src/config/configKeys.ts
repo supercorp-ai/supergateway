@@ -39,7 +39,7 @@ export const GATEWAY_READERS: Readers<GatewaySettings> = {
     oneOf(value, path, ['text', 'json'], fail) as GatewaySettings['logFormat'],
   exitWithProcess: (value, path, fail) => integer(value, path, fail, 2),
   healthEndpoint: paths,
-  tokenDir: text,
+  oauthDir: text,
 }
 
 // `apiKey` is a value saved for a later release, so it gets its own answer.

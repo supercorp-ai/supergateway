@@ -104,6 +104,19 @@ test(
       body: JSON.stringify(initialize()),
     })
     assert.equal(response.status, 200)
+    // cors: true is --cors alone: every origin.
+    assert.equal(
+      (
+        await fetch(url, {
+          method: 'OPTIONS',
+          headers: {
+            origin: 'https://app.example',
+            'access-control-request-method': 'POST',
+          },
+        })
+      ).headers.get('access-control-allow-origin'),
+      '*',
+    )
     assert.equal(
       await (await fetch(`http://127.0.0.1:${gateway.port}/healthz`)).text(),
       'ok',
@@ -328,6 +341,30 @@ test(
     )
     assert.match(one.lines.join('\n'), /No API key is set, so anyone/)
     assert.match(one.lines.join('\n'), /Neither --cors nor an API key is set/)
+    // In JSON, as its logs would be had they been on.
+    const json = recording()
+    await started(
+      t,
+      {
+        stdio: mockCommand,
+        outputTransport: 'ws',
+        port: 0,
+        host: '0.0.0.0',
+        logLevel: 'none',
+        logFormat: 'json',
+      },
+      { logger: json.logger },
+    )
+    const warned = json.lines.map(
+      (line) =>
+        JSON.parse(line.replace(/^error: /, '')) as Record<string, unknown>,
+    )
+    assert.equal(warned.length, 2, json.lines.join('\n'))
+    assert.deepEqual(
+      warned.map(({ level }) => level),
+      ['error', 'error'],
+    )
+    assert.match(String(warned[0].msg), /No API key is set, so anyone/)
   },
 )
 
@@ -382,6 +419,7 @@ test(
       parsed.some(
         (line) =>
           line.server === 'a' &&
+          line.level === 'info' &&
           line.msg === `SSE endpoint: ${gateway.servers[0].url}`,
       ),
       lines.join('\n'),
@@ -512,6 +550,95 @@ test('refuses what is not a flag, or not a value the flag takes', async () => {
     )
 })
 
+test('--jwtIssuer and --jwtAudience take a list, as the command line takes them repeated; one value is one string', async () => {
+  const base = {
+    stdio: 'x',
+    outputTransport: 'streamableHttp',
+    baseUrl: 'https://gw.example',
+  } as const
+  const issuers = ['https://a.example', 'https://b.example']
+  const listed = await configOf({
+    ...base,
+    jwtIssuer: issuers,
+    jwtAudience: ['x', 'y'],
+  })
+  assert.deepEqual(listed.mcpServers!.default.jwt, {
+    issuer: issuers,
+    audience: ['x', 'y'],
+  })
+  // The command line, each repeated: the same config.
+  const printed = spawn(
+    process.execPath,
+    [
+      'dist/index.js',
+      ...Object.entries(base).flatMap(([name, value]) => [`--${name}`, value]),
+      ...issuers.flatMap((issuer) => ['--jwtIssuer', issuer]),
+      ...['--jwtAudience', 'x', '--jwtAudience', 'y', '--printConfig'],
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  )
+  let stdout = ''
+  printed.stdout.on('data', (chunk) => (stdout += chunk))
+  await new Promise((resolve) => printed.on('exit', resolve))
+  assert.deepEqual(JSON.parse(stdout), listed)
+  // A list of one is that one value, as one given once is.
+  const one = { issuer: issuers[0], audience: 'x' }
+  for (const flags of [
+    { jwtIssuer: issuers[0], jwtAudience: 'x' },
+    { jwtIssuer: [issuers[0]], jwtAudience: ['x'] },
+  ])
+    assert.deepEqual(
+      (await configOf({ ...base, ...flags })).mcpServers!.default.jwt,
+      one,
+    )
+  // Refused as any list flag's values are.
+  for (const name of ['jwtIssuer', 'jwtAudience']) {
+    for (const value of [[], 1, ['a', 2], null])
+      await refused(
+        { ...base, [name]: value },
+        new RegExp(
+          `^--${name} must be a string or a non-empty array of strings$`,
+        ),
+      )
+    await refused(
+      { ...base, [name]: ['a', ''] },
+      new RegExp(`^--${name} can't be an empty string$`),
+    )
+  }
+})
+
+test(
+  'the oauthStorage option is refused: reserved for a later version; no other option is',
+  options,
+  async () => {
+    const flags = {
+      stdio: mockCommand,
+      outputTransport: 'sse',
+      ...local,
+    } as const
+    for (const oauthStorage of [{}, null, false]) {
+      const outcome = startSupergateway(flags, {
+        oauthStorage,
+      } as Parameters<typeof startSupergateway>[1])
+      outcome.then(
+        (gateway) => gateway.close(),
+        () => {},
+      )
+      await assert.rejects(outcome, {
+        message: 'oauthStorage is not supported in this version',
+      })
+    }
+    // Left out, or another name it does not know: started, as before.
+    for (const given of [{ oauthStorage: undefined }, { tokenStore: {} }]) {
+      const gateway = await startSupergateway(
+        flags,
+        given as Parameters<typeof startSupergateway>[1],
+      )
+      await gateway.close()
+    }
+  },
+)
+
 test('refuses what the command line refuses, before starting anything', async () => {
   await refused(
     {},
@@ -560,6 +687,19 @@ test('refuses what the command line refuses, before starting anything', async ()
       config: {
         port: 65536,
         mcpServers: { a: { ...mock, outputTransport: 'sse' } },
+      },
+    },
+    /^config: port: Expected a whole number from 0 to 65535$/,
+  )
+  // Beside a server on stdio too: another listens.
+  await refused(
+    {
+      config: {
+        port: 65536,
+        mcpServers: {
+          a: { ...mock, outputTransport: 'sse' },
+          r: { url: 'https://r.example/mcp', type: 'streamableHttp' },
+        },
       },
     },
     /^config: port: Expected a whole number from 0 to 65535$/,
@@ -703,6 +843,28 @@ test(
   },
 )
 
+test(
+  'without exitWithProcess no process is watched, and without host none is reported',
+  options,
+  async (t) => {
+    // A watcher's checks, run by hand: only setInterval is mocked.
+    t.mock.timers.enable({ apis: ['setInterval'] })
+    const { lines, logger } = recording()
+    const gateway = await startSupergateway(
+      { stdio: mockCommand, outputTransport: 'streamableHttp', port: 0 },
+      { logger },
+    )
+    t.mock.timers.tick(1000)
+    await gateway.close()
+    assert.ok(
+      !lines.some((line) => /Could not check process/.test(line)),
+      lines.join('\n'),
+    )
+    assert.ok(gateway.port! > 0)
+    assert.equal('host' in gateway, false)
+  },
+)
+
 test('configOf: the config the flags stand for, nothing redacted', async () => {
   assert.deepEqual(
     await configOf({
@@ -756,6 +918,24 @@ test('configOf: the config the flags stand for, nothing redacted', async () => {
           oauth2Bearer: 'inner',
         },
         b: { type: 'streamableHttp', url: 'http://h/mcp?key=s' },
+      },
+    },
+  )
+  // A switch set false is given as false: with --oauth=false the oauth
+  // fields given beside it sign in to nothing.
+  assert.deepEqual(
+    await configOf({
+      streamableHttp: 'https://r.example/mcp',
+      oauth: false,
+      oauthClientId: 'gw',
+    }),
+    {
+      mcpServers: {
+        default: {
+          type: 'streamableHttp',
+          url: 'https://r.example/mcp',
+          path: '/',
+        },
       },
     },
   )

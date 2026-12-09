@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
   defaultOAuthDir,
@@ -27,7 +27,7 @@ import {
   RACES,
   racing,
   recordId,
-  tokenDirOf,
+  oauthDirOf,
   type OAuthRecord,
 } from '../src/lib/oauthStorage.js'
 
@@ -97,17 +97,23 @@ test('tokens live in the user’s own config directory unless told otherwise', (
   assert.match(defaultOAuthDir(), /supergateway[\\/]oauth$/)
 })
 
-test('the token directory is the one configured, else SUPERGATEWAY_TOKEN_DIR, else the default', (t) => {
-  const was = process.env.SUPERGATEWAY_TOKEN_DIR
+test('the token directory is the one configured, else SUPERGATEWAY_OAUTH_DIR, else the default; never SUPERGATEWAY_TOKEN_DIR', (t) => {
+  const was = {
+    SUPERGATEWAY_OAUTH_DIR: process.env.SUPERGATEWAY_OAUTH_DIR,
+    SUPERGATEWAY_TOKEN_DIR: process.env.SUPERGATEWAY_TOKEN_DIR,
+  }
   t.after(() => {
-    if (was === undefined) delete process.env.SUPERGATEWAY_TOKEN_DIR
-    else process.env.SUPERGATEWAY_TOKEN_DIR = was
+    for (const [name, value] of Object.entries(was))
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
   })
-  process.env.SUPERGATEWAY_TOKEN_DIR = '/from-env'
-  assert.equal(tokenDirOf('/configured'), '/configured')
-  assert.equal(tokenDirOf(undefined), '/from-env')
-  delete process.env.SUPERGATEWAY_TOKEN_DIR
-  assert.equal(tokenDirOf(undefined), defaultOAuthDir())
+  // The old name: an unknown variable, read by nothing.
+  process.env.SUPERGATEWAY_TOKEN_DIR = '/old-name'
+  process.env.SUPERGATEWAY_OAUTH_DIR = '/from-env'
+  assert.equal(oauthDirOf('/configured'), '/configured')
+  assert.equal(oauthDirOf(undefined), '/from-env')
+  delete process.env.SUPERGATEWAY_OAUTH_DIR
+  assert.equal(oauthDirOf(undefined), defaultOAuthDir())
 })
 
 test('each write is the next generation, read back by the same record in any field order', async (t) => {
@@ -158,6 +164,12 @@ test('a writer killed part way leaves nothing in the next one’s way', async (t
   // Killed after writing generation 2's file, before putting it in place.
   const killed = `${baseOf(storage.dir)}.2.${'0'.repeat(8)}-0000-0000-0000-${'0'.repeat(12)}.tmp`
   writeFileSync(killed, '{"half')
+  // Never put in place, it is no generation: another process reads the
+  // record as it was.
+  assert.deepEqual(await new FileOAuthStorage(storage.dir).read(grant), {
+    value: tokens,
+    generation: 1,
+  })
   assert.equal(await storage.write(grant, { next: 1 }, 1), 2)
   assert.equal(await storage.write(grant, { next: 2 }, 2), 3)
   const own = `${baseOf(storage.dir).slice(storage.dir.length + 1)}.3.json`
@@ -529,9 +541,13 @@ test('the newest generations of only so many records are remembered', async (t) 
   assert.ok(known.has('r1'))
   assert.ok(!known.has('r2'))
   const removals = storage['removals'] as Map<string, number>
-  for (let i = 0; i < KNOWN_MOST; i++) removals.set(`x${i}`, Date.now())
+  for (let i = 0; i < KNOWN_MOST - 1; i++) removals.set(`x${i}`, Date.now())
   storage['forgotAt'] = Date.now()
+  // Up to the most, all are kept; past it, the oldest goes.
   await storage['forgetRemoved']('y', 1)
+  assert.equal(removals.size, KNOWN_MOST)
+  assert.ok(removals.has('x0'))
+  await storage['forgetRemoved']('z', 1)
   assert.equal(removals.size, KNOWN_MOST)
   assert.ok(!removals.has('x0'))
 })
@@ -582,6 +598,9 @@ test('this process’s removals are forgotten a day on by name, at most once a m
   await storage.write(pending('next'), {}, 0)
   await storage.remove(pending('next'), 1)
   assert.ok(!readdirSync(storage.dir).includes(removal))
+  // Nor kept in mind to be looked for again.
+  assert.ok(!removals.has(join(storage.dir, removal)))
+  assert.equal(removals.size, 2)
   // A recent one of this process's is not.
   assert.equal(readdirSync(storage.dir).length, 2)
   // Each write of a new record looked at the directory twice (to find it,
@@ -623,6 +642,87 @@ test('removals another process made are forgotten by a look at every file, at mo
     (name) => JSON.parse(readFileSync(join(dir, name), 'utf8')).key.state,
   )
   assert.deepEqual(left.sort(), ['second', 'third', big.key.state].sort())
+})
+
+test('removals are looked for again exactly a minute on, every file exactly an hour on, and a day on is a day on', async (t) => {
+  const dir = directory(t)
+  const storage = new FileOAuthStorage(dir)
+  const other = new FileOAuthStorage(dir)
+  const pending = (state: string): OAuthRecord => ({
+    kind: 'pending',
+    key: { state },
+  })
+  await storage.write(pending('first'), {}, 0)
+  await storage.remove(pending('first'), 1)
+  await other.write(pending('theirs'), {}, 0)
+  await other.remove(pending('theirs'), 1)
+  // Exactly the most a removal holds.
+  const most = join(dir, `pending-${'2'.repeat(32)}.1.json`)
+  const removal = {
+    format: 1,
+    kind: 'pending',
+    key: { state: '' },
+    generation: 1,
+    encryption: 'none',
+    removed: true,
+  }
+  removal.key.state = 'x'.repeat(REMOVAL_MOST - JSON.stringify(removal).length)
+  writeFileSync(most, JSON.stringify(removal))
+  assert.equal(statSync(most).size, REMOVAL_MOST)
+  // What a writer killed part way left.
+  const killed = join(
+    dir,
+    `pending-${'3'.repeat(32)}.1.${'0'.repeat(8)}-0000-0000-0000-${'0'.repeat(12)}.tmp`,
+  )
+  writeFileSync(killed, '{"half')
+  // In whole seconds, which every file system keeps exactly: all a day old
+  // to the millisecond, the one being written an hour.
+  const now = Math.floor(Date.now() / 2000) * 2000
+  for (const name of readdirSync(dir)) {
+    const at = (now - 24 * 3600_000) / 1000
+    utimesSync(join(dir, name), at, at)
+  }
+  utimesSync(killed, (now - 3600_000) / 1000, (now - 3600_000) / 1000)
+  const clock = t.mock.method(Date, 'now', () => now)
+  storage['forgotAt'] = now - 60_000
+  storage['sweptAt'] = now - 3600_000
+  await storage['forgetRemoved'](join(dir, 'pending-none'), 1)
+  clock.mock.restore()
+  // Forgotten: this process's, the other's, and the one of the most size.
+  // Left: the file a writer may still be writing.
+  assert.deepEqual(readdirSync(dir), [basename(killed)])
+})
+
+test('removing what is not there forgets no removal either', async (t) => {
+  const dir = directory(t)
+  const other = new FileOAuthStorage(dir)
+  const theirs: OAuthRecord = { kind: 'pending', key: { state: 'theirs' } }
+  await other.write(theirs, {}, 0)
+  await other.remove(theirs, 1)
+  const day = Date.now() / 1000 - 25 * 3600
+  for (const name of readdirSync(dir)) utimesSync(join(dir, name), day, day)
+  const storage = new FileOAuthStorage(dir)
+  await storage.remove(grant, 0)
+  assert.equal(readdirSync(dir).length, 1)
+  assert.equal((storage['removals'] as Map<string, number>).size, 0)
+})
+
+test('a write that fails for anything but a conflict leaves what this process knows of the record', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  await storage.write(grant, tokens, 0)
+  const file = recordFile(storage.dir)
+  const whole = readFileSync(file, 'utf8')
+  tamper(storage.dir, (stored) => ({ ...stored, kind: 'client' }))
+  await assert.rejects(storage.write(grant, tokens, 1), {
+    name: 'OAuthStorageError',
+  })
+  writeFileSync(file, whole)
+  // Still read by name, from the generation it knew.
+  const all = storage['all'].bind(storage)
+  let listed = 0
+  storage['all'] = () => (listed++, all())
+  assert.deepEqual(await storage.read(grant), { value: tokens, generation: 1 })
+  assert.equal(listed, 0)
 })
 
 test('a record with an empty key is a record too, and something that cannot be read is not listed', async (t) => {
@@ -829,7 +929,7 @@ test('a reader lists only the kinds it asks for: links and sign-ins beside grant
   )
 })
 
-// discard: a user's own `supergateway logout`, which must work on whatever
+// discard: a user's own `supergateway oauth logout`, which must work on whatever
 // the record holds.
 
 test('discarding removes a record, and its generations go on counting', async (t) => {

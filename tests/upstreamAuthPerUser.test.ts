@@ -1085,4 +1085,9 @@ test('an authorization server that does not take client documents: users’ clie
   const clientId = (await grantOf(setup, alice))?.clientId
   assert.ok(clientId && !clientId.startsWith('https://'), clientId)
   assert.equal(alice.auth.status().registration, 'dcr')
+  // Registered as what it is: a web page's client, not this machine's.
+  const registered = setup.as.requests.find((one) =>
+    one.path.endsWith('/register'),
+  )!
+  assert.equal(JSON.parse(registered.body).application_type, 'web')
 })

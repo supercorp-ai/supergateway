@@ -73,8 +73,9 @@ export function isLoginCommand(args: string[]): boolean {
 /**
  * Whether a command line is `supergateway oauth …`: the word first, then
  * `login …` or `logout …` as those take it (isLoginCommand); or nothing but
- * words, or only -h, which as the gateway's command line could only fail
- * (no --stdio, --sse or --streamableHttp), so they are told how to use it.
+ * words, which as the gateway's command line could only fail (no --stdio,
+ * --sse or --streamableHttp), so they are told how to use it; or only -h,
+ * which printed the gateway's help and now prints this command's.
  * Anything else (`oauth login --stdio …`, `oauth login --config f` with no
  * name, `login x` without `oauth`) is the gateway's command line as it
  * always was, the words stray arguments it warns about and ignores, so a

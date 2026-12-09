@@ -1131,7 +1131,7 @@ docker compose ps   # STATUS turns to "healthy"
 - **The check uses `node`**, which every image has; they have no `curl`, and the Debian ones no `wget`. The double quotes around the script matter: unquoted, YAML reads `r.ok ? 0 : 1` as a mapping.
 - **`--healthCheck server`** makes "healthy" mean the server starts and answers; while it can't, the endpoint answers `503` with the reason and the container turns `unhealthy`. Docker doesn't restart an unhealthy container. It shows in `docker compose ps`, and another service can wait for it with `depends_on: { mcp-fetch: { condition: service_healthy } }`. `restart: unless-stopped` restarts the gateway if it exits.
 - **The key** is read from the file at startup. To rotate it, add the new key on a line of its own, restart, move clients over, then remove the old one.
-- **OAuth sign-ins**, for a remote server with `oauth` in a [config file](#signing-in-to-remote-servers-oauth), survive `docker compose down` and new images with a named volume, `volumes: [supergateway-tokens:/var/lib/supergateway]` on the service and `supergateway-tokens: {}` under a top-level `volumes`. Sign in ahead of time with `docker compose run --rm mcp-fetch login <server> --config <file> --oauthLoginMethod paste`.
+- **OAuth sign-ins**, for a remote server with `oauth` in a [config file](#signing-in-to-remote-servers-oauth), survive `docker compose down` and new images with a named volume, `volumes: [supergateway-tokens:/var/lib/supergateway]` on the service and `supergateway-tokens: {}` under a top-level `volumes`. Sign in ahead of time with `docker compose run --rm mcp-fetch oauth login <server> --config <file> --oauthLoginMethod paste`.
 
 ### systemd
 

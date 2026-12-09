@@ -1,0 +1,90 @@
+[
+  {
+    "id": "src/config/jwtSettings.ts:237:7-237:31:ConditionalExpression:false",
+    "reason": "Number.isInteger is false for anything that is not a number, so a non-number clockSkew fails with the same message."
+  },
+  {
+    "id": "src/config/jwtSettings.ts:313:12-313:19:ArrayDeclaration:[]",
+    "reason": "The issuers listOf returns are only counted against more than one, and a single value's [] and [value] both pass that."
+  },
+  {
+    "id": "src/config/jwtSettings.ts:392:9-392:32:ConditionalExpression:true",
+    "reason": "ASYMMETRIC.includes() of a non-string is false, so a non-string algorithm falls through to the same refusal."
+  },
+  {
+    "id": "src/lib/browserGuard.ts:139:6-139:26:ConditionalExpression:true",
+    "reason": "With no Origin, origin is not 'null' and hostnameOf(undefined) is undefined, never the Host's name, so the request is not same-origin either way."
+  },
+  {
+    "id": "src/lib/connectPage.ts:1393:27-1393:29:StringLiteral:Stryker was here!",
+    "reason": "With no Cookie header the placeholder has no '=' and no sg-connect- name, so no sign-in is read, as with ''."
+  },
+  {
+    "id": "src/lib/connectPage.ts:1469:26-1469:28:StringLiteral:Stryker was here!",
+    "reason": "With no Cookie header the placeholder is never 'sg-other-account=1', so no other account is chosen, as with ''."
+  },
+  {
+    "id": "src/lib/connectPage.ts:278:11-278:42:EqualityOperator:<=",
+    "reason": "Only links that expire in the same millisecond compare equal; either of them is the oldest, so dropping the other one of a tie is just as right."
+  },
+  {
+    "id": "src/lib/connectPage.ts:442:42-442:44:StringLiteral:Stryker was here!",
+    "reason": "A missing state's fallback is looked up as a sign-in id, which must be 43 base64url characters: neither '' nor the placeholder is one, so no sign-in is found either way."
+  },
+  {
+    "id": "src/lib/connectPage.ts:443:49-443:57:StringLiteral:empty",
+    "reason": "found() reads the sign-in record for any kind but 'link', so a kind of '' reads the same record as 'signin'."
+  },
+  {
+    "id": "src/lib/connectPage.ts:627:52-627:54:StringLiteral:Stryker was here!",
+    "reason": "A missing state's fallback is compared with sign-ins' states, which are never '' nor the placeholder, so no sign-in matches either way."
+  },
+  {
+    "id": "src/lib/connectPage.ts:634:50-634:58:StringLiteral:empty",
+    "reason": "found() reads the sign-in record for any kind but 'link', so a kind of '' reads the same record as 'signin'."
+  },
+  {
+    "id": "src/lib/connectPage.ts:667:38-667:46:StringLiteral:empty",
+    "reason": "found() reads the sign-in record for any kind but 'link', so a kind of '' reads the same record as 'signin'."
+  },
+  {
+    "id": "src/lib/connectPage.ts:786:26-786:35:EqualityOperator:<",
+    "reason": "With exactly 0 ms left the mutant naps 0 ms and reads once more before giving up, which is the same as the clock having read a millisecond earlier."
+  },
+  {
+    "id": "src/lib/inboundAuth.ts:151:7-151:20:ConditionalExpression:false",
+    "reason": "new URL() of a missing or empty baseUrl throws, which the catch right after turns into the same undefined."
+  },
+  {
+    "id": "src/lib/inboundAuth.ts:354:9-354:23:ConditionalExpression:true",
+    "reason": "acceptsApiKey([]) has no key to match, so with no keys every request is unmatched either way."
+  },
+  {
+    "id": "src/lib/inboundAuth.ts:372:45-372:58:ObjectLiteral:{}",
+    "reason": "Nothing reads the key verdict's field: an API key's verdict is told apart only by having neither a refusal nor an auth."
+  },
+  {
+    "id": "src/lib/inboundAuth.ts:384:9-384:26:ConditionalExpression:true",
+    "reason": "A refusal kept as authenticated has no auth and no expiry, so authOf and onExpiry read undefined either way, and a refused request reaches no route."
+  },
+  {
+    "id": "src/lib/jwtVerifier.ts:174:7-174:37:ConditionalExpression:false",
+    "reason": "A header alg that is not a string is never among the configured algorithm names, so includes() refuses it with the same reason."
+  },
+  {
+    "id": "src/lib/jwtVerifier.ts:222:68-222:70:ArrayDeclaration:[\"Stryker was here\"]",
+    "reason": "An aud that is neither a string nor a list names no configured audience either way, so the token is refused the same."
+  },
+  {
+    "id": "src/lib/jwtVerifier.ts:286:7-286:32:ConditionalExpression:true",
+    "reason": "undefined compared with a number is false, so a token without iat passes either way."
+  },
+  {
+    "id": "src/lib/jwtVerifier.ts:350:17-350:65:Regex:^([!#$%&'*+.^_`|~0-9A-Za-z-]+)(?:[ \\t](.*))?$",
+    "reason": "The token is trimmed after the match, so one or several spaces after the scheme give the same token."
+  },
+  {
+    "id": "src/lib/jwtVerifier.ts:351:22-351:24:StringLiteral:Stryker was here!",
+    "reason": "With no Authorization header the placeholder's scheme is not Bearer, so there is no token, as with ''."
+  }
+]

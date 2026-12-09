@@ -348,7 +348,8 @@ test('algorithms: asymmetric only; none and shared secrets are refused by name',
       refused(onEntry({ issuer, algorithms: value })),
       /jwt\.algorithms: Expected a non-empty list of algorithms, such as \["RS256"\]/,
     )
-  for (const value of ['rs256', 'RSA-OAEP', 1, 'NONE'])
+  // Named a shared secret only where its name begins so, and is a name.
+  for (const value of ['rs256', 'RSA-OAEP', 1, 'NONE', 'XHS256', ['HS256']])
     assert.match(
       refused(onEntry({ issuer, algorithms: [value] })),
       /jwt\.algorithms\[0\]: Expected one of "RS256", .*"Ed25519"/,

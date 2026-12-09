@@ -172,6 +172,12 @@ test('a valid token passes, as its user, with its scopes and client', async (t) 
     assert.ok('auth' in (await setup.verifier.verify(bearer(token))))
   assert.equal(setup.as.jwksFetches, 1)
   assert.deepEqual(setup.lines, [])
+  // A token that names no scopes has none.
+  const unscoped = await setup.verifier.verify(
+    bearer(await setup.as.mint({ scope: undefined })),
+  )
+  assert.ok('auth' in unscoped)
+  assert.deepEqual(unscoped.auth.scopes, [])
 })
 
 test('the same user has the same id from any token; another user, or issuer, another', async (t) => {
@@ -459,6 +465,8 @@ test('an ID token is refused, said outright or by what only it carries', async (
   await accessToken({ typ: 'JWT' }, { typ: 'DPoP', nonce: 'n' })
   await accessToken({ typ: 'JWT' }, { typ: 'dpop', at_hash: 'h' })
   await accessToken({ typ: 'application/at+jwt' }, { nonce: 'n' })
+  // "application/" only where the type begins.
+  await idToken({ typ: 'aapplication/t+jwt' }, { nonce: 'n' })
   await accessToken({}, { token_use: 'access', nonce: 'n' })
   // Real providers' access tokens, as each documents them. Entra v2: header
   // JWT, and `aud` the API's client id, as an ID token's is.
@@ -552,6 +560,9 @@ test('times: expired, not yet valid, issued in the future, each within the skew'
   )
   assert.ok(await passes({ iat: now + skew - 1 }))
   assert.ok(await passes({ iat: undefined }))
+  // Issued exactly as far ahead as the skew allows: taken.
+  setup.at.now = now * 1000
+  assert.ok(await passes({ iat: now + skew }))
   // Not a number.
   assert.deepEqual(
     await refusal(setup, bearer(await setup.as.mint({ exp: 'soon' }))),
@@ -615,6 +626,13 @@ test('a token signed by a key other than the one it names does not verify', asyn
     await refusal(setup, bearer(token)),
     invalid('the token signature does not verify'),
   )
+  // Its key is known: no reason to fetch the keys again, however long on.
+  setup.at.now += KEYS_COOLDOWN
+  assert.deepEqual(
+    await refusal(setup, bearer(token)),
+    invalid('the token signature does not verify'),
+  )
+  assert.equal(setup.as.jwksFetches, 1)
   // A changed payload under a good signature, the same.
   const [h, , s] = (await setup.as.mint()).split('.')
   const forged = `${h}.${b64({
@@ -1048,6 +1066,11 @@ test('the client: client_id, else azp, else none', async (t) => {
   assert.equal(await clientOf({ client_id: 'c', azp: 'z' }), 'c')
   assert.equal(await clientOf({ client_id: undefined, azp: 'z' }), 'z')
   assert.equal(await clientOf({ client_id: undefined }), undefined)
+  // Not named at all, as the hooks see it.
+  const none = await setup.verifier.verify(
+    bearer(await setup.as.mint({ client_id: undefined })),
+  )
+  assert.ok('auth' in none && !('clientId' in none.auth))
   assert.equal(await clientOf({ client_id: 7, azp: 'z' }), 'z')
 })
 

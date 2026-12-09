@@ -375,8 +375,6 @@ export class ConnectPage {
       return unplaced(404, EXPIRED)
     }
     this.uncount(site.storage, 'link', id)
-    const key = `${site.server}\0${principal}`
-    if (this.live.get(key)?.id === id) this.live.delete(key)
     // As the issuer names itself in the user's tokens: one "jwt" accepts.
     const issuer = value.principal.issuer
     const proving = { nonce: random(), codeVerifier: random() }
@@ -469,8 +467,7 @@ export class ConnectPage {
         sameIssuer(one, value.principal.issuer),
       )
       if (issuer === undefined)
-        throw new IdentityError(
-          'failed',
+        throw new Error(
           `${value.principal.issuer} is no longer an issuer the server's "jwt" takes`,
         )
       request = await this.identityRequest(
@@ -1419,7 +1416,8 @@ const sameCookie = (value: string, hash: string) =>
   timingSafeEqual(digest(value), Buffer.from(hash, 'hex'))
 
 const cookieAttributes = (site: ConnectSite) => [
-  `Path=${new URL(site.base).pathname.replace(/\/+$/, '')}${CONNECT_PATH}`,
+  // The page's path as a browser has it, dot segments resolved.
+  `Path=${new URL(`${site.base}${CONNECT_PATH}`).pathname}`,
   'HttpOnly',
   'SameSite=Lax',
   ...(new URL(site.base).protocol === 'https:' ? ['Secure'] : []),

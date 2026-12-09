@@ -114,6 +114,29 @@ test('a user whose login runs here is kept, idle or not, past the cap', () => {
   assert.deepEqual(views.viewsOf(server).length, 1)
 })
 
+test('past the cap, the least recent that can go goes, past one that can’t', () => {
+  let now = 0
+  const views = new UserViews({ idle: 1e9, kept: 2 }, () => now++)
+  views.of(
+    'alice',
+    server,
+    () => ({}),
+    () => true,
+  )
+  views.of('bob', server, () => ({}))
+  const carol = views.of('carol', server, () => ({}))
+  // Alice's login keeps her: Bob, the next least recent, goes.
+  assert.equal(views.size, 2)
+  assert.deepEqual(views.viewsOf(server).length, 2)
+  assert.equal(
+    views.of('carol', server, () => ({})),
+    carol,
+  )
+  let made = false
+  views.of('bob', server, () => ((made = true), {}))
+  assert.equal(made, true)
+})
+
 test('the process’s views can be kept with other limits, then put back', () => {
   let now = 0
   const restore = keepUserViews({ idle: 10, kept: 5 }, () => now)

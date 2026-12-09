@@ -80,6 +80,14 @@
     "reason": "The library reads no positional arguments, so a stray one is never used."
   },
   {
+    "id": "src/gateways/stdioToStatefulStreamableHttp.ts:112:58-112:72:StringLiteral:empty",
+    "reason": "The label reaches only a remote server's error lines, and a health probe's logger drops every error, so nothing logged or answered changes."
+  },
+  {
+    "id": "src/gateways/stdioToStatelessStreamableHttp.ts:115:58-115:72:StringLiteral:empty",
+    "reason": "The label reaches only a remote server's error lines, and a health probe's logger drops every error, so nothing logged or answered changes."
+  },
+  {
     "id": "src/invocation.ts:200:9-200:18:ConditionalExpression:true",
     "reason": "An oauth value of undefined is read as absent, and unknown arguments are read only from the top command line."
   },
@@ -94,6 +102,10 @@
   {
     "id": "src/lib/browserGuard.ts:139:6-139:26:ConditionalExpression:true",
     "reason": "With no Origin, origin is not 'null' and hostnameOf(undefined) is undefined, never the Host's name, so the request is not same-origin either way."
+  },
+  {
+    "id": "src/lib/combinedSpeaksModern.ts:78:54-78:58:BooleanLiteral:false",
+    "reason": "A placeholder: `ask.speaks` is replaced on the next line, before it is stored or returned."
   },
   {
     "id": "src/lib/connectPage.ts:1393:27-1393:29:StringLiteral:Stryker was here!",
@@ -190,6 +202,10 @@
   {
     "id": "src/lib/inboundAuth.ts:384:9-384:26:ConditionalExpression:true",
     "reason": "A refusal kept as authenticated has no auth and no expiry, so authOf and onExpiry read undefined either way, and a refused request reaches no route."
+  },
+  {
+    "id": "src/lib/jsonLogger.ts:83:9-83:29:ConditionalExpression:false",
+    "reason": "JSON.stringify leaves out a `server` key whose value is undefined, so the line written is the same."
   },
   {
     "id": "src/lib/jwtVerifier.ts:174:7-174:37:ConditionalExpression:false",
@@ -340,6 +356,10 @@
     "reason": "Only RSA keys have a modulus length, and undefined < 2048 is false, so other keys pass either way."
   },
   {
+    "id": "src/lib/peer.ts:104:16-104:20:BooleanLiteral:false",
+    "reason": "Once the timer has fired, `timer` stays set, so asked() returns before reading `done`, and answered() sets `done` itself."
+  },
+  {
     "id": "src/lib/processPool.ts:219:12-219:29:ConditionalExpression:true",
     "reason": "With no cap, a count compared with >= undefined is false, so dropping the max !== undefined check gives the same answer."
   },
@@ -398,6 +418,18 @@
   {
     "id": "src/lib/processSupply.ts:485:41-485:49:StringLiteral:empty",
     "reason": "The key only tells kept 2026-07-28 processes from legacy ones, whose keys are a handshake's JSON or undefined, never '' or 'modern'."
+  },
+  {
+    "id": "src/lib/remoteSpeaksModern.ts:36:54-36:58:BooleanLiteral:false",
+    "reason": "A placeholder: `ask.speaks` is replaced on the next line, before it is stored or returned."
+  },
+  {
+    "id": "src/lib/requestTimeout.ts:67:32-67:56:ConditionalExpression:false",
+    "reason": "Only messages with an id are ever timed, so no timer or expired entry has an undefined id, and a message with neither a method nor an id passes either way."
+  },
+  {
+    "id": "src/lib/serve.ts:209:24-209:53:MethodExpression:removed",
+    "reason": "Every mount's first metadata path is already in `named`, so the loop skips it whether or not it is sliced off."
   },
   {
     "id": "src/lib/sharedProcess.ts:286:7-286:44:EqualityOperator:<=",

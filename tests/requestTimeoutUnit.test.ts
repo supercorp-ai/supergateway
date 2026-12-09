@@ -202,3 +202,47 @@ test('a 2026-07-28 request past its time is cancelled and answered with an error
   await timedFailing.send(call(5) as never)
   await delay(25)
 })
+
+test("a server's request under the id of a client's request in flight is passed on, and leaves that request's clock alone", (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const server = fakeStart()
+  const client = ownerOf()
+  const peer = timedPeer(server.start, 20)(client.owner)
+  peer.write(call(1))
+  const asks = { jsonrpc: '2.0', id: 1, method: 'sampling/createMessage' }
+  server.say(asks)
+  t.mock.timers.tick(20)
+  // The client's request still timed out; the server asking again after it
+  // is passed on as well.
+  server.say(asks)
+  assert.deepEqual(
+    client.received.map((m) => m.method ?? m.error?.code),
+    ['sampling/createMessage', TIMED_OUT, 'sampling/createMessage'],
+  )
+})
+
+test('a 2026-07-28 request closed, by the server or the gateway, before its time is never timed out', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  // Closed from the server's side.
+  const ended = fakeChild()
+  const byServer = new TimedModernChild(ended.child, 20)
+  const fromServer: Message[] = []
+  byServer.onmessage = (message) => fromServer.push(message)
+  await byServer.send(call(1) as never)
+  ended.child.onclose!()
+  // Closed by the gateway, with a child that says nothing of it.
+  const silent = fakeChild()
+  silent.child.close = async () => {}
+  const byGateway = new TimedModernChild(silent.child, 20)
+  const fromGateway: Message[] = []
+  byGateway.onmessage = (message) => fromGateway.push(message)
+  await byGateway.send(call(2) as never)
+  await byGateway.close()
+  t.mock.timers.tick(20)
+  assert.deepEqual(fromServer, [])
+  assert.deepEqual(fromGateway, [])
+  assert.deepEqual(
+    [...ended.sent, ...silent.sent].map((m) => m.method),
+    ['tools/call', 'tools/call'],
+  )
+})

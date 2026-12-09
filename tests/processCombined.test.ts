@@ -33,7 +33,7 @@ async function gateway(t: TestContext, servers: object) {
   )
   const launched = launchGateway(t, ['--config', file])
   await launched.ready()
-  return `http://127.0.0.1:${port}`
+  return { base: `http://127.0.0.1:${port}`, launched }
 }
 
 const server = (dir: string, extra: object = {}) => ({
@@ -86,7 +86,7 @@ test(
   async (t) => {
     const shared = pidDirectory(t)
     const plain = pidDirectory(t)
-    const base = await gateway(t, {
+    const { base } = await gateway(t, {
       c: {
         outputTransport: 'streamableHttp',
         stateful: true,
@@ -113,7 +113,7 @@ test(
     // call): with processes kept, three requests start fewer than without.
     const started = async (sharing: 'sequential' | 'none') => {
       const dir = pidDirectory(t)
-      const base = await gateway(t, {
+      const { base } = await gateway(t, {
         c: {
           outputTransport: 'streamableHttp',
           mcpServers: { kept: server(dir, { processSharing: sharing }) },
@@ -136,7 +136,7 @@ test(
   '2026-07-28: past the cap and the queue, a request is refused with 503',
   options,
   async (t) => {
-    const base = await gateway(t, {
+    const { base, launched } = await gateway(t, {
       s: server(pidDirectory(t), {
         outputTransport: 'streamableHttp',
         maxProcesses: 1,
@@ -176,5 +176,16 @@ test(
     assert.equal(response.status, 503)
     assert.ok(response.headers.get('retry-after'))
     assert.match(text, /every server process is busy and 0 requests/)
+    // Refused and nothing more: the gateway goes on, and once the first
+    // request has left, serves the next.
+    abort.abort()
+    let next: Awaited<ReturnType<typeof modern>> | undefined
+    for (let id = 3; id < 3 + 40; id++) {
+      next = await modern(`${base}/s/mcp`, id)
+      if (next.response.status === 200) break
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    assert.equal(next!.response.status, 200, next!.text)
+    assert.doesNotMatch(launched.errors(), /ERR_HTTP_HEADERS_SENT/)
   },
 )

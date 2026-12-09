@@ -158,6 +158,23 @@ test('a server that refuses initialize is unhealthy, with its error', async () =
       reason: 'the server refused: no',
     })
   }
+  // A server that signs in each user, asking for one: it is up.
+  const perUser = fakePeer()
+  const up = probeServer(perUser.start)
+  perUser.owner().message(
+    {
+      jsonrpc: '2.0',
+      id: 'supergateway-health-initialize',
+      error: {
+        code: -31401,
+        message: 'no user',
+        data: { supergateway: { reason: 'userRequired' } },
+      },
+    },
+    '',
+  )
+  assert.deepEqual(await up, { ok: true })
+  assert.equal(perUser.stops(), 1)
 })
 
 test('a server that exits is unhealthy, and only the first reason counts', async () => {
@@ -247,7 +264,14 @@ test('an answer stands for the interval, and one probe runs at a time', async ()
     info: (line: string) => logs.push(`info ${line}`),
     error: (line: string) => logs.push(`error ${line}`),
   }
-  const health = new ServerHealth(probe, logger, 5000, () => now)
+  const changes: unknown[] = []
+  const health = new ServerHealth(
+    probe,
+    logger,
+    5000,
+    () => now,
+    (change) => changes.push(change),
+  )
 
   const first = health.check()
   const second = health.check()
@@ -280,6 +304,12 @@ test('an answer stands for the interval, and one probe runs at a time', async ()
   assert.deepEqual(logs, [
     'error Health check: the server is unhealthy: down',
     'info Health check: the server is healthy again',
+  ])
+  // Told the same way: the first finding, then each change.
+  assert.deepEqual(changes, [
+    { healthy: true },
+    { healthy: false, error: 'down' },
+    { healthy: true },
   ])
 })
 

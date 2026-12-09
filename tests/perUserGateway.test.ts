@@ -1181,6 +1181,41 @@ test(
 )
 
 test(
+  '2026-07-28, servers combined: one user’s answer to whether they speak it is not another’s',
+  options,
+  async (t) => {
+    // A server of the version before only: as Alice, signed in, it says it
+    // does not speak 2026-07-28.
+    const setup = await setUp(t, (mcp) => ({
+      path: '/',
+      outputTransport: 'streamableHttp',
+      mcpServers: {
+        up: {
+          url: `${mcp.origin}/mcp`,
+          type: 'streamableHttp',
+          oauth: { tokenSharing: 'user' },
+        },
+      },
+    }))
+    const alice = await setup.tokenOf('alice')
+    const bob = await setup.tokenOf('bob')
+    assert.ok((await whoami(setup, 'stateless', alice)).error)
+    await setup.browser('alice').connect(setup.logins[0].url)
+    const hers = await modern(setup, alice, 'whoami')
+    assert.equal(hers.status, 400, JSON.stringify(hers))
+    assert.match(hers.message.error.message, /Unsupported protocol version/)
+    // Bob, with no grant, cannot be asked yet: taken to speak it, he is
+    // sent his own link.
+    const his = await modern(setup, bob, 'whoami')
+    assert.equal(linkOf(his.message), setup.logins.at(-1)!.url)
+    assert.equal(
+      setup.logins.at(-1)!.principal,
+      principalOf(setup.idp.issuer, 'bob'),
+    )
+  },
+)
+
+test(
   'a client registered in advance at the users’ issuer is used, and its secret is never shown',
   options,
   async (t) => {

@@ -242,7 +242,6 @@ export class JwtVerifier {
       }
       try {
         url = await known.found
-        this.told.delete(issuer)
       } catch (error) {
         const failure = (error as Error).message
         // Said once until it changes: not per request.

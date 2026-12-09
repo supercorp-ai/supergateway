@@ -227,6 +227,29 @@ test(
 )
 
 test(
+  'a server that stops the start is named in what is said',
+  options,
+  async (t) => {
+    const file = writeConfig(t, {
+      mcpServers: {
+        a: { ...mock, outputTransport: 'sse', path: '/a' },
+        // Its tokens' audience can't be known: no baseUrl, no resource.
+        b: {
+          ...mock,
+          outputTransport: 'sse',
+          path: '/b',
+          jwt: { issuer: 'https://idp.example' },
+        },
+      },
+    })
+    const result = await outcome(launchGateway(t, ['--config', file]))
+    assert.equal(result.code, 1, result.stderr)
+    // On Node 18 it is that "jwt" needs a later Node: named all the same.
+    assert.match(result.stderr, /^\[supergateway\] \[b\] Error: "jwt" needs /m)
+  },
+)
+
+test(
   '--checkConfig rejects a port above 65535 that a server listens on',
   options,
   async (t) => {

@@ -974,11 +974,35 @@ test(
       }),
       /\/\.supergateway\/mcp is where the gateway's connect page is/,
     )
+    // Any of a server's paths: SSE's messages too.
+    await assert.rejects(
+      refused({
+        jwt: { issuer: idp.issuer },
+        mcpServers: {
+          a: {
+            ...remote,
+            outputTransport: 'sse',
+            path: '/',
+            messagePath: '/.supergateway/message',
+          },
+        },
+      }),
+      /\/\.supergateway\/message is where the gateway's connect page is/,
+    )
     // Without jwt, no page: the same paths start.
     const without = await start({
       mcpServers: { a: remote, b: { ...local, path: '/.supergateway' } },
     })
     await without.close()
+    // With jwt but no server that signs in each user, no page either.
+    const shared = await start({
+      jwt: { issuer: idp.issuer },
+      mcpServers: {
+        a: { ...remote, oauth: { tokenSharing: 'shared' } },
+        b: { ...local, path: '/.supergateway' },
+      },
+    })
+    await shared.close()
   },
 )
 

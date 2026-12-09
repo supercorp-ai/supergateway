@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { authServerAt, discover } from '../src/lib/oauthDiscovery.js'
+import { authServerAt, covers, discover } from '../src/lib/oauthDiscovery.js'
 import { OAuthBusyError, OAuthHttpError } from '../src/lib/oauthHttp.js'
 import {
   startOAuthServer,
@@ -118,6 +118,10 @@ test('a server with no resource metadata is its own authorization server, as bef
     `${bare.origin}/register`,
   )
   assert.deepEqual(guessed.authServer.codeChallengeMethods, ['S256'])
+  // Nothing is known of it beyond that: a login without `iss` is taken, and
+  // no metadata document is offered as the client.
+  assert.equal(guessed.authServer.sendsIssuer, false)
+  assert.equal(guessed.authServer.acceptsClientUrl, false)
 })
 
 test('a guessed address that sends the gateway to another site is passed over; one it was pointed to is an error', async (t) => {
@@ -503,6 +507,16 @@ test('metadata for the server’s origin, or a path above it, covers it, and nam
       )
     else await assert.rejects(found, /is for the resource/, named)
   }
+})
+
+test('a resource covers only the paths below it, never one it merely ends', () => {
+  for (const [named, expected, ok] of [
+    ['https://mcp.example/mcp', 'https://mcp.example/mcp/tools', true],
+    ['https://mcp.example/a/', 'https://mcp.example/a/b/c', true],
+    ['https://mcp.example/mcp', 'https://mcp.example/tenant/mcp', false],
+    ['https://mcp.example/b/c', 'https://mcp.example/a/b/c', false],
+  ] as const)
+    assert.equal(covers(named, expected), ok, `${named} ${expected}`)
 })
 
 test('an issuer that differs only by a trailing slash is the same, and the metadata’s own spelling is kept', async (t) => {

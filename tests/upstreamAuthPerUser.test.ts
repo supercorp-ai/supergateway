@@ -1,6 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { getEventListeners } from 'node:events'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import {
@@ -30,6 +31,7 @@ import { remoteFor, remoteLogin } from '../src/lib/redirects.js'
 import type { RemoteServer } from '../src/lib/upstreamPeer.js'
 import { startOAuthServer, type OAuthServer } from './helpers/oauth-server.js'
 import { Browser } from './helpers/browser.js'
+import { pendingTimers } from './helpers/own-timers.js'
 
 // A wait that never ends fails the test, rather than hang the run.
 const WAITS = { timeout: 30_000 }
@@ -544,6 +546,30 @@ test('a link opened once the user is signed in (in another process) says so', as
   assert.equal(await whoami(here), 'alice@up')
 })
 
+test('a login started from the page in a view no request asked through says no reason', async (t) => {
+  const setup = await setUp(t)
+  const asked = setup.userOf('alice')
+  const link = (await denialOf(asked.fetch(BASE))).url!
+  // The latest view of her, which no request of hers went through.
+  const fresh = setup.userOf('alice')
+  const browser = setup.browser('alice')
+  const posted = await browser.request(link, {
+    method: 'POST',
+    headers: { origin: BASE },
+  })
+  const atIssuer = await browser.request(posted.headers.get('location')!)
+  const proven = await browser.request(atIssuer.headers.get('location')!)
+  const status = fresh.auth.status()
+  assert.deepEqual(status, {
+    state: 'loginRequired',
+    resource: setup.as.resource,
+    url: fresh.auth['running']!.prompt!.url,
+  })
+  const done = await browser.follow(proven.headers.get('location')!)
+  assert.equal(done.response.status, 200, done.body)
+  assert.equal(await whoami(fresh), 'alice@up')
+})
+
 test('a login another process holds: the page says so; one it completes, connected', async (t) => {
   const setup = await setUp(t)
   const alice = setup.userOf('alice')
@@ -798,12 +824,13 @@ test(
     const end = Date.now() + 1500
     underWayElsewhere(setup, alice, () => end)
     // A request that could be given up on, and is not.
-    const denial = await denialOf(
-      alice.fetch(BASE, { signal: new AbortController().signal }),
-    )
+    const { signal } = new AbortController()
+    const denial = await denialOf(alice.fetch(BASE, { signal }))
     assert.equal(denial.reason, 'loginRequired')
     assert.ok(Date.now() >= end)
     assert.match(denial.url!, /\/\.supergateway\/login\//)
+    // Each look's wait stopped listening for it as it ended.
+    assert.equal(getEventListeners(signal, 'abort').length, 0)
   },
 )
 
@@ -848,17 +875,91 @@ test(
 )
 
 test(
+  'a login in another process that brings a grant while it is still under way: the request is sent with it at once',
+  WAITS,
+  async (t) => {
+    const setup = await setUp(t)
+    // Waited for much longer than the grant takes to come.
+    const alice = setup.userOf('alice', { loginWait: 20_000 })
+    // Never said to have ended: only the grant tells.
+    underWayElsewhere(setup, alice, () => Date.now() + 60_000)
+    const asked = alice.fetch(BASE)
+    await waiting(alice)
+    const token = 'at-from-elsewhere'
+    setup.as.valid.add(token)
+    setup.as.subjects.set(token, 'alice@up')
+    await setup.storage.write(
+      alice.record,
+      {
+        clientId: 'gw',
+        tokenType: 'Bearer',
+        accessToken: token,
+        issuedAt: Date.now(),
+        loggedInAt: Date.now(),
+        expiresAt: Date.now() + 3_600_000,
+      } satisfies GrantValue,
+      0,
+    )
+    const started = Date.now()
+    assert.equal(await (await asked).text(), 'alice@up')
+    // Seen at a look, well before loginWait.
+    assert.ok(Date.now() - started < 15_000)
+  },
+)
+
+test(
+  'a grant that is no new login is not what a login in another process brings: the request waits on',
+  WAITS,
+  async (t) => {
+    const setup = await setUp(t)
+    const alice = setup.userOf('alice', { loginWait: 2000 })
+    await setup
+      .browser('alice')
+      .connect((await denialOf(alice.fetch(BASE))).url!)
+    // Her token, good, but short of the scope the server now wants.
+    const fetch = alice.auth.wrap(
+      async () =>
+        new Response('no', {
+          status: 403,
+          headers: {
+            'www-authenticate':
+              'Bearer error="insufficient_scope", scope="admin"',
+          },
+        }),
+    )
+    underWayElsewhere(setup, alice, () => Date.now() + 60_000)
+    const before = (await grantOf(setup, alice))!
+    const denial = await denialOf(fetch(BASE))
+    assert.equal(denial.reason, 'loginRequired')
+    assert.equal(denial.code, 'scopeRequired')
+    assert.deepEqual(await grantOf(setup, alice), before)
+  },
+)
+
+test(
   'a request given up on while it waits for a login in another process stops waiting',
   WAITS,
   async (t) => {
     const setup = await setUp(t)
     const alice = setup.userOf('alice')
     underWayElsewhere(setup, alice, () => Date.now() + 20_000)
+    const pending = pendingTimers(t, /src[\\/]lib[\\/]upstreamAuth\./)
     const given = new AbortController()
     const asked = alice.fetch(BASE, { signal: given.signal })
     await waiting(alice)
+    // Until its wait between looks listens for the request being given up.
+    for (
+      let i = 0;
+      i < 1000 && !getEventListeners(given.signal, 'abort').length;
+      i++
+    )
+      await delay(10)
+    assert.equal(getEventListeners(given.signal, 'abort').length, 1)
+    assert.equal(pending.size, 1)
     given.abort(new Error('client went away'))
     await assert.rejects(asked, /client went away/)
+    // Its wait is let go of at once.
+    assert.equal(pending.size, 0)
     // Given up on before it waits.
     await assert.rejects(
       alice.fetch(BASE, { signal: AbortSignal.abort(new Error('gone')) }),

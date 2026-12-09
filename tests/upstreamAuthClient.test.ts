@@ -160,6 +160,62 @@ test('a client that is its own account gets a token when asked, with no one sign
   })
 })
 
+test('a client token that has ended is replaced before the request is sent: the server never sees it go without', async (t) => {
+  const setup = await setUp(t)
+  await setup.fetch(setup.as.resource)
+  const grant = (await setup.grantOf())!
+  await setup.storage.write(
+    setup.record,
+    { ...grant, expiresAt: Date.now() - 1 },
+    (await setup.storage.read(setup.record))!.generation,
+  )
+  assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+  const next = (await setup.grantOf())!.accessToken
+  assert.notEqual(next, grant.accessToken)
+  assert.deepEqual(setup.seen.slice(2), [`Bearer ${next}`])
+  assert.equal(setup.as.grants.client_credentials, 2)
+})
+
+test('a request sent no token while asking is paused is told of the pause, even after a token of that grant was refused', async (t) => {
+  let refuseAll = false
+  const setup = await setUp(t, {
+    answer: () =>
+      refuseAll
+        ? new Response('no', {
+            status: 401,
+            headers: { 'www-authenticate': 'Bearer error="invalid_token"' },
+          })
+        : undefined,
+  })
+  await setup.fetch(setup.as.resource)
+  refuseAll = true
+  await assert.rejects(setup.fetch(setup.as.resource), denied('tokenRejected'))
+  // The refused token ends; a new one cannot be had for now.
+  const grant = (await setup.grantOf())!
+  await setup.storage.write(
+    setup.record,
+    { ...grant, expiresAt: Date.now() - 1 },
+    (await setup.storage.read(setup.record))!.generation,
+  )
+  setup.as.options.tokenFailures = [
+    { status: 503, body: { error: 'temporarily_unavailable' } },
+  ]
+  await assert.rejects(
+    setup.fetch(setup.as.resource),
+    denied('loginFailed', /temporarily_unavailable/, 'tokenRequestFailed'),
+  )
+  // Sent without one, as asking waits: the pause is what is said.
+  await assert.rejects(
+    setup.fetch(setup.as.resource),
+    denied(
+      'loginFailed',
+      /Getting a token is paused until/,
+      'tokenRequestFailed',
+    ),
+  )
+  assert.equal(setup.seen.at(-1), null)
+})
+
 test('two clients of one resource keep their own tokens', async (t) => {
   const setup = await setUp(t, {
     as: { clients: { svc: 's3cret', other: 'x' } },

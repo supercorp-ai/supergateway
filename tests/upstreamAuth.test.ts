@@ -7,13 +7,14 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { once } from 'node:events'
+import { getEventListeners, once } from 'node:events'
 import { createServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { EntryOAuth } from '../src/config/cliForEntry.js'
 import type { OAuthSettings } from '../src/config/oauthSettings.js'
+import { LockBusyError } from '../src/lib/fileLock.js'
 import { LoginDenialError } from '../src/lib/loginDenial.js'
 import { probing } from '../src/lib/serverHealth.js'
 import type { GrantValue } from '../src/lib/oauthGrant.js'
@@ -37,6 +38,7 @@ import {
   type OAuthServer,
   type OAuthServerOptions,
 } from './helpers/oauth-server.js'
+import { pendingTimers } from './helpers/own-timers.js'
 
 // Signing in to a remote server for the requests sent to it: nothing until
 // it asks, one login for every request that needs one, each request sent
@@ -328,6 +330,9 @@ test('what is wrong with the settings is said when a login would start, and noth
     )
     assert.equal(setup.as.requests.length, 0, String(message))
   }
+  // Node 20 itself is enough.
+  const twenty = await setUp(t, { node: '20.0.0' })
+  assert.equal((await twenty.fetch(twenty.as.resource)).status, 200)
 })
 
 test('a login that cannot work is not started again; one that failed for now is', async (t) => {
@@ -948,6 +953,19 @@ test('a refresh that fails for now is a failure to sign in, and refreshing waits
   assert.equal(setup.opened.length, 1)
 })
 
+test('a refresh the token store holds up is unavailable for now, not a failed refresh', async (t) => {
+  const setup = await setUp(t)
+  await setup.fetch(setup.as.resource)
+  setup.as.valid.clear()
+  setup.storage.lock = () =>
+    Promise.reject(new LockBusyError(String(setup.record.key.resource), 1))
+  await assert.rejects(
+    setup.fetch(setup.as.resource),
+    denied('loginFailed', /Waited 1 ms for the lock/, 'unavailable'),
+  )
+  assert.notEqual(setup.auth.status().state, 'paused')
+})
+
 test('a login granted less than configured is a failure to sign in, not a token', async (t) => {
   const setup = await setUp(t, { settings: { scopes: ['read', 'write'] } })
   setup.as.options.tokenFailures = [
@@ -1491,6 +1509,18 @@ test('a request given up on stops waiting for the login, which goes on', async (
   await browse(setup.opened[0])
   for (let i = 0; i < 200 && !(await grantOf(setup)); i++) await delay(10)
   assert.equal((await setup.fetch(setup.as.resource)).status, 200)
+})
+
+test('a request that waited for a login leaves no timer behind, nor a listener on its signal', async (t) => {
+  const setup = await setUp(t, { settings: { loginWait: 60_000 } })
+  const pending = pendingTimers(t, /src[\\/]lib[\\/]upstreamAuth\./)
+  const { signal } = new AbortController()
+  const response = await setup.fetch(setup.as.resource, { signal })
+  assert.equal(response.status, 200)
+  assert.equal(setup.opened.length, 1)
+  // The wait was set, and let go of once the login ended.
+  assert.equal(pending.size, 0)
+  assert.equal(getEventListeners(signal, 'abort').length, 0)
 })
 
 test('a health check uses a token kept, but never starts a login', async (t) => {

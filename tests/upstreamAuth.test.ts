@@ -355,6 +355,27 @@ test('a login that cannot work is not started again; one that failed for now is'
   )
   assert.equal(lasting.as.requests.length, asked)
 
+  // One that cannot work as configured: not tried again either.
+  const reserved = await setUp(t, {
+    settings: { authorizationParams: { state: 'mine' } },
+  })
+  for (let again = 0; again < 2; again++)
+    await assert.rejects(
+      reserved.fetch(reserved.as.resource),
+      denied('loginFailed', /authorizationParams cannot set state/),
+    )
+  assert.equal(
+    reserved.as.requests.filter((one) => one.path.includes('/.well-known/'))
+      .length,
+    reserved.as.requests.length,
+  )
+  assert.equal(reserved.opened.length, 0)
+  // Said until a restart, as what no login mends.
+  assert.match(
+    String(reserved.auth.status().error),
+    /authorizationParams cannot set state/,
+  )
+
   // The user turned it down: asked again by the next request.
   const later = await setUp(t, { as: { deny: true } })
   await assert.rejects(

@@ -41,9 +41,12 @@ env:
   SUPERCOV: supercov@4.36.0
   # One command, measured in parts and run by the shards whole: Supercov
   # reuses the merged parts only for the command each part measured, so the
-  # part is chosen by the environment, not the command's words.
+  # part is chosen by the environment, not the command's words. The build
+  # skips the type check: the strong pass compiles source with every mutant's
+  # switch in it, which strict tsc rejects (TS2722, "possibly undefined"),
+  # and the Tests workflow checks the types anyway.
   MUTATION_COMMAND: >-
-    npm run build &&
+    npm run build -- --noCheck &&
     node --import tsx --test --test-concurrency=1
     --experimental-test-module-mocks
     --test-shard=${MUTATION_PART:-1}/${MUTATION_PARTS:-1}
@@ -166,8 +169,9 @@ jobs:
         with:
           name: mutation-baseline
           path: .supercov/runs
-      # Exit 2 is "no mutant could be run" (a share with nothing to run);
-      # anything else that is not 0 fails the job.
+      # Exit 2 with no errors is a share whose mutants were all decided
+      # without running; exit 2 where mutants ended as errors (the command
+      # could not run them) fails the job, as does any other exit.
       - name: Run the share's mutants
         env:
           BASE: ${{ inputs.base }}
@@ -184,7 +188,7 @@ jobs:
           mkdir -p share
           for run in $(ls .supercov/runs); do grep -qx "$run" restored.txt || mv ".supercov/runs/$run" share/; done
           ls share
-          [ "$status" = 0 ] || [ "$status" = 2 ]
+          [ "$status" = 0 ] || { [ "$status" = 2 ] && node -e 'const { summary } = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.exit(summary.error === 0 ? 0 : 1)' "mutation/shard-${{ matrix.shard }}.json"; }
       - name: Keep the share's run
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

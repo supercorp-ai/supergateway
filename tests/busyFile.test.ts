@@ -56,6 +56,22 @@ test('a file busy for longer than the budget fails with what it last said', asyn
   assert.ok(Date.now() - started < 600)
 })
 
+test('a file busy for exactly its budget is not tried again', async (t) => {
+  on(t, 'win32')
+  // The clock reads 0 as it starts, then the whole budget at the failure.
+  let readings = 0
+  t.mock.method(Date, 'now', () => 50 * readings++)
+  let tries = 0
+  await assert.rejects(
+    untilFree(async () => {
+      tries++
+      throw failure('EBUSY')
+    }, 50),
+    { code: 'EBUSY' },
+  )
+  assert.equal(tries, 1)
+})
+
 test('anything but busy fails at once', async (t) => {
   on(t, 'win32')
   let tries = 0

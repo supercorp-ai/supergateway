@@ -52,6 +52,30 @@
     "reason": "With exactly 0 ms left the mutant naps 0 ms and reads once more before giving up, which is the same as the clock having read a millisecond earlier."
   },
   {
+    "id": "src/lib/fileLock.ts:370:45-370:47:StringLiteral:Stryker was here!",
+    "reason": "The gone marker only dates the directory a takeover leaves aside; nothing ever reads what it holds."
+  },
+  {
+    "id": "src/lib/fileLock.ts:392:52-392:56:BooleanLiteral:false",
+    "reason": "Without force, removing a leftover another waiter already cleared fails with ENOENT, which the .catch(ignore) right after swallows as it swallows every failure there."
+  },
+  {
+    "id": "src/lib/fileLock.ts:408:7-408:16:OptionalChaining:.id",
+    "reason": "An owner file that does not parse then throws a TypeError instead of returning, and the only caller, take's finally, ignores every failure of release alike."
+  },
+  {
+    "id": "src/lib/fileLock.ts:430:11-430:68:OptionalChaining:.id",
+    "reason": "An owner file that does not parse then throws a TypeError, which the try/catch around it turns into the same skip of that lock as the continue."
+  },
+  {
+    "id": "src/lib/fileLock.ts:494:50-494:52:StringLiteral:Stryker was here!",
+    "reason": "The string for no owner is only compared with itself and with said() of an owner, which always holds a space and a number or undefined after the id, so it never equals either constant."
+  },
+  {
+    "id": "src/lib/fileLock.ts:497:12-497:23:ArrowFunction:undefined",
+    "reason": "no() is only used as `moved`, which is only tested for truthiness, and undefined is as falsy as false."
+  },
+  {
     "id": "src/lib/inboundAuth.ts:151:7-151:20:ConditionalExpression:false",
     "reason": "new URL() of a missing or empty baseUrl throws, which the catch right after turns into the same undefined."
   },
@@ -162,6 +186,38 @@
   {
     "id": "src/lib/oauthLogin.ts:948:13-948:27:ConditionalExpression:false",
     "reason": "A poll failing because the signal aborted is either rethrown, or polled again, where the aborted wait and the check after it throw the signal's reason; finish() and login() report a stopped login the same either way."
+  },
+  {
+    "id": "src/lib/oauthStorage.ts:549:37-549:52:ObjectLiteral:{}",
+    "reason": "Without force, removing a temporary that is not there fails with ENOENT, and the .catch(ignore) on that line swallows it as it swallows every failure there."
+  },
+  {
+    "id": "src/lib/oauthStorage.ts:549:46-549:50:BooleanLiteral:false",
+    "reason": "Without force, removing a temporary that is not there fails with ENOENT, and the .catch(ignore) on that line swallows it as it swallows every failure there."
+  },
+  {
+    "id": "src/lib/oauthStorage.ts:549:9-549:15:ConditionalExpression:true",
+    "reason": "When the temporary was saved it was renamed away, so removing it with force: true finds nothing and does nothing; the name holds a random UUID, so no other file can be there."
+  },
+  {
+    "id": "src/lib/oauthStorage.ts:826:53-826:58:EqualityOperator:<=",
+    "reason": "The sort compares keys from Object.entries, which are distinct, so a and b are never equal and < and <= always agree."
+  },
+  {
+    "id": "src/lib/oauthStorage.ts:835:12-835:23:ArrowFunction:undefined",
+    "reason": "no() is only used as `saved`, which is only tested for truthiness, and undefined is as falsy as false."
+  },
+  {
+    "id": "src/lib/oauthStorage.ts:845:7-845:27:OptionalChaining:.removed",
+    "reason": "A file that does not parse then throws a TypeError instead of being left, and the only caller's .catch(ignore) leaves it alike."
+  },
+  {
+    "id": "src/lib/oauthStorage.ts:850:60-850:75:ObjectLiteral:{}",
+    "reason": "Without force, removing a file cleared since its lstat fails with ENOENT, and the only caller's .catch(ignore) swallows it as it swallows every failure there."
+  },
+  {
+    "id": "src/lib/oauthStorage.ts:850:69-850:73:BooleanLiteral:false",
+    "reason": "Without force, removing a file cleared since its lstat fails with ENOENT, and the only caller's .catch(ignore) swallows it as it swallows every failure there."
   },
   {
     "id": "src/lib/oauthTokens.ts:131:38-131:55:ConditionalExpression:true",

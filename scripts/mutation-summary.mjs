@@ -7,7 +7,7 @@
 //
 // The score is Supercov's: killed or timed out, of the mutants with a verdict
 // that counts (killed, timeout, survived, no coverage). Equivalent and
-// unviable mutants count for nothing; a mutant left without a verdict (a
+// unviable mutants count for nothing, nor do accepted ones; a mutant left without a verdict (a
 // shard's budget ran out) is counted apart.
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
@@ -15,7 +15,12 @@ import { pathToFileURL } from 'node:url'
 const COUNTED = ['killed', 'timeout', 'survived', 'no-coverage']
 
 export function summarize(mutants, base) {
-  const verdict = (mutant) => mutant.strong?.status ?? 'undecided'
+  // An accepted survivor (supercov.accepted.json, its reason in
+  // `strong.accepted`) is counted apart, as Supercov does, not as alive.
+  const verdict = (mutant) =>
+    mutant.strong?.accepted
+      ? 'accepted'
+      : (mutant.strong?.status ?? 'undecided')
   const tally = (rows) => {
     const count = {}
     for (const row of rows) count[verdict(row)] = (count[verdict(row)] ?? 0) + 1

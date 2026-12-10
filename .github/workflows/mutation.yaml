@@ -40,7 +40,7 @@ permissions:
   contents: read
 
 env:
-  SUPERCOV: supercov@5.0.1
+  SUPERCOV: supercov@5.0.2
   # One command, measured by the baseline and run by the shards. Keep it
   # literal, with no `$` and no --test-shard: Supercov narrows each run to
   # the one test file it needs by rewriting this command, and gives up on a
@@ -148,10 +148,8 @@ jobs:
         run: ls .supercov/runs | tee restored.txt
       # A share fails if any mutant ended as an error (the command could not
       # run it), whatever the exit; otherwise 0, or 2 with nothing left to
-      # run (every mutant decided without running), passes. One kind of error
-      # is Supercov's own and known: a mutant it could place no switch for
-      # (5.0.1 cannot empty a body that declares a function). It is warned
-      # of, not failed on.
+      # run (every mutant decided without running), passes. A mutant no switch could be placed for is
+      # `unplaceable`, not an error.
       - name: Run the share's mutants
         env:
           BASE: ${{ inputs.base }}
@@ -163,7 +161,7 @@ jobs:
           npx -y "$SUPERCOV" mutants --diff "$BASE" --shard "${{ matrix.shard }}/$SHARDS" --budget "$BUDGET" --json -- sh -c "$MUTATION_COMMAND" > mutation/shard-${{ matrix.shard }}.json || status=$?
           echo "exit $status"
           node -e 'const j = JSON.parse(require("fs").readFileSync("mutation/shard-${{ matrix.shard }}.json", "utf8")); console.log(JSON.stringify(j.summary))' || true
-          node scripts/mutation-gate.mjs "mutation/shard-${{ matrix.shard }}.json"
+          node -e 'const { summary } = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (summary.error > 0) { console.log(`::error::${summary.error} mutant(s) ended as errors`); process.exit(1) }' "mutation/shard-${{ matrix.shard }}.json"
           [ "$status" = 0 ] || [ "$status" = 2 ]
       # Also when the job is cancelled: the pass saves what it decided on
       # SIGTERM. Only this share's run goes on: every job holds the rest.

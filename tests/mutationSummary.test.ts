@@ -37,3 +37,23 @@ test('the score by file, Supercov’s way, and every survivor', () => {
     /\| src\/b\.ts:5 \| EqualityOperator \| a \\\| b → a & b \|/,
   )
 })
+
+test('an accepted survivor is counted apart, out of the score and the survivors', () => {
+  const accepted = {
+    ...mutant('src/c.ts', 2, 'survived'),
+    strong: { status: 'survived', accepted: 'no test can tell it apart' },
+  }
+  const summary = summarize(
+    [mutant('src/c.ts', 1, 'killed'), accepted],
+    'v4.4.0',
+  )
+  assert.match(
+    summary,
+    /2 mutants: 1 killed, 1 accepted\. Score \*\*100\.0%\*\*/,
+  )
+  assert.match(
+    summary,
+    /\| src\/c\.ts \| 2 \| 1 \| 0 \| 0 \| 0 \| 1 \| 100\.0% \|/,
+  )
+  assert.match(summary, /### Survivors \(0\)/)
+})

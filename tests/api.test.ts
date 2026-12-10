@@ -1149,6 +1149,23 @@ test(
   },
 )
 
+// Only a server on stdio ends with stdin: a caller's listening servers keep
+// serving whatever its own stdin does.
+test(
+  'listening servers alone never wait for the end of stdin',
+  options,
+  async (t) => {
+    const before = process.stdin.listenerCount('end')
+    const gateway = await started(t, {
+      stdio: mockCommand,
+      outputTransport: 'streamableHttp',
+      ...local,
+    })
+    assert.equal(process.stdin.listenerCount('end'), before)
+    assert.equal(gateway.status().state, 'running')
+  },
+)
+
 test(
   'servers combined on stdio, and a bridge beside listening servers, stop at the end of stdin',
   options,

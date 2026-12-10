@@ -392,9 +392,12 @@ test('what a lock left exactly a day ago is kept; a moment older, it is cleared'
   // Whole seconds, which every file system keeps exactly.
   const now = Math.floor(Date.now() / 2000) * 2000
   const { LEFTOVER, withFileLock } = await import('../src/lib/fileLock.js')
+  // A day is a day: one left 23 hours ago is kept too.
+  assert.equal(LEFTOVER, 24 * 3600 * 1000)
   for (const [name, age] of [
     ['day.gone', LEFTOVER],
     ['older.gone', LEFTOVER + 2000],
+    ['hours.gone', 23 * 3600 * 1000],
   ] as const) {
     mkdirSync(`${lock}.${name}`)
     await fs.utimes(`${lock}.${name}`, (now - age) / 1000, (now - age) / 1000)
@@ -403,6 +406,7 @@ test('what a lock left exactly a day ago is kept; a moment older, it is cleared'
   await withFileLock(lock, async () => {}, { lease: 60, poll: 5 })
   const left = readdirSync(dir)
   assert.ok(left.includes('grant.lock.day.gone'), String(left))
+  assert.ok(left.includes('grant.lock.hours.gone'), String(left))
   assert.ok(!left.includes('grant.lock.older.gone'), String(left))
 })
 
@@ -653,4 +657,36 @@ test('on Windows, a beat held open for a third of the lease is given up on until
     { lease: 600 },
   )
   assert.ok(tries[0] >= 1 && tries[0] <= 2, `tried ${tries}`)
+})
+
+test('on Windows, a holder’s check gives up on an owner file held open for a third of its lease', async (t) => {
+  onWindows(t)
+  const skip = skipping(t)
+  const lock = join(directory(t), 'grant.lock')
+  let busy = false
+  let tries = 0
+  const withFileLock = await fresh(t, 'check-busy-owner', {
+    readFile: (async (path: string, options: unknown) => {
+      if (busy && String(path) === join(lock, 'owner')) {
+        tries++
+        // A sixth of the lease each time: given up on at the second.
+        skip(10000)
+        throw failure('EBUSY')
+      }
+      return fs.readFile(path, options as 'utf8')
+    }) as typeof fs.readFile,
+  })
+  // A lease of a minute: no renewal falls due meanwhile.
+  const error = await withFileLock(
+    lock,
+    async (held) => {
+      busy = true
+      const error = await held.check().catch((error: unknown) => error)
+      busy = false
+      return error
+    },
+    { lease: 60000 },
+  )
+  assert.equal((error as NodeJS.ErrnoException).code, 'EBUSY')
+  assert.ok(tries <= 2, `tried ${tries} times`)
 })

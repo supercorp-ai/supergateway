@@ -190,6 +190,15 @@ test('a lock with no owner to read is taken over after a lease too', async (t) =
     readdirSync(dir).filter((name) => name.startsWith('grant-0.lock.')),
     [],
   )
+  // One whose id is not a string still has an owner: it is left aside under
+  // a name made from it, like any other.
+  for (const index of [1, 2])
+    assert.match(
+      readdirSync(dir)
+        .filter((name) => name.startsWith(`grant-${index}.lock.`))
+        .join(),
+      new RegExp(`^grant-${index}\\.lock\\.[0-9a-f]{32}\\.gone$`),
+    )
 })
 
 test('a lock whose count is garbled is taken over after a lease too', async (t) => {
@@ -456,6 +465,57 @@ test('a count that appears where there was none is a change: the lease starts ov
   assert.ok(outcome.now >= 520 + 1000, `taken at ${outcome.now}`)
 })
 
+// As beatenOnce, but the lock is made by `make` and changed by `change` as
+// the clock reads 510, halfway through a lease of 1000: whether the waiter
+// saw that as a change, so took the lock over a lease after it.
+const changedHalfway = async (
+  t: TestContext,
+  make: (lock: string) => void,
+  change: (lock: string) => void,
+) => {
+  const lock = join(directory(t), 'grant.lock')
+  mkdirSync(lock)
+  make(lock)
+  let now = 0
+  await withFileLock(lock, async () => {}, {
+    lease: 1000,
+    wait: 20000,
+    poll: 0,
+    clock: () => {
+      now += 10
+      if (now === 510) change(lock)
+      return now
+    },
+  })
+  return now >= 520 + 1000
+}
+
+test('an empty count is no count, a garbled one appearing is a change, and so is an owner whose id is not a string replaced', async (t) => {
+  const owner = (text: string) => (lock: string) =>
+    writeFileSync(join(lock, 'owner'), text)
+  const count = (text: string) => (lock: string) =>
+    writeFileSync(join(lock, 'beat.x'), text)
+  // An empty count, then 0.
+  assert.ok(
+    await changedHalfway(
+      t,
+      (lock) => (owner('{"id":"x"}')(lock), count('')(lock)),
+      count('0'),
+    ),
+    'empty, then 0',
+  )
+  // No count, then a garbled one.
+  assert.ok(
+    await changedHalfway(t, owner('{"id":"x"}'), count('garbled')),
+    'none, then garbled',
+  )
+  // An owner of id 1, then one of id 2.
+  assert.ok(
+    await changedHalfway(t, owner('{"id":1}'), owner('{"id":2}')),
+    'id 1, then 2',
+  )
+})
+
 test('a waiter that looks exactly every half a lease was never away, and takes the lock over exactly a lease after its first look', async (t) => {
   const lock = join(directory(t), 'grant.lock')
   foreign(lock)
@@ -615,6 +675,11 @@ test('what a process does on its way out: release the locks it still owns, and o
           writeFileSync(join(garbled, 'owner'), 'not json')
           releaseHeld()
           assert.equal(existsSync(mine), false)
+          // Removed, not left aside.
+          assert.deepEqual(
+            readdirSync(dir).filter((name) => name.startsWith('mine.lock')),
+            [],
+          )
           assert.deepEqual(ownerOf(lost), { id: 'other', beat: 0 })
           assert.equal(readFileSync(join(garbled, 'owner'), 'utf8'), 'not json')
         }),
@@ -686,6 +751,10 @@ test('a holder whose lock was taken over is told, and leaves the new holder’s 
     { lease },
   )
   assert.ok(seen.checked instanceof LockLostError)
+  assert.equal(
+    seen.checked.message,
+    `The lock ${lock} was taken over while it was held`,
+  )
   assert.equal(seen.aborted, true)
   assert.deepEqual(ownerOf(lock), { id: 'the new holder', beat: 0 })
 })
@@ -847,4 +916,92 @@ test('a caller stopped while it waits its turn in this process leaves at once, a
     'done',
   )
   assert.equal(existsSync(lock), false)
+})
+
+test('a caller that comes once the one before has let go still waits its turn behind the one holding it now', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  let holding!: () => void
+  const second = new Promise<void>((resolve) => (holding = resolve))
+  const events: string[] = []
+  const first = withFileLock(lock, async () => events.push('first'))
+  const next = withFileLock(lock, async () => {
+    events.push('second')
+    holding()
+    await held
+  })
+  await first
+  await second
+  // No wait at all: queued, it is never refused, as one polling the file
+  // beside the second would be.
+  const last = withFileLock(lock, async () => events.push('last'), { wait: 0 })
+  // Long enough for one polling it to look, and give up; one queued is not
+  // hurried by it.
+  await delay(200)
+  release()
+  await Promise.all([next, last])
+  assert.deepEqual(events, ['first', 'second', 'last'])
+})
+
+test('a holder’s renewals never keep the process up, and stop when it lets go', async (t) => {
+  const started = t.mock.method(globalThis, 'setInterval')
+  const cleared = t.mock.method(globalThis, 'clearInterval')
+  const lock = join(directory(t), 'grant.lock')
+  // A lease no other timer here shares: its renewals are every 7001 ms.
+  const renewal = await withFileLock(
+    lock,
+    async () => {
+      const call = started.mock.calls.find((one) => one.arguments[1] === 7001)!
+      const timer = call.result as NodeJS.Timeout
+      return { timer, kept: timer.hasRef() }
+    },
+    { lease: 21003 },
+  )
+  assert.equal(renewal.kept, false)
+  assert.ok(
+    cleared.mock.calls.some((one) => one.arguments[0] === renewal.timer),
+  )
+})
+
+test('taking locks again and again watches for the way out once', async (t) => {
+  const dir = directory(t)
+  await withFileLock(join(dir, 'a.lock'), async () => {})
+  const listening = process.listenerCount('exit')
+  await withFileLock(join(dir, 'b.lock'), async () => {})
+  await withFileLock(join(dir, 'a.lock'), async () => {})
+  assert.equal(process.listenerCount('exit'), listening)
+})
+
+test('a holder with the same lease as a waiter’s own, past MAX_LEASE, is given that lease, not MAX_LEASE', async (t) => {
+  const lease = MAX_LEASE + 60000
+  const lock = join(directory(t), 'grant.lock')
+  foreign(lock, { id: 'same', lease })
+  // 50 s a reading, two a look: never away, and the first look at 100 s.
+  let now = 0
+  await withFileLock(lock, async () => {}, {
+    lease,
+    wait: 10 * lease,
+    poll: 0,
+    clock: () => (now += 50000),
+    signal: AbortSignal.timeout(60000),
+  })
+  assert.ok(now >= 100000 + lease, `taken at ${now}`)
+})
+
+test('a waiter looks again only as often as it was told to', async (t) => {
+  const lock = join(directory(t), 'grant.lock')
+  foreign(lock)
+  // Gone just after the first look: taken at the next, a poll later.
+  let readings = 0
+  const started = performance.now()
+  await withFileLock(lock, async () => {}, {
+    poll: 2000,
+    clock: () => {
+      if (++readings === 2) rmSync(lock, { recursive: true })
+      return performance.now()
+    },
+  })
+  const after = performance.now() - started
+  assert.ok(after >= 1900, `taken after ${after} ms`)
 })

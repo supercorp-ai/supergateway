@@ -1163,3 +1163,74 @@ test('an authorization server that does not take client documents: users’ clie
   )!
   assert.equal(JSON.parse(registered.body).application_type, 'web')
 })
+
+test(
+  'a login under way in another process whose wait ends this very moment is not looked at again: the request is sent its link',
+  WAITS,
+  async (t) => {
+    const setup = await setUp(t)
+    const alice = setup.userOf('alice', { loginWait: 0 })
+    // From the look after the first, the store holds her sign-in: only a
+    // look past the end of the wait would find it.
+    const token = 'at-too-late'
+    setup.as.valid.add(token)
+    setup.as.subjects.set(token, 'alice@up')
+    let looks: number | undefined
+    underWayElsewhere(setup, alice, () => {
+      looks = 0
+      return Date.now() + 60_000
+    })
+    const read = setup.storage.read.bind(setup.storage)
+    t.mock.method(setup.storage, 'read', async (record: OAuthRecord) => {
+      if (record.kind !== 'grant' || looks === undefined || looks++ === 0)
+        return read(record)
+      return {
+        value: {
+          clientId: 'gw',
+          tokenType: 'Bearer',
+          accessToken: token,
+          issuedAt: Date.now(),
+          loggedInAt: Date.now(),
+          expiresAt: Date.now() + 3_600_000,
+        } satisfies GrantValue,
+        generation: 1,
+      }
+    })
+    // The clock stands still: the wait, of none, ends as it begins.
+    const now = Date.now()
+    t.mock.method(Date, 'now', () => now)
+    const denial = await denialOf(alice.fetch(BASE))
+    assert.equal(denial.reason, 'loginRequired')
+  },
+)
+
+test('a user sent their link still needs to sign in while another request of theirs looks at their grant', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice')
+  await denialOf(alice.fetch(BASE))
+  // The next request's look at her grant as it refreshes, held up.
+  const read = setup.storage.read.bind(setup.storage)
+  let holding = true
+  let looking!: () => void
+  const looked = new Promise<void>((resolve) => (looking = resolve))
+  let go!: () => void
+  const held = new Promise<void>((resolve) => (go = resolve))
+  t.mock.method(setup.storage, 'read', async (record: OAuthRecord) => {
+    if (record.kind === 'grant' && holding && alice.auth['refreshing'] > 0) {
+      holding = false
+      looking()
+      await held
+    }
+    return read(record)
+  })
+  const asked = denialOf(alice.fetch(BASE))
+  await looked
+  assert.equal(alice.auth['refreshing'], 1)
+  assert.deepEqual(alice.auth.status(), {
+    state: 'loginRequired',
+    resource: setup.as.resource,
+    code: 'notLoggedIn',
+  })
+  go()
+  assert.equal((await asked).reason, 'loginRequired')
+})

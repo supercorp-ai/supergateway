@@ -500,6 +500,26 @@ test('close waits until every ended process has reported its exit', async (t) =>
   assert.equal(owner.running, 0)
 })
 
+test('close leaves no timer behind once every exit is reported', async (t) => {
+  const timers = () =>
+    process.getActiveResourcesInfo().filter((kind) => kind === 'Timeout').length
+  t.mock.method(process, 'kill', () => {
+    throw gone()
+  })
+  const owner = new OwnedChildProcesses({ info() {}, error() {} })
+  const ended = child(2000004346)
+  owner.own(ended)
+  const before = timers()
+  const closing = owner.close()
+  // Ended at once: its exit report is what close waits for now.
+  for (let i = 0; i < 10; i++) await Promise.resolve()
+  assert.equal(timers(), before + 1)
+  ended.emit('exit', null, 'SIGTERM')
+  await closing
+  // Its two-second wait would otherwise keep the gateway running.
+  assert.equal(timers(), before)
+})
+
 test('an exit report that never comes holds close up for two seconds, no longer', async (t) => {
   enableFakeTimers(t)
   t.mock.method(process, 'kill', () => {

@@ -194,10 +194,13 @@ test('"principalClaim" is a claim name, or one for each kind of token', () => {
   ] as const)
     assert.match(refused(onEntry({ issuer, principalClaim })), said)
   // What other gateways call it.
-  assert.match(
-    refused(onEntry({ issuer, userClaim: 'oid' })),
-    /Did you mean "principalClaim"\?/,
-  )
+  for (const key of ['userClaim', 'subjectClaim', 'claim'])
+    assert.match(
+      refused(onEntry({ issuer, [key]: 'oid' })),
+      new RegExp(
+        `jwt\\.${key}: Unknown key "${key}"\\. Did you mean "principalClaim"\\?`,
+      ),
+    )
 })
 
 test('an unknown field fails the load, with the name meant when it is a known spelling', () => {
@@ -330,7 +333,22 @@ test('requiredScopes: scope tokens, so the challenge that names them stays well-
 })
 
 test('algorithms: asymmetric only; none and shared secrets are refused by name', () => {
-  for (const name of ASYMMETRIC)
+  // Each by its name, as configs spell them: the list is the default too.
+  const names = [
+    'RS256',
+    'RS384',
+    'RS512',
+    'PS256',
+    'PS384',
+    'PS512',
+    'ES256',
+    'ES384',
+    'ES512',
+    'EdDSA',
+    'Ed25519',
+  ]
+  assert.deepEqual(ASYMMETRIC, names)
+  for (const name of names)
     assert.ok('config' in load(onEntry({ issuer, algorithms: [name] })), name)
   assert.match(
     refused(onEntry({ issuer, algorithms: ['RS256', 'none'] })),
@@ -352,7 +370,9 @@ test('algorithms: asymmetric only; none and shared secrets are refused by name',
   for (const value of ['rs256', 'RSA-OAEP', 1, 'NONE', 'XHS256', ['HS256']])
     assert.match(
       refused(onEntry({ issuer, algorithms: [value] })),
-      /jwt\.algorithms\[0\]: Expected one of "RS256", .*"Ed25519"/,
+      new RegExp(
+        `jwt\\.algorithms\\[0\\]: Expected one of ${names.map((name) => `"${name}"`).join(', ')}`,
+      ),
       String(value),
     )
 })
@@ -637,6 +657,10 @@ test('jwt.oidc: the gateway’s own client at the issuer, checked', () => {
     [
       { clientId: 'gw', secret: 's' },
       /Unknown key "secret"\. Did you mean "clientSecret"\?/,
+    ],
+    [
+      { clientId: 'gw', client_secret: 's' },
+      /Unknown key "client_secret"\. Did you mean "clientSecret"\?/,
     ],
     [
       { clientId: 'gw', clientSecretPath: 's' },

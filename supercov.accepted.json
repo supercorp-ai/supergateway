@@ -1,7 +1,18 @@
 [
   {
-    "id": "src/api.ts:395:64-395:74:Regex:Error:",
+    "id": "src/api.ts:395:64-395:74:Regex:Error: ",
+    "anchor": "9eb58d8dfe2ca3a9",
     "reason": "Every message failure() is given begins with \"Error: \", so anchoring the pattern or not removes the same prefix."
+  },
+  {
+    "id": "src/api.ts:562:17-562:34:ConditionalExpression:true",
+    "anchor": "b8f3fc4a62943fa8",
+    "reason": "clientOf takes a key of undefined as none, so returning { key: undefined } chooses as leaving key out does."
+  },
+  {
+    "id": "src/api.ts:568:25-568:62:StringLiteral:empty",
+    "anchor": "6c47fc225822f157",
+    "reason": "The only caller of the wrapped serverProcess hook catches this error and answers 500 without reading its message; the line logged before it is unchanged."
   },
   {
     "id": "src/api.ts:591:21-591:23:ArrayDeclaration:[\"Stryker was here\"]",
@@ -16,11 +27,13 @@
     "reason": "argsOf passes only declared flags it has already checked, so the parser's library mode never refuses or changes them."
   },
   {
-    "id": "src/api.ts:670:50-670:56:StringLiteral:empty",
+    "id": "src/api.ts:674:50-674:56:StringLiteral:empty",
+    "anchor": "0989c7c8cbf8d2ab",
     "reason": "loggerOf only compares the level with \"none\", so any other string, empty included, gives the same logger."
   },
   {
-    "id": "src/api.ts:695:9-695:16:ConditionalExpression:true",
+    "id": "src/api.ts:699:9-699:16:ConditionalExpression:true",
+    "anchor": "fb104085c2c60039",
     "reason": "clearInterval(undefined) does nothing, so clearing without checking that a watcher exists is the same."
   },
   {
@@ -28,11 +41,52 @@
     "reason": "yargs showHelp with an empty level prints to stderr, as \"error\" does."
   },
   {
+    "id": "src/config/cliAuth.ts:182:7-182:16:ArrayDeclaration:[]",
+    "anchor": "9ce96722757115ed",
+    "reason": "With no top-level block nothing is misplaced, so mergeOAuth never reads the top level's path."
+  },
+  {
+    "id": "src/config/cliAuth.ts:182:8-182:15:StringLiteral:empty",
+    "anchor": "c50aea62b8727f3d",
+    "reason": "With no top-level block nothing is misplaced, so mergeOAuth never reads the top level's path."
+  },
+  {
     "id": "src/config/cliAuth.ts:99:7-99:24:Regex:\\boauth\\.(\\w)",
     "reason": "cap() upper-cases only the first letter and the rest of the name stays in the text, so replacing \"oauth.c\" or \"oauth.callbackPort\" both give --oauthCallbackPort."
   },
   {
-    "id": "src/config/configProcesses.ts:234:11-234:49:ConditionalExpression:false",
+    "id": "src/config/cliForEntry.ts:161:5-163:6:MethodExpression:removed",
+    "anchor": "773378ea1c91959d",
+    "reason": "processSettings keeps only the keys with a value, so leaving keys that hold undefined in processOptions changes nothing."
+  },
+  {
+    "id": "src/config/cliForEntry.ts:162:22-162:41:ConditionalExpression:true",
+    "anchor": "3ee0338858e0a9bd",
+    "reason": "processSettings keeps only the keys with a value, so leaving keys that hold undefined in processOptions changes nothing."
+  },
+  {
+    "id": "src/config/configProcesses.ts:141:50-141:57:StringLiteral:empty",
+    "anchor": "5fcb25bd7bdb8c58",
+    "reason": "Only \"top\" is told apart from the rest, so an empty string in place of \"entry\" puts the key in the same set."
+  },
+  {
+    "id": "src/config/configProcesses.ts:152:32-152:34:ArrayDeclaration:[\"Stryker was here\"]",
+    "anchor": "41dcbc141bd2fe08",
+    "reason": "processSettings returns only the applied settings; the path names errors, which a file valid by then cannot have."
+  },
+  {
+    "id": "src/config/configProcesses.ts:157:34-157:60:ConditionalExpression:true",
+    "anchor": "fcb17a702a75dcca",
+    "reason": "resolveHolder takes a key holding undefined as unset (own ?? entry ?? top, then === undefined), so pick leaving such keys in changes nothing."
+  },
+  {
+    "id": "src/config/configProcesses.ts:157:5-157:61:MethodExpression:removed",
+    "anchor": "a29053045a783b24",
+    "reason": "resolveHolder takes a key holding undefined as unset (own ?? entry ?? top, then === undefined), so pick leaving such keys in changes nothing."
+  },
+  {
+    "id": "src/config/configProcesses.ts:233:11-233:49:ConditionalExpression:false",
+    "anchor": "67d6baf6460989c7",
     "reason": "A key set neither on the entry nor at the top only marks itself used at the top, and only keys the top sets are reported as unused."
   },
   {
@@ -42,6 +96,11 @@
   {
     "id": "src/config/configProcesses.ts:81:10-81:34:ConditionalExpression:true",
     "reason": "minProcesses is read before processRestart is checked and deleted for \"none\", so the reason given is the same."
+  },
+  {
+    "id": "src/config/configProcesses.ts:84:5-85:23:ConditionalExpression:empty",
+    "anchor": "514e0db04458b7d0",
+    "reason": "With the default case gone the switch ends and the function returns undefined, as the case did."
   },
   {
     "id": "src/config/jwtSettings.ts:237:7-237:31:ConditionalExpression:false",
@@ -76,8 +135,19 @@
     "reason": "Number.isInteger is false for anything that is not a number, so the typeof check adds nothing."
   },
   {
-    "id": "src/flags.ts:132:26-132:28:ArrayDeclaration:[\"Stryker was here\"]",
+    "id": "src/flags.ts:109:3-109:11:StringLiteral:empty",
+    "anchor": "5b5497060c5329df",
+    "reason": "apiKey is declared as an array, and an array flag's errors never show its value, so this entry of the secret list is never consulted."
+  },
+  {
+    "id": "src/flags.ts:137:26-137:28:ArrayDeclaration:[\"Stryker was here\"]",
+    "anchor": "1c41301fc6a0d495",
     "reason": "The library reads no positional arguments, so a stray one is never used."
+  },
+  {
+    "id": "src/flags.ts:70:3-70:7:BooleanLiteral:false",
+    "anchor": "daa3fd69037c8366",
+    "reason": "A compile-time check only: nothing reads the value at run time, and tsc refuses false for its declared type."
   },
   {
     "id": "src/gateways/stdioToStatefulStreamableHttp.ts:112:58-112:72:StringLiteral:empty",
@@ -88,12 +158,67 @@
     "reason": "The label reaches only a remote server's error lines, and a health probe's logger drops every error, so nothing logged or answered changes."
   },
   {
+    "id": "src/index.ts:108:53-108:59:StringLiteral:empty",
+    "anchor": "d3f478ada90cf2f3",
+    "reason": "getLogger only tells \"none\" and \"debug\" apart, so a logger made with an empty level logs as \"info\" does."
+  },
+  {
+    "id": "src/invocation.ts:145:7-145:24:ConditionalExpression:true",
+    "anchor": "7f1bc1c8559e4b3e",
+    "reason": "Every reader of argv.toolNames reads it with ?? or a truthiness check, and the unknown options were read from the command line before this, so a property holding undefined is the same as none."
+  },
+  {
+    "id": "src/invocation.ts:163:7-163:17:ConditionalExpression:true",
+    "anchor": "7f5b39701f7054d8",
+    "reason": "Every reader of argv.signIn reads it with ?? or a truthiness check, and the unknown options were read from the command line before this, so a property holding undefined is the same as none."
+  },
+  {
+    "id": "src/invocation.ts:164:7-164:15:ConditionalExpression:true",
+    "anchor": "a22234205860983b",
+    "reason": "Every reader of argv.jwt reads it with ?? or a truthiness check, and the unknown options were read from the command line before this, so a property holding undefined is the same as none."
+  },
+  {
+    "id": "src/invocation.ts:198:9-198:22:ConditionalExpression:true",
+    "anchor": "4ada33a020f396b6",
+    "reason": "Every reader of argv.processes reads it with ?? or a truthiness check, and the unknown options were read from the command line before this, so a property holding undefined is the same as none."
+  },
+  {
+    "id": "src/invocation.ts:199:9-199:19:ConditionalExpression:true",
+    "anchor": "ab87f2f49a115cbb",
+    "reason": "Every reader of argv.limits reads it with ?? or a truthiness check, and the unknown options were read from the command line before this, so a property holding undefined is the same as none."
+  },
+  {
     "id": "src/invocation.ts:200:9-200:18:ConditionalExpression:true",
     "reason": "An oauth value of undefined is read as absent, and unknown arguments are read only from the top command line."
   },
   {
+    "id": "src/invocation.ts:201:9-201:16:ConditionalExpression:true",
+    "anchor": "8298d335019bf1f2",
+    "reason": "Every reader of argv.jwt reads it with ?? or a truthiness check, and the unknown options were read from the command line before this, so a property holding undefined is the same as none."
+  },
+  {
+    "id": "src/invocation.ts:404:60-404:62:ArrayDeclaration:[\"Stryker was here\"]",
+    "anchor": "37850ac62660e610",
+    "reason": "A metadata path begins with /.well-known/, so a placeholder that is no path never equals one, as an empty list has none."
+  },
+  {
+    "id": "src/invocation.ts:439:58-439:60:ArrayDeclaration:[\"Stryker was here\"]",
+    "anchor": "20c62423f15d5962",
+    "reason": "A string in place of the member list gives no member's oauth (a string has no upstream), as the empty list gives none."
+  },
+  {
+    "id": "src/invocation.ts:458:60-458:62:ArrayDeclaration:[\"Stryker was here\"]",
+    "anchor": "1760d91aa59c381f",
+    "reason": "A placeholder that is no path is never under the connect page, as an empty list has nothing under it."
+  },
+  {
     "id": "src/launch.ts:166:9-166:35:ConditionalExpression:true",
     "reason": "JSON drops a host that is undefined, so the status reported is the same with or without the check."
+  },
+  {
+    "id": "src/launch.ts:270:59-270:64:BooleanLiteral:true",
+    "anchor": "e37c09f0df269e43",
+    "reason": "The bridge's stdio reader is attached in the same tick as the shutdown is registered and keeps stdin flowing, so resuming stdin as well changes nothing."
   },
   {
     "id": "src/launch.ts:98:7-98:35:ConditionalExpression:false",
@@ -496,71 +621,93 @@
     "reason": "The login opens the browser without waiting and ignores what open returns."
   },
   {
-    "id": "src/loginCommand.ts:190:44-190:47:StringLiteral:empty",
+    "id": "src/loginCommand.ts:221:44-221:47:StringLiteral:empty",
+    "anchor": "a1b156363b76f963",
     "reason": "Every warning the library gives this caller is a single string, so joining its arguments with nothing or a space prints the same line."
   },
   {
-    "id": "src/loginCommand.ts:227:7-227:30:ConditionalExpression:true",
+    "id": "src/loginCommand.ts:258:7-258:30:ConditionalExpression:true",
+    "anchor": "79fb0de222b6b966",
     "reason": "The usage check before it already refuses --all without --user or --principal, so the principal is always set where this is read."
   },
   {
-    "id": "src/loginCommand.ts:236:63-236:65:ArrayDeclaration:[\"Stryker was here\"]",
+    "id": "src/loginCommand.ts:267:63-267:65:ArrayDeclaration:[\"Stryker was here\"]",
+    "anchor": "ff7353ba1adc9b3b",
     "reason": "Flags write only fields the reader knows, so reading them gives no warnings to collect."
   },
   {
-    "id": "src/loginCommand.ts:236:68-236:77:ArrayDeclaration:[]",
+    "id": "src/loginCommand.ts:267:68-267:77:ArrayDeclaration:[]",
+    "anchor": "e80251d38a1ded00",
     "reason": "With no file there is no top-level block, so the top level's path is never read."
   },
   {
-    "id": "src/loginCommand.ts:236:69-236:76:StringLiteral:empty",
+    "id": "src/loginCommand.ts:267:69-267:76:StringLiteral:empty",
+    "anchor": "fd3d4ff350d86a76",
     "reason": "With no file there is no top-level block, so the top level's path is never read."
   },
   {
-    "id": "src/loginCommand.ts:401:44-401:46:ArrayDeclaration:[\"Stryker was here\"]",
+    "id": "src/loginCommand.ts:432:44-432:46:ArrayDeclaration:[\"Stryker was here\"]",
+    "anchor": "cdba84e454820fef",
     "reason": "API keys change neither the URL, the transport nor the headers the login reads from an entry."
   },
   {
-    "id": "src/loginCommand.ts:401:48-401:50:ArrayDeclaration:[\"Stryker was here\"]",
+    "id": "src/loginCommand.ts:432:48-432:50:ArrayDeclaration:[\"Stryker was here\"]",
+    "anchor": "cf8a9054a9cae377",
     "reason": "API key files change neither the URL, the transport nor the headers the login reads from an entry."
   },
   {
-    "id": "src/loginCommand.ts:416:37-416:54:ObjectLiteral:{}",
+    "id": "src/loginCommand.ts:447:37-447:54:ObjectLiteral:{}",
+    "anchor": "0e9c7d99c273a24d",
     "reason": "Arguments built from a loaded file always pass the parser's checks, so its library mode never changes the result."
   },
   {
-    "id": "src/loginCommand.ts:416:48-416:52:BooleanLiteral:false",
+    "id": "src/loginCommand.ts:447:48-447:52:BooleanLiteral:false",
+    "anchor": "c74d76bb09cecb38",
     "reason": "Arguments built from a loaded file always pass the parser's checks, so its library mode never changes the result."
   },
   {
-    "id": "src/loginCommand.ts:492:7-492:28:CallExpression:empty",
+    "id": "src/loginCommand.ts:524:7-524:28:CallExpression:empty",
+    "anchor": "eea3703a72e4b81e",
     "reason": "The login's own abort promise settles the race first, so this rejection is never the one observed."
   },
   {
-    "id": "src/loginCommand.ts:494:44-494:58:ObjectLiteral:{}",
+    "id": "src/loginCommand.ts:526:44-526:58:ObjectLiteral:{}",
+    "anchor": "e5f52d49cfdd3665",
     "reason": "An AbortSignal dispatches \"abort\" once, so a listener added with or without once runs the same single time."
   },
   {
-    "id": "src/loginCommand.ts:494:52-494:56:BooleanLiteral:false",
+    "id": "src/loginCommand.ts:526:52-526:56:BooleanLiteral:false",
+    "anchor": "4f66f67d430e7f0d",
     "reason": "An AbortSignal dispatches \"abort\" once, so a listener added with or without once runs the same single time."
   },
   {
-    "id": "src/loginCommand.ts:497:34-497:41:StringLiteral:empty",
+    "id": "src/loginCommand.ts:529:34-529:41:StringLiteral:empty",
+    "anchor": "a8462b2b9d00a85a",
     "reason": "A later abort only closes an interface already closed and rejects a promise already settled, both no-ops."
   },
   {
-    "id": "src/loginCommand.ts:538:63-538:77:ObjectLiteral:{}",
+    "id": "src/loginCommand.ts:570:63-570:77:ObjectLiteral:{}",
+    "anchor": "d7224581b16c61ed",
     "reason": "An AbortSignal dispatches \"abort\" once, so a listener added with or without once runs the same single time."
   },
   {
-    "id": "src/loginCommand.ts:538:71-538:75:BooleanLiteral:false",
+    "id": "src/loginCommand.ts:570:71-570:75:BooleanLiteral:false",
+    "anchor": "3985912f3e29b32d",
     "reason": "An AbortSignal dispatches \"abort\" once, so a listener added with or without once runs the same single time."
   },
   {
-    "id": "src/loginCommand.ts:539:67-541:4:ObjectLiteral:{}",
+    "id": "src/loginCommand.ts:571:67-573:4:ObjectLiteral:{}",
+    "anchor": "1fa91e1044ae0494",
     "reason": "An AbortSignal dispatches \"abort\" once, so a listener added with or without once runs the same single time."
   },
   {
-    "id": "src/loginCommand.ts:540:11-540:15:BooleanLiteral:false",
+    "id": "src/loginCommand.ts:572:11-572:15:BooleanLiteral:false",
+    "anchor": "fdcf9e113b457163",
     "reason": "An AbortSignal dispatches \"abort\" once, so a listener added with or without once runs the same single time."
+  },
+  {
+    "id": "src/serverOptions.ts:61:10-61:38:ConditionalExpression:false",
+    "anchor": "8021b2db1ae4f61f",
+    "reason": "Every reader of a source's requestTimeout checks === undefined, so a copy holding undefined behaves as the source itself."
   }
 ]

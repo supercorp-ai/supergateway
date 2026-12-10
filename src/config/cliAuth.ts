@@ -90,15 +90,15 @@ export function oauthWritten(
 
 /**
  * A login's problems with the flags they came from named as such:
- * `--oauthCallbackPort must be a port`, not `oauth.callbackPort`. Every
- * field the flags set has a flag of that name.
+ * `--oauthCallbackPort must be a port`, not `oauth.callbackPort`, and one
+ * of the whole login `--oauth: …`, not `oauth: …`. Every field the flags
+ * set has a flag of that name.
  */
 export const flagProblems = (problems: string[]) =>
   problems.map((problem) =>
-    problem.replace(
-      /\boauth\.(\w+)/g,
-      (_, field: string) => `--oauth${cap(field)}`,
-    ),
+    problem
+      .replace(/^oauth:/, '--oauth:')
+      .replace(/\boauth\.(\w+)/g, (_, field: string) => `--oauth${cap(field)}`),
   )
 
 /** What a command line that gives the client secret is warned of. */
@@ -181,7 +181,6 @@ export function authFromCli(
       readOAuth(written, ['oauth'], warnings),
       ['oauth'],
     )!
-    block.problems = flagProblems(block.problems)
     // Whose account the server is reached as, with many users let in, is a
     // file's "tokenSharing": no flag says it.
     if (jwt)
@@ -190,6 +189,7 @@ export function authFromCli(
         '--jwtIssuer lets in everyone its issuer signs in, and --oauth would reach the remote server as one account for all of them. Whose account is meant ("tokenSharing") is set in a config file: use --config',
       )
     checkSharing(block, {}, ['oauth'], fail)
+    block.problems = flagProblems(block.problems)
     return {
       warnings,
       oauth: {

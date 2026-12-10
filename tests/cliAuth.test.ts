@@ -382,18 +382,16 @@ test('--jwtIssuer with --oauth is refused: whose account the server is reached a
   assert.match(hosted.oauth!.problems[0], /"loginMethod": "hosted"/)
 })
 
-// The check of "tokenSharing" runs after the problems are renamed for the
-// flags, so this one names the file's `oauth`, where the --jwtIssuer error
-// above names --oauth.
-test(
-  'the connect-page problem of --oauthLoginMethod hosted names the flags, as the others do',
-  { todo: 'checkSharing adds it after flagProblems: it begins "oauth:"' },
-  () => {
-    const hosted = read([...remote, '--oauthLoginMethod', 'hosted'])
-    assert.ok(!('error' in hosted))
-    assert.match(hosted.oauth!.problems[0], /^--oauth(LoginMethod)?\b/)
-  },
-)
+// The check of "tokenSharing" adds its problem before the problems are
+// renamed for the flags, so this one names --oauth, as the --jwtIssuer error
+// above does, not the file's `oauth`.
+test('the connect-page problem of --oauthLoginMethod hosted names the flags, as the others do', () => {
+  const hosted = read([...remote, '--oauthLoginMethod', 'hosted'])
+  assert.ok(!('error' in hosted))
+  assert.deepEqual(hosted.oauth!.problems, [
+    '--oauth: "loginMethod": "hosted" (the connect page) signs in each user, with "tokenSharing": "user"; for one account, use "browser", "print" or "device"',
+  ])
+})
 
 test('a URL that cannot be read is named as given, and refused as the gateway starts', () => {
   const auth = read(['--streamableHttp', 'not a url', '--oauth'])

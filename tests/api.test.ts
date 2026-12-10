@@ -68,6 +68,20 @@ test('takes exactly the command line flags, by their own names', () => {
     (name) => !(CLI_ONLY as readonly string[]).includes(name),
   )
   assert.deepEqual([...LIBRARY_FLAGS].sort(), declared.sort())
+  // Each with the kind the command line declares it as.
+  const kinds = declaredFlags()
+  assert.deepEqual(
+    ['header', 'port', 'stateful', 'stdio', 'logLevel'].map((name) =>
+      kinds.get(name),
+    ),
+    [
+      { kind: 'array', choices: undefined },
+      { kind: 'number', choices: undefined },
+      { kind: 'boolean', choices: undefined },
+      { kind: 'string', choices: undefined },
+      { kind: 'string', choices: ['debug', 'info', 'none'] },
+    ],
+  )
 })
 
 test(
@@ -603,6 +617,12 @@ test('--jwtIssuer and --jwtAudience take a list, as the command line takes them 
     await refused(
       { ...base, [name]: ['a', ''] },
       new RegExp(`^--${name} can't be an empty string$`),
+    )
+    // One string alone is the command line's one value, refused as
+    // `--jwtIssuer ''` is.
+    await refused(
+      { ...base, jwtIssuer: issuers[0], [name]: '' },
+      new RegExp(`^--${name}: Expected a non-empty string$`),
     )
   }
 })

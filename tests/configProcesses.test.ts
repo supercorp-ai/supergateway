@@ -157,6 +157,26 @@ test("a combined server's settings are its own, then its entry's, then the top l
   )
 })
 
+test("an entry's own process settings are its options, printed after its server", () => {
+  // As --printConfig writes it, key by key: only a combined server's are
+  // the server's own.
+  assert.equal(
+    JSON.stringify(
+      printableConfig(configOf({ a: { ...http, maxProcesses: 2 } })),
+    ),
+    JSON.stringify({
+      mcpServers: {
+        a: {
+          command: 'node',
+          args: ['server.js'],
+          outputTransport: 'streamableHttp',
+          maxProcesses: 2,
+        },
+      },
+    }),
+  )
+})
+
 test('the URL limits reach the entry, its own or the top level', () => {
   const config = configOf(
     {

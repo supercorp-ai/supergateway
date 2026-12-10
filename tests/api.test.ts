@@ -20,6 +20,7 @@ import {
 } from 'supergateway'
 import { initialize, rpc } from './helpers/gateway-process.js'
 import { declaredFlags, LIBRARY_FLAGS, CLI_ONLY } from '../src/flags.js'
+import { knownBugTest } from './helpers/known-bug.js'
 
 const mock = {
   command: process.execPath,
@@ -1065,6 +1066,32 @@ for (const [flag, output] of [
       assert.equal(lines.at(-1), 'closed')
     },
   )
+
+// combinedToStdio's stop takes its 'data' listener off stdin but leaves the
+// stream flowing, so the process never ends by itself; the SDK's transport,
+// which the bridges use, pauses stdin when it has no reader left.
+// Run with RUN_KNOWN_BUG_TESTS=1; a todo until then.
+knownBugTest(
+  'combinedToStdio leaves stdin flowing',
+  'servers combined on stdio closed by their caller let go of stdin',
+  options,
+  async (t) => {
+    const gateway = onStdio(
+      {
+        config: {
+          mcpServers: {
+            both: { outputTransport: 'stdio', mcpServers: { a: mock } },
+          },
+        },
+      },
+      { CLOSE: '1' },
+    )
+    t.after(() => gateway.child.kill())
+    // Still reading stdin, it would never end by itself.
+    assert.deepEqual(await gateway.exited, { code: 0, signal: null })
+    assert.equal(gateway.stderr().trimEnd().split('\n').at(-1), 'closed')
+  },
+)
 
 // close() stopped a Streamable HTTP bridge twice over: through the cleanup it
 // registered and through the stop it gave. Each ended the upstream session, so

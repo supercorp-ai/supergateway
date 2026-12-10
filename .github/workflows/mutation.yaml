@@ -129,12 +129,17 @@ jobs:
       # The verdicts of an earlier round on this commit, if one ran out of
       # budget: the pass keeps them and runs only what is left.
       - name: The last round's verdicts
+        id: last-round
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .supercov/runs
           key: mutation-${{ env.SUPERCOV }}-${{ github.sha }}-${{ inputs.base }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: mutation-${{ env.SUPERCOV }}-${{ github.sha }}-${{ inputs.base }}-
+      # Only for a first round. Supercov builds a share's run from the newest
+      # run of the command, so a fresh baseline beside the last round's
+      # verdicts would hide them and the round would start over.
       - name: The baseline run
+        if: steps.last-round.outputs.cache-matched-key == ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: mutation-baseline
@@ -143,7 +148,10 @@ jobs:
         run: ls .supercov/runs | tee restored.txt
       # A share fails if any mutant ended as an error (the command could not
       # run it), whatever the exit; otherwise 0, or 2 with nothing left to
-      # run (every mutant decided without running), passes.
+      # run (every mutant decided without running), passes. One kind of error
+      # is Supercov's own and known: a mutant it could place no switch for
+      # (5.0.1 cannot empty a body that declares a function). It is warned
+      # of, not failed on.
       - name: Run the share's mutants
         env:
           BASE: ${{ inputs.base }}
@@ -155,7 +163,7 @@ jobs:
           npx -y "$SUPERCOV" mutants --diff "$BASE" --shard "${{ matrix.shard }}/$SHARDS" --budget "$BUDGET" --json -- sh -c "$MUTATION_COMMAND" > mutation/shard-${{ matrix.shard }}.json || status=$?
           echo "exit $status"
           node -e 'const j = JSON.parse(require("fs").readFileSync("mutation/shard-${{ matrix.shard }}.json", "utf8")); console.log(JSON.stringify(j.summary))' || true
-          node -e 'const { summary } = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (summary.error > 0) { console.log(`::error::${summary.error} mutant(s) ended as errors`); process.exit(1) }' "mutation/shard-${{ matrix.shard }}.json"
+          node scripts/mutation-gate.mjs "mutation/shard-${{ matrix.shard }}.json"
           [ "$status" = 0 ] || [ "$status" = 2 ]
       # Also when the job is cancelled: the pass saves what it decided on
       # SIGTERM. Only this share's run goes on: every job holds the rest.

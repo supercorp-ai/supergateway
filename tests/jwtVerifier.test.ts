@@ -281,6 +281,9 @@ test('what is plainly no token for it is refused before any key is fetched', asy
     ],
     [`${header}.${payload}`, 'the token is not a signed JWT'],
     [`${header}.${payload}.${signature}.x`, 'the token is not a signed JWT'],
+    // More before a signed JWT: base64 of spaces, and a space, which a
+    // decoder skips, so the header still reads as JSON.
+    [`ICAg ${header}.${payload}.${signature}`, 'the token is not a signed JWT'],
     [`${header}.${payload}.${signature}=`, 'the token is not a signed JWT'],
     // Parts that are not JSON.
     [

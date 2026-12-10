@@ -158,6 +158,10 @@
     "reason": "The label reaches only a remote server's error lines, and a health probe's logger drops every error, so nothing logged or answered changes."
   },
   {
+    "id": "src/gateways/wsConnections.ts:53:9-53:34:ConditionalExpression:true",
+    "reason": "A number is never >= undefined, so without maxSessions the comparison is false either way."
+  },
+  {
     "id": "src/index.ts:108:53-108:59:StringLiteral:empty",
     "anchor": "d3f478ada90cf2f3",
     "reason": "getLogger only tells \"none\" and \"debug\" apart, so a logger made with an empty level logs as \"info\" does."
@@ -229,16 +233,28 @@
     "reason": "With no Origin, origin is not 'null' and hostnameOf(undefined) is undefined, never the Host's name, so the request is not same-origin either way."
   },
   {
+    "id": "src/lib/busyFile.ts:11:46-11:48:StringLiteral:Stryker was here!",
+    "reason": "A missing code becomes that placeholder, which is not one of the three busy codes, as the empty string is not."
+  },
+  {
     "id": "src/lib/combinedSpeaksModern.ts:78:54-78:58:BooleanLiteral:false",
     "reason": "A placeholder: `ask.speaks` is replaced on the next line, before it is stored or returned."
   },
   {
-    "id": "src/lib/connectPage.ts:1393:27-1393:29:StringLiteral:Stryker was here!",
+    "id": "src/lib/connectPage.ts:1306:30-1306:32:ArrayDeclaration:[\"Stryker was here\"]",
+    "reason": "A string has no expiresAt, and undefined > now is false for every now, -Infinity included, so the placeholder is filtered out, leaving [] either way."
+  },
+  {
+    "id": "src/lib/connectPage.ts:1394:27-1394:29:StringLiteral:Stryker was here!",
     "reason": "With no Cookie header the placeholder has no '=' and no sg-connect- name, so no sign-in is read, as with ''."
   },
   {
-    "id": "src/lib/connectPage.ts:1469:26-1469:28:StringLiteral:Stryker was here!",
+    "id": "src/lib/connectPage.ts:1470:26-1470:28:StringLiteral:Stryker was here!",
     "reason": "With no Cookie header the placeholder is never 'sg-other-account=1', so no other account is chosen, as with ''."
+  },
+  {
+    "id": "src/lib/connectPage.ts:257:5-257:26:CallExpression:empty",
+    "reason": "Every path after it puts this process's link for the key or throws, and one left behind by a throw is checked against the store before use and found gone, as no entry would be."
   },
   {
     "id": "src/lib/connectPage.ts:278:11-278:42:EqualityOperator:<=",
@@ -253,6 +269,14 @@
     "reason": "found() reads the sign-in record for any kind but 'link', so a kind of '' reads the same record as 'signin'."
   },
   {
+    "id": "src/lib/connectPage.ts:611:9-611:26:ConditionalExpression:true",
+    "reason": "Every sign-in relayed on one state is settled by the same login's done, one right after another, so dropping the state's entry at the first leaves the map as dropping it at the last does."
+  },
+  {
+    "id": "src/lib/connectPage.ts:615:11-615:32:ConditionalExpression:true",
+    "reason": "The sign-in is kept as JSON, which drops a field whose value is undefined, so the record written is the same."
+  },
+  {
     "id": "src/lib/connectPage.ts:627:52-627:54:StringLiteral:Stryker was here!",
     "reason": "A missing state's fallback is compared with sign-ins' states, which are never '' nor the placeholder, so no sign-in matches either way."
   },
@@ -265,8 +289,72 @@
     "reason": "found() reads the sign-in record for any kind but 'link', so a kind of '' reads the same record as 'signin'."
   },
   {
-    "id": "src/lib/connectPage.ts:786:26-786:35:EqualityOperator:<",
+    "id": "src/lib/connectPage.ts:720:11-720:19:StringLiteral:empty",
+    "reason": "found() reads the sign-in record for any kind but 'link', so a kind of '' reads the same record as 'signin'."
+  },
+  {
+    "id": "src/lib/connectPage.ts:738:24-740:10:MethodExpression:removed",
+    "reason": "The sign-in whose answer was just taken is marked taken, which every check of answered meets first, so also marking it answered changes nothing."
+  },
+  {
+    "id": "src/lib/connectPage.ts:739:24-739:38:ConditionalExpression:true",
+    "reason": "The sign-in whose answer was just taken is marked taken, which every check of answered meets first, so also marking it answered changes nothing."
+  },
+  {
+    "id": "src/lib/connectPage.ts:763:64-763:72:StringLiteral:empty",
+    "reason": "found() reads the sign-in record for any kind but 'link', so a kind of '' reads the same record as 'signin'."
+  },
+  {
+    "id": "src/lib/connectPage.ts:787:26-787:35:EqualityOperator:<",
     "reason": "With exactly 0 ms left the mutant naps 0 ms and reads once more before giving up, which is the same as the clock having read a millisecond earlier."
+  },
+  {
+    "id": "src/lib/connectPage.ts:814:49-814:63:ObjectLiteral:{}",
+    "reason": "aborted() removes itself from every signal, the one firing included, so once: true removes nothing more."
+  },
+  {
+    "id": "src/lib/connectPage.ts:814:57-814:61:BooleanLiteral:false",
+    "reason": "aborted() removes itself from every signal, the one firing included, so once: true removes nothing more."
+  },
+  {
+    "id": "src/lib/connectPage.ts:831:65-831:73:StringLiteral:empty",
+    "reason": "found() reads the sign-in record for any kind but 'link', so a kind of '' reads the same record as 'signin'."
+  },
+  {
+    "id": "src/lib/connectPage.ts:915:11-915:26:ConditionalExpression:true",
+    "reason": "The users' census, asked for while it is being listed, finds itself just listed (set before the listing) and is returned without listing again."
+  },
+  {
+    "id": "src/lib/connectPage.ts:915:20-915:26:StringLiteral:empty",
+    "reason": "The users' census, asked for while it is being listed, finds itself just listed (set before the listing) and is returned without listing again."
+  },
+  {
+    "id": "src/lib/fileLock.ts:161:52-161:54:ArrayDeclaration:[\"Stryker was here\"]",
+    "reason": "The placeholder would only make a lock at that exact relative path count as held already, and every lock is taken at a path in the store's directory."
+  },
+  {
+    "id": "src/lib/fileLock.ts:169:27-171:4:BlockStatement:{}",
+    "reason": "A settled turn left in the map only makes the next caller wait on a promise already settled, which it passes at once; one entry is kept per lock path."
+  },
+  {
+    "id": "src/lib/fileLock.ts:170:38-170:56:CallExpression:empty",
+    "reason": "A settled turn left in the map only makes the next caller wait on a promise already settled, which it passes at once; one entry is kept per lock path."
+  },
+  {
+    "id": "src/lib/fileLock.ts:170:9-170:36:ConditionalExpression:false",
+    "reason": "A settled turn left in the map only makes the next caller wait on a promise already settled, which it passes at once; one entry is kept per lock path."
+  },
+  {
+    "id": "src/lib/fileLock.ts:246:5-246:22:CallExpression:empty",
+    "reason": "releaseHeld() leaves any lock whose owner file does not name the id it kept, and a released lock's random id never owns a lock again, so a stale entry is skipped like a lock taken over."
+  },
+  {
+    "id": "src/lib/fileLock.ts:267:52-270:4:BlockStatement:{}",
+    "reason": "abandoned() runs before stopped() at every look, and its first call always sets lease and beat, so what the constructor sets is never read."
+  },
+  {
+    "id": "src/lib/fileLock.ts:269:17-269:35:ArithmeticOperator:*",
+    "reason": "abandoned() runs before stopped() at every look, and its first call always sets lease and beat, so what the constructor sets is never read."
   },
   {
     "id": "src/lib/fileLock.ts:370:45-370:47:StringLiteral:Stryker was here!",
@@ -281,8 +369,24 @@
     "reason": "An owner file that does not parse then throws a TypeError instead of returning, and the only caller, take's finally, ignores every failure of release alike."
   },
   {
+    "id": "src/lib/fileLock.ts:412:47-412:51:BooleanLiteral:false",
+    "reason": "Without force, removing what another already cleared fails with ENOENT, which take's release(...).catch(ignore) swallows as it swallows every failure of release."
+  },
+  {
     "id": "src/lib/fileLock.ts:430:11-430:68:OptionalChaining:.id",
     "reason": "An owner file that does not parse then throws a TypeError, which the try/catch around it turns into the same skip of that lock as the continue."
+  },
+  {
+    "id": "src/lib/fileLock.ts:434:47-434:51:BooleanLiteral:false",
+    "reason": "The directory was renamed to that name just before and nothing else removes it for a day, so rmSync finds it with or without force, and any failure there is caught."
+  },
+  {
+    "id": "src/lib/fileLock.ts:469:47-469:53:StringLiteral:empty",
+    "reason": "readFileSync with an empty encoding returns a Buffer, which JSON.parse reads as the same text."
+  },
+  {
+    "id": "src/lib/fileLock.ts:486:11-488:4:BlockStatement:{}",
+    "reason": "An empty catch block falls off the function, which returns undefined as the removed return did."
   },
   {
     "id": "src/lib/fileLock.ts:494:50-494:52:StringLiteral:Stryker was here!",
@@ -333,6 +437,10 @@
     "reason": "Nothing reads the key verdict's field: an API key's verdict is told apart only by having neither a refusal nor an auth."
   },
   {
+    "id": "src/lib/inboundAuth.ts:372:52-372:56:BooleanLiteral:false",
+    "reason": "Nothing reads the key verdict's field: an API key's verdict is told apart only by having neither a refusal nor an auth."
+  },
+  {
     "id": "src/lib/inboundAuth.ts:384:9-384:26:ConditionalExpression:true",
     "reason": "A refusal kept as authenticated has no auth and no expiry, so authOf and onExpiry read undefined either way, and a refused request reaches no route."
   },
@@ -357,8 +465,24 @@
     "reason": "The token is trimmed after the match, so one or several spaces after the scheme give the same token."
   },
   {
+    "id": "src/lib/jwtVerifier.ts:350:17-350:65:Regex:^([!#$%&'*+.^_`|~0-9A-Za-z-]+)(?:[ \\t]+(.*))$",
+    "reason": "A header with a scheme and no token gives no token either way: the original matches it with an empty token, which is undefined, and this one does not match it."
+  },
+  {
+    "id": "src/lib/jwtVerifier.ts:350:17-350:65:Regex:^([!#$%&'*+.^_`|~0-9A-Za-z-]+)(?:[ \\t]+(.*))?",
+    "reason": "The only characters . does not match are line breaks, which Node's HTTP parser refuses in a header value, so every Authorization header that arrives reaches the end either way."
+  },
+  {
     "id": "src/lib/jwtVerifier.ts:351:22-351:24:StringLiteral:Stryker was here!",
     "reason": "With no Authorization header the placeholder's scheme is not Bearer, so there is no token, as with ''."
+  },
+  {
+    "id": "src/lib/loopbackHost.ts:9:33-9:43:Regex:\\[|\\]$",
+    "reason": "Every caller passes a URL's hostname, where [ and ] appear only as an IPv6 literal's first and last characters, so anchoring them or not removes the same brackets."
+  },
+  {
+    "id": "src/lib/loopbackHost.ts:9:33-9:43:Regex:^\\[|\\]",
+    "reason": "Every caller passes a URL's hostname, where [ and ] appear only as an IPv6 literal's first and last characters, so anchoring them or not removes the same brackets."
   },
   {
     "id": "src/lib/oauthCallback.ts:146:39-146:49:Regex:\\[|\\]$",
@@ -373,12 +497,28 @@
     "reason": "Every page is answered with Connection: close before close() stops the servers, and server.close() ends idle connections on the Node versions OAuth runs on (20+), so no connection is left for closeAllConnections to end."
   },
   {
+    "id": "src/lib/oauthClient.ts:373:7-373:37:ConditionalExpression:false",
+    "reason": "Without the check, the grant's client id, a document URL, is looked for among registrations, whose server-given ids are never that URL, so the same public client is returned."
+  },
+  {
     "id": "src/lib/oauthClient.ts:393:71-393:73:ArrayDeclaration:[\"Stryker was here\"]",
     "reason": "forgetClient finds the registration by issuer and redirect URI only, so the grant types passed with it are never read."
   },
   {
     "id": "src/lib/oauthClient.ts:454:5-454:47:ConditionalExpression:true",
     "reason": "Without an expiry the subtraction is NaN, and NaN < 60000 is false, which is what skipping the comparison gives."
+  },
+  {
+    "id": "src/lib/oauthDiscovery.ts:198:11-198:17:ConditionalExpression:true",
+    "reason": "Metadata found is returned at once, so a problem pushed for it is never read."
+  },
+  {
+    "id": "src/lib/oauthDiscovery.ts:342:7-342:26:ConditionalExpression:true",
+    "reason": "found is only set by a look that answered, and a candidate that did not answer either threw or set busyAt, so !answered alone decides."
+  },
+  {
+    "id": "src/lib/oauthDiscovery.ts:342:7-342:36:ConditionalExpression:true",
+    "reason": "found is only set by a look that answered, and a candidate that did not answer either threw or set busyAt, so !answered alone decides."
   },
   {
     "id": "src/lib/oauthGrant.ts:264:6-264:35:ConditionalExpression:true",
@@ -389,12 +529,48 @@
     "reason": "With no expiry, undefined minus a time is NaN and NaN < anything is false, so the token is used either way."
   },
   {
+    "id": "src/lib/oauthGrant.ts:351:47-351:52:Regex:\\s",
+    "reason": "Splitting on single spaces only adds empty strings, which match no configured scope in the granted set and which the filter drops from the configured ones, so the missing scopes are the same."
+  },
+  {
+    "id": "src/lib/oauthGrant.ts:353:14-353:19:Regex:\\s",
+    "reason": "Splitting on single spaces only adds empty strings, which match no configured scope in the granted set and which the filter drops from the configured ones, so the missing scopes are the same."
+  },
+  {
     "id": "src/lib/oauthGrant.ts:397:35-397:40:Regex:\\s",
     "reason": "Splitting on single spaces only adds empty strings, which filter(Boolean) removes, so the scope set is the same."
   },
   {
     "id": "src/lib/oauthGrant.ts:401:54-401:59:EqualityOperator:<=",
     "reason": "The compared names are an object's own keys, which are never equal, so < and <= sort them alike."
+  },
+  {
+    "id": "src/lib/oauthGrant.ts:483:29-483:38:UpdateOperator:--",
+    "reason": "attempt is only compared with 0, and counting down moves it away from 0 as counting up does."
+  },
+  {
+    "id": "src/lib/oauthHttp.ts:281:42-281:56:ObjectLiteral:{}",
+    "reason": "done() removes the listener as the request ends, and the caller's signal fires 'abort' at most once, so once: true changes nothing."
+  },
+  {
+    "id": "src/lib/oauthHttp.ts:281:50-281:54:BooleanLiteral:false",
+    "reason": "done() removes the listener as the request ends, and the caller's signal fires 'abort' at most once, so once: true changes nothing."
+  },
+  {
+    "id": "src/lib/oauthHttp.ts:282:79-284:4:ObjectLiteral:{}",
+    "reason": "The deadline signal is made for one request and fires 'abort' at most once, so a listener left on it never runs again."
+  },
+  {
+    "id": "src/lib/oauthHttp.ts:283:11-283:15:BooleanLiteral:false",
+    "reason": "The deadline signal is made for one request and fires 'abort' at most once, so a listener left on it never runs again."
+  },
+  {
+    "id": "src/lib/oauthHttp.ts:314:26-314:28:StringLiteral:Stryker was here!",
+    "reason": "With no content type the media type is that placeholder, which is neither JSON nor a form, as the empty string is not, so there is no body either way."
+  },
+  {
+    "id": "src/lib/oauthHttp.ts:354:62-354:64:StringLiteral:Stryker was here!",
+    "reason": "A missing code becomes that placeholder, which is no TLS code, as the empty string is not, so the message is the same."
   },
   {
     "id": "src/lib/oauthLogin.ts:278:45-278:50:Regex:\\s",
@@ -435,6 +611,18 @@
   {
     "id": "src/lib/oauthLogin.ts:948:13-948:27:ConditionalExpression:false",
     "reason": "A poll failing because the signal aborted is either rethrown, or polled again, where the aborted wait and the check after it throw the signal's reason; finish() and login() report a stopped login the same either way."
+  },
+  {
+    "id": "src/lib/oauthStorage.ts:437:12-437:22:EqualityOperator:>=",
+    "reason": "Generation 0 is never written (generations start at 1), so looking for it too finds nothing and stops at 1, where > 1 stops."
+  },
+  {
+    "id": "src/lib/oauthStorage.ts:508:29-508:44:ObjectLiteral:{}",
+    "reason": "The temporary was just linked into place and is still there, so removing it with or without force does the same, and the .catch(ignore) swallows any failure alike."
+  },
+  {
+    "id": "src/lib/oauthStorage.ts:508:38-508:42:BooleanLiteral:false",
+    "reason": "The temporary was just linked into place and is still there, so removing it with or without force does the same, and the .catch(ignore) swallows any failure alike."
   },
   {
     "id": "src/lib/oauthStorage.ts:549:37-549:52:ObjectLiteral:{}",
@@ -591,6 +779,14 @@
   {
     "id": "src/lib/sharedProcess.ts:506:9-506:33:ConditionalExpression:false",
     "reason": "With no level set, LEVELS.indexOf(undefined) is -1, so every level compares as heard, as the early return says."
+  },
+  {
+    "id": "src/lib/streamableHttpApp.ts:82:7-82:12:ConditionalExpression:true",
+    "reason": "Without a jwt no request is let in by a token, so onExpiry finds no expiry and the handler only calls next()."
+  },
+  {
+    "id": "src/lib/streamableHttpApp.ts:83:7-83:14:ConditionalExpression:true",
+    "reason": "express.json() passes over a request whose body it already read (req._body), and one it skipped it skips again, so a second parser changes nothing."
   },
   {
     "id": "src/lib/upstreamAuth.ts:1338:5-1338:36:ConditionalExpression:false",

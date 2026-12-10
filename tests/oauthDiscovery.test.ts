@@ -289,6 +289,16 @@ test('of several authorization servers, the first that can be used is', async (t
     discover(new URL(pinned.resource), { issuer: 'http://127.0.0.1:1' }),
     (error: Error) => error instanceof OAuthHttpError && error.unreachable,
   )
+  // Each says why, one after another.
+  const twice = await server(t, {
+    prmChange: (prm) => ({
+      ...prm,
+      authorization_servers: ['https://as.example/?a', 'https://as.example/?b'],
+    }),
+  })
+  await assert.rejects(discover(new URL(twice.resource)), {
+    message: `No usable authorization server for ${twice.resource}. https://as.example/?a: The issuer https://as.example/?a has a query; issuers have none; https://as.example/?b: The issuer https://as.example/?b has a query; issuers have none`,
+  })
   const silent = await server(t, { metadata: 'none' })
   await assert.rejects(discover(new URL(silent.resource)), {
     message: `No usable authorization server for ${silent.resource}. ${silent.issuer}: no metadata found`,
@@ -356,6 +366,16 @@ test('the resource metadata a 401 points to is the one used', async (t) => {
     }),
     {
       message: `The server pointed to resource metadata at ${as.origin}/.well-known/oauth-protected-resource/elsewhere, and none is there`,
+    },
+  )
+  // Where it points must be safe to go.
+  await assert.rejects(
+    discover(new URL(as.resource), {
+      resourceMetadataUrl: 'http://mcp.example/prm',
+    }),
+    {
+      message:
+        'The resource_metadata URL must use https (http only on this machine): http://mcp.example/prm',
     },
   )
 })
@@ -760,11 +780,14 @@ test('an address guessed at that cannot answer now is passed over; if none has i
       '/.well-known/openid-configuration': 429,
     },
   })
-  await assert.rejects(
-    discover(new URL(both.resource)),
-    (error: Error) =>
-      error instanceof OAuthBusyError && / answered 503: /.test(error.message),
-  )
+  await assert.rejects(discover(new URL(both.resource)), (error: Error) => {
+    assert.ok(error instanceof OAuthBusyError)
+    assert.equal(
+      error.message,
+      `The authorization server metadata at ${both.origin} answered 503: try again later`,
+    )
+    return true
+  })
   const prmBusy = await server(t, {
     prm: 'root',
     failing: {
@@ -772,11 +795,14 @@ test('an address guessed at that cannot answer now is passed over; if none has i
       '/.well-known/oauth-protected-resource': 503,
     },
   })
-  await assert.rejects(
-    discover(new URL(prmBusy.resource)),
-    (error: Error) =>
-      error instanceof OAuthBusyError && / answered 502: /.test(error.message),
-  )
+  await assert.rejects(discover(new URL(prmBusy.resource)), (error: Error) => {
+    assert.ok(error instanceof OAuthBusyError)
+    assert.equal(
+      error.message,
+      `The resource metadata at ${prmBusy.origin} answered 502: try again later`,
+    )
+    return true
+  })
   // One answered "not here" (or sent the gateway elsewhere): the server
   // has none, as if none could not say.
   for (const [failing, awayFrom] of [
@@ -833,6 +859,13 @@ test('an address the server pointed to, or the configuration named, that cannot 
     discover(new URL(as.resource), {
       authServerMetadataUrl: `${as.origin}/.well-known/oauth-authorization-server`,
     }),
-    OAuthBusyError,
+    (error: Error) => {
+      assert.ok(error instanceof OAuthBusyError)
+      assert.equal(
+        error.message,
+        `The authorization server metadata at ${as.origin} answered 503: try again later`,
+      )
+      return true
+    },
   )
 })

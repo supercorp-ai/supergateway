@@ -1075,7 +1075,7 @@ const combined = {
       both: { outputTransport: 'stdio', mcpServers: { a: mock } },
     },
   },
-} as const
+}
 
 test(
   'servers combined on stdio closed by their caller let go of stdin',

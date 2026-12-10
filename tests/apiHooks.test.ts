@@ -493,6 +493,46 @@ test(
 )
 
 test(
+  'a client that resets its upgrade while the onRequest hook decides cannot crash the caller',
+  options,
+  async (t) => {
+    const asked: (() => void)[] = []
+    const gateway = await started(
+      t,
+      { stdio: mockCommand, outputTransport: 'ws', ...local },
+      {
+        onRequest: (request) =>
+          request.path === '/message'
+            ? new Promise((resolve) => asked.push(() => resolve(undefined)))
+            : undefined,
+      },
+    )
+    const uncaught: unknown[] = []
+    const record = (error: unknown) => uncaught.push(error)
+    process.on('uncaughtException', record)
+    t.after(() => process.off('uncaughtException', record))
+    const socket = connect(gateway.port!, '127.0.0.1', () =>
+      socket.write(
+        'GET /message HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n',
+      ),
+    )
+    socket.on('error', () => {})
+    await until(() => asked.length === 1, 'the hook was asked')
+    // Reset while the hook decides: the gateway reads the reset first.
+    socket.resetAndDestroy()
+    await new Promise((resolve) => socket.once('close', resolve))
+    // A request after the reset is served once the reset was read.
+    const ws = new WebSocket(`ws://127.0.0.1:${gateway.port}/message`)
+    ws.on('error', () => {})
+    await until(() => asked.length === 2, 'the next upgrade was asked')
+    asked.forEach((allow) => allow())
+    await new Promise((resolve) => ws.once('open', resolve))
+    ws.close()
+    assert.deepEqual(uncaught, [])
+  },
+)
+
+test(
   'close() ends an upgrade whose onRequest hook never settles',
   options,
   async () => {

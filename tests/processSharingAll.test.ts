@@ -219,30 +219,35 @@ test(
   },
 )
 
+// Stopped with a client connected, a WebSocket gateway closes it as it does
+// when the client's own process stops: a process every client shares ends no
+// connection by stopping, and its WebSocket server waits for every client to
+// go. The client sees the same close in both, and the gateway exits at once.
 test(
   'a WebSocket gateway sharing one process stops when told to, with a client connected',
-  {
-    ...options,
-    todo: 'its WebSocket server waits for every client to go, and the shared process stopping ends none of them',
-  },
+  { timeout: gatewayTimeout(20000) },
   async (t) => {
-    const dir = pidDirectory(t)
-    const { base, gateway: launched } = await gateway(t, {
-      ...shared(dir),
-      outputTransport: 'ws',
-    })
-    const socket = await connected(t, base)
-    const answer = once(socket, 'message')
-    socket.send(JSON.stringify(initialize(1)))
-    await answer
-    launched.interrupt('SIGTERM')
-    const stopped = await Promise.race([
-      launched.exited.then(() => true),
-      delay(5000, false),
-    ])
-    // Not left for the teardown to wait on.
-    if (!stopped) launched.signal('SIGKILL')
-    assert.ok(stopped, 'still running 5 s after SIGTERM')
+    const stopped = async (sharing: Record<string, unknown>) => {
+      const dir = pidDirectory(t)
+      const { base, gateway: launched } = await gateway(t, {
+        ...shared(dir),
+        ...sharing,
+        outputTransport: 'ws',
+      })
+      const socket = await connected(t, base)
+      const answer = once(socket, 'message')
+      socket.send(JSON.stringify(initialize(1)))
+      await answer
+      const [code, reason] = (await Promise.all([
+        once(socket, 'close'),
+        launched.interrupt('SIGTERM'),
+      ]).then(([event]) => event)) as [number, Buffer]
+      assert.deepEqual(await launched.exited, { code: 0, signal: null })
+      return { code, reason: String(reason) }
+    }
+    const alone = await stopped({ processSharing: undefined })
+    assert.deepEqual(alone, { code: 1011, reason: 'MCP server process exited' })
+    assert.deepEqual(await stopped({}), alone)
   },
 )
 

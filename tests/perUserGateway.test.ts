@@ -1182,6 +1182,53 @@ test(
 )
 
 test(
+  '2026-07-28, servers combined: one server that signs in each user is enough for each to be relayed as themselves',
+  options,
+  async (t) => {
+    // A remote server that signs in no one: another gateway.
+    const openPort = await unusedPort()
+    const open = launchGateway(
+      t,
+      [
+        '--stdio',
+        'node tests/helpers/modern-bridge-peer.mjs',
+        '--outputTransport',
+        'streamableHttp',
+        '--port',
+        String(openPort),
+      ],
+      { MODERN_WIRE: '1' },
+    )
+    await open.ready()
+    const setup = await setUp(t, (mcp) => ({
+      path: '/',
+      outputTransport: 'streamableHttp',
+      mcpServers: {
+        up: {
+          url: `${mcp.origin}/modern`,
+          type: 'streamableHttp',
+          oauth: { tokenSharing: 'user' },
+        },
+        open: {
+          url: `http://127.0.0.1:${openPort}/mcp`,
+          type: 'streamableHttp',
+          toolPrefix: 'open_',
+        },
+      },
+    }))
+    const alice = await setup.tokenOf('alice')
+    assert.ok((await whoami(setup, 'stateless', alice)).error)
+    await setup.browser('alice').connect(setup.logins[0].url)
+    const hers = await modern(setup, alice, 'whoami')
+    assert.deepEqual(
+      hers.message.result,
+      { content: [{ type: 'text', text: 'alice@up' }] },
+      JSON.stringify(hers),
+    )
+  },
+)
+
+test(
   '2026-07-28, servers combined: one user’s answer to whether they speak it is not another’s',
   options,
   async (t) => {

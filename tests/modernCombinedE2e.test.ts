@@ -436,3 +436,42 @@ test(
     assert.deepEqual(echoed.message.result.structuredContent, { value: 'near' })
   },
 )
+
+test(
+  'what a list found is kept for the entry: a prompt asked for after it goes to its server without listing again',
+  options,
+  async (t) => {
+    const tracePath = join(scratch(t), 'trace.jsonl')
+    const { base } = await serve(t, {
+      all: {
+        mcpServers: {
+          near: { ...paged, env: { ...paged.env, MODERN_TRACE: tracePath } },
+          far: { ...signed(join(scratch(t), 'far.jsonl')), toolPrefix: 's_' },
+        },
+      },
+    })
+    const url = `${base}/all/mcp`
+    const listed = await post(url, 'prompts/list')
+    assert.deepEqual(
+      listed.message.result.prompts.map(({ name }: { name: string }) => name),
+      ['greet'],
+    )
+    for (const who of ['you', 'them']) {
+      const prompt = await post(url, 'prompts/get', {
+        name: 'greet',
+        arguments: { who },
+      })
+      assert.equal(
+        prompt.message.result.messages[0].content.text,
+        `hello ${who}`,
+      )
+    }
+    const lists = readFileSync(tracePath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+      .filter((entry) => entry.message?.method === 'prompts/list')
+    // By the list alone.
+    assert.equal(lists.length, 1)
+  },
+)

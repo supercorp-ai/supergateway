@@ -3,7 +3,10 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
+// The `ws` client: `WebSocket` is not global on Node 18 and 20.
+import { WebSocket } from 'ws'
 import {
   gatewayTimeout,
   initialize,
@@ -187,6 +190,74 @@ test(
     assert.equal(startedIn(dir), 2)
   },
 )
+
+test(
+  'WebSocket connections share one process, and the health check pings it',
+  options,
+  async (t) => {
+    const dir = pidDirectory(t)
+    const { base } = await gateway(t, {
+      ...shared(dir),
+      outputTransport: 'ws',
+      healthEndpoint: '/healthz',
+      healthCheck: 'server',
+    })
+    const sockets = await Promise.all([1, 2].map(() => connected(t, base)))
+    const versions = await Promise.all(
+      sockets.map(async (socket) => {
+        const answer = once(socket, 'message')
+        socket.send(JSON.stringify(initialize(1)))
+        const [data] = await answer
+        return JSON.parse(String(data)).result.serverInfo.version as string
+      }),
+    )
+    assert.equal(new Set(versions).size, 1)
+    await (await fetch(`${base}/healthz`)).text()
+    assert.equal(startedIn(dir), 1)
+    // Gone before the gateway is stopped: see the next test.
+    await Promise.all(sockets.map(disconnected))
+  },
+)
+
+test(
+  'a WebSocket gateway sharing one process stops when told to, with a client connected',
+  {
+    ...options,
+    todo: 'its WebSocket server waits for every client to go, and the shared process stopping ends none of them',
+  },
+  async (t) => {
+    const dir = pidDirectory(t)
+    const { base, gateway: launched } = await gateway(t, {
+      ...shared(dir),
+      outputTransport: 'ws',
+    })
+    const socket = await connected(t, base)
+    const answer = once(socket, 'message')
+    socket.send(JSON.stringify(initialize(1)))
+    await answer
+    launched.interrupt('SIGTERM')
+    const stopped = await Promise.race([
+      launched.exited.then(() => true),
+      delay(5000, false),
+    ])
+    // Not left for the teardown to wait on.
+    if (!stopped) launched.signal('SIGKILL')
+    assert.ok(stopped, 'still running 5 s after SIGTERM')
+  },
+)
+
+const connected = async (t: TestContext, base: string) => {
+  const socket = new WebSocket(`${base.replace('http', 'ws')}/message`)
+  t.after(() => socket.terminate())
+  await once(socket, 'open')
+  return socket
+}
+
+const disconnected = async (socket: WebSocket) => {
+  const closed = once(socket, 'close')
+  socket.terminate()
+  await closed
+}
 
 test('SSE sessions share one process', options, async (t) => {
   const dir = pidDirectory(t)

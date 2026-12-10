@@ -1435,36 +1435,53 @@ test('a grant whose refreshing is paused is refused without waiting for its lock
   assert.equal(locked, 0)
 })
 
-test(
-  'a caller that gives up waiting for the lock uses the token its holder saved meanwhile',
-  {
-    todo: 'LockBusyError is thrown as it is, though the grant may hold a good token by then',
-  },
-  async (t) => {
-    const { as, context, record } = await setUp(t)
-    const tokens = await login(as, context)
-    const real = context.storage
-    // Another process refreshed and saved, and still holds the lock when
-    // this one gives up on it.
-    const busy: OAuthStorage = Object.assign(Object.create(real), {
-      lock: async () => {
-        const kept = (await real.read(record))!
-        await real.write(
-          record,
-          {
-            ...(kept.value as GrantValue),
-            accessToken: 'saved-by-the-holder',
-            issuedAt: Date.now(),
-            expiresAt: Date.now() + 3600_000,
-          },
-          kept.generation,
-        )
-        throw new LockBusyError(`${record.kind}.lock`, 60000)
-      },
-    })
-    assert.equal(
-      await accessToken({ ...context, storage: busy }, tokens.accessToken),
-      'saved-by-the-holder',
-    )
-  },
-)
+test('a caller that gives up waiting for the lock uses the token its holder saved meanwhile', async (t) => {
+  const { as, context, record } = await setUp(t)
+  const tokens = await login(as, context)
+  const real = context.storage
+  // Another process refreshed and saved, and still holds the lock when
+  // this one gives up on it.
+  const busy: OAuthStorage = Object.assign(Object.create(real), {
+    lock: async () => {
+      const kept = (await real.read(record))!
+      await real.write(
+        record,
+        {
+          ...(kept.value as GrantValue),
+          accessToken: 'saved-by-the-holder',
+          issuedAt: Date.now(),
+          expiresAt: Date.now() + 3600_000,
+        },
+        kept.generation,
+      )
+      throw new LockBusyError(`${record.kind}.lock`, 60000)
+    },
+  })
+  assert.equal(
+    await accessToken({ ...context, storage: busy }, tokens.accessToken),
+    'saved-by-the-holder',
+  )
+})
+
+test('a caller that gives up waiting for the lock, with no token saved meanwhile, is told the lock is busy', async (t) => {
+  const { as, context, record } = await setUp(t)
+  const tokens = await login(as, context)
+  const real = context.storage
+  // Another process holds the lock, and has saved nothing yet.
+  const busy: OAuthStorage = Object.assign(Object.create(real), {
+    lock: async () => {
+      throw new LockBusyError(`${record.kind}.lock`, 60000)
+    },
+  })
+  await assert.rejects(
+    accessToken({ ...context, storage: busy }, tokens.accessToken),
+    (error) =>
+      error instanceof LockBusyError &&
+      error.message === new LockBusyError(`${record.kind}.lock`, 60000).message,
+  )
+  // Nothing was written in its place.
+  assert.equal(
+    ((await real.read(record))!.value as GrantValue).accessToken,
+    tokens.accessToken,
+  )
+})

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { LockLostError } from './fileLock.js'
+import { LockBusyError, LockLostError } from './fileLock.js'
 import { sameIssuer, type AuthServer } from './oauthDiscovery.js'
 import {
   OAuthConflictError,
@@ -417,10 +417,13 @@ async function refreshUnderLock(context: GrantContext, refused?: string) {
   try {
     return await refreshHolding(context, refused)
   } catch (error) {
-    // The lock was lost meanwhile and another holder moved the grant on:
-    // what it holds now is the answer.
+    // The lock was lost meanwhile and another holder moved the grant on, or
+    // was given up on while its holder refreshed: what the grant holds now
+    // is the answer.
     if (!(
-      error instanceof OAuthConflictError || error instanceof LockLostError
+      error instanceof OAuthConflictError ||
+      error instanceof LockLostError ||
+      error instanceof LockBusyError
     ))
       throw error
     const usable = current(

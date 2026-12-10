@@ -41,6 +41,10 @@
     "reason": "yargs showHelp with an empty level prints to stderr, as \"error\" does."
   },
   {
+    "id": "src/config/cliAuth.ts:101:16-101:33:Regex:\\boauth\\.(\\w)",
+    "reason": "cap() upper-cases only the first letter and the rest of the name stays in the text, so replacing \"oauth.c\" or \"oauth.callbackPort\" both give --oauthCallbackPort."
+  },
+  {
     "id": "src/config/cliAuth.ts:182:7-182:16:ArrayDeclaration:[]",
     "anchor": "9ce96722757115ed",
     "reason": "With no top-level block nothing is misplaced, so mergeOAuth never reads the top level's path."
@@ -49,10 +53,6 @@
     "id": "src/config/cliAuth.ts:182:8-182:15:StringLiteral:empty",
     "anchor": "c50aea62b8727f3d",
     "reason": "With no top-level block nothing is misplaced, so mergeOAuth never reads the top level's path."
-  },
-  {
-    "id": "src/config/cliAuth.ts:99:7-99:24:Regex:\\boauth\\.(\\w)",
-    "reason": "cap() upper-cases only the first letter and the rest of the name stays in the text, so replacing \"oauth.c\" or \"oauth.callbackPort\" both give --oauthCallbackPort."
   },
   {
     "id": "src/config/cliForEntry.ts:161:5-163:6:MethodExpression:removed",
@@ -545,7 +545,7 @@
     "reason": "The compared names are an object's own keys, which are never equal, so < and <= sort them alike."
   },
   {
-    "id": "src/lib/oauthGrant.ts:483:29-483:38:UpdateOperator:--",
+    "id": "src/lib/oauthGrant.ts:486:29-486:38:UpdateOperator:--",
     "reason": "attempt is only compared with 0, and counting down moves it away from 0 as counting up does."
   },
   {

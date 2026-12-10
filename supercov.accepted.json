@@ -168,6 +168,14 @@
     "reason": "no() is only used as `moved`, which is only tested for truthiness, and undefined is as falsy as false."
   },
   {
+    "id": "src/lib/hooks.ts:113:74-113:76:StringLiteral:Stryker was here!",
+    "reason": "A principal's id is always 'user:' and a hash, never empty, so a request with no principal is told apart from every token's owner by any default string, compared only for equality and never shown."
+  },
+  {
+    "id": "src/lib/hooks.ts:117:38-117:40:StringLiteral:Stryker was here!",
+    "reason": "A chosen partition always starts with 'key:' or 'env:', so a request with no partition is told apart from every chosen one by any default string, compared only for equality and never shown."
+  },
+  {
     "id": "src/lib/hooks.ts:175:12-175:40:ConditionalExpression:false",
     "reason": "A combined member whose remote does not sign in each user becomes a copy holding the same upstream object; nothing keys on the member object, so the copy is used exactly as the member is."
   },
@@ -364,6 +372,10 @@
     "reason": "With no cap, a count compared with >= undefined is false, so dropping the max !== undefined check gives the same answer."
   },
   {
+    "id": "src/lib/processPool.ts:282:7-282:45:CallExpression:empty",
+    "reason": "A give-up past its end left in the map lets the partition's clients in all the same, since share() compares its time on every call, and the next restart's sweep drops it."
+  },
+  {
     "id": "src/lib/processPool.ts:330:13-330:30:ConditionalExpression:true",
     "reason": "With no cap, held.size >= undefined is false, so dropping the max !== undefined check gives the same answer."
   },
@@ -380,8 +392,16 @@
     "reason": "take() gets an undefined key only for a slot whose key is already undefined (share and bind find only those for it), so assigning it changes nothing."
   },
   {
+    "id": "src/lib/processPool.ts:490:9-490:30:ConditionalExpression:true",
+    "reason": "With no maxUses, a use count compared with >= undefined is false, so dropping the maxUses !== undefined check gives the same answer."
+  },
+  {
     "id": "src/lib/processPool.ts:571:9-571:32:ConditionalExpression:true",
     "reason": "With no queue limit, waiting.length >= undefined is false, so dropping the maxQueued !== undefined check gives the same answer."
+  },
+  {
+    "id": "src/lib/processPool.ts:600:51-600:65:ObjectLiteral:{}",
+    "reason": "An AbortSignal dispatches abort only once, and the listener is removed when the wait ends either way, so it runs once with or without the once option."
   },
   {
     "id": "src/lib/processPool.ts:600:59-600:63:BooleanLiteral:false",
@@ -406,6 +426,10 @@
   {
     "id": "src/lib/processSupply.ts:317:23-317:25:ArrayDeclaration:[\"Stryker was here\"]",
     "reason": "Once the reservation is set, write() never reads held again, so what it is reset to is never used."
+  },
+  {
+    "id": "src/lib/processSupply.ts:353:14-353:29:ConditionalExpression:true",
+    "reason": "Without an id the mutant deletes undefined from fromServer, which never holds undefined: ids are added only when present."
   },
   {
     "id": "src/lib/processSupply.ts:399:18-399:33:ConditionalExpression:true",

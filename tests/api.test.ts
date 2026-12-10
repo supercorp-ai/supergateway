@@ -20,7 +20,6 @@ import {
 } from 'supergateway'
 import { initialize, rpc } from './helpers/gateway-process.js'
 import { declaredFlags, LIBRARY_FLAGS, CLI_ONLY } from '../src/flags.js'
-import { knownBugTest } from './helpers/known-bug.js'
 
 const mock = {
   command: process.execPath,
@@ -1067,29 +1066,48 @@ for (const [flag, output] of [
     },
   )
 
-// combinedToStdio's stop takes its 'data' listener off stdin but leaves the
-// stream flowing, so the process never ends by itself; the SDK's transport,
-// which the bridges use, pauses stdin when it has no reader left.
-// Run with RUN_KNOWN_BUG_TESTS=1; a todo until then.
-knownBugTest(
-  'combinedToStdio leaves stdin flowing',
+// combinedToStdio's stop takes its 'data' listener off stdin and pauses it
+// when no other reader is left, as the SDK's transport, which the bridges
+// use, does: the process ends by itself.
+const combined = {
+  config: {
+    mcpServers: {
+      both: { outputTransport: 'stdio', mcpServers: { a: mock } },
+    },
+  },
+} as const
+
+test(
   'servers combined on stdio closed by their caller let go of stdin',
   options,
   async (t) => {
-    const gateway = onStdio(
-      {
-        config: {
-          mcpServers: {
-            both: { outputTransport: 'stdio', mcpServers: { a: mock } },
-          },
-        },
-      },
-      { CLOSE: '1' },
-    )
+    const gateway = onStdio(combined, { CLOSE: '1' })
     t.after(() => gateway.child.kill())
     // Still reading stdin, it would never end by itself.
     assert.deepEqual(await gateway.exited, { code: 0, signal: null })
     assert.equal(gateway.stderr().trimEnd().split('\n').at(-1), 'closed')
+  },
+)
+
+test(
+  'servers combined on stdio closed by their caller leave stdin flowing for a caller that still reads it',
+  options,
+  async (t) => {
+    const gateway = onStdio(combined, { CLOSE: '1', READER: '1' })
+    t.after(() => gateway.child.kill())
+    const said = async (line: string) => {
+      for (let i = 0; i < 200; i++) {
+        if (gateway.stderr().split('\n').includes(line)) return
+        await delay(25)
+      }
+      assert.fail(`never said ${line}: ${gateway.stderr()}`)
+    }
+    await said('closed')
+    // Closed, and the caller's reader still gets what comes.
+    gateway.child.stdin.write('after\n')
+    await said('read after')
+    gateway.child.stdin.end()
+    assert.deepEqual(await gateway.exited, { code: 0, signal: null })
   },
 )
 

@@ -374,8 +374,9 @@ test('a server that cannot give a client token now is asked again only after a p
   auth.retryAt = Date.now() - 1
   const second = Date.now()
   await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
-  const longer = Date.parse(setup.auth.status().retryAt!) - second
-  assert.ok(longer >= 2 * (first - 100), `${longer} after ${first}`)
+  // The pause runs from the failure, which came between these two moments:
+  // twice the first, however long the request took on a slow runner.
+  pausedFor(setup.auth.status().retryAt!, second, Date.now(), 2000)
   // Once the pause is over, the next request gets a token, and it is all
   // forgotten.
   auth.retryAt = Date.now() - 1
@@ -385,6 +386,21 @@ test('a server that cannot give a client token now is asked again only after a p
   assert.equal('code' in status || 'retryAt' in status, false)
 })
 
+// A pause of `ms` from a failure that came between `before` and `after`
+// ends at `retryAt`: exact, however long the request took.
+const pausedFor = (
+  retryAt: string,
+  before: number,
+  after: number,
+  ms: number,
+) => {
+  const at = Date.parse(retryAt)
+  assert.ok(
+    at - after <= ms && ms <= at - before,
+    `retry at ${at}: ${at - after}..${at - before} ms past the request, not ${ms}`,
+  )
+}
+
 test('pauses for a client token stop growing at five minutes', async (t) => {
   const setup = await setUp(t, {
     as: {
@@ -392,15 +408,16 @@ test('pauses for a client token stop growing at five minutes', async (t) => {
     },
   })
   const auth = setup.auth as unknown as { retryAt: number }
-  let pause = 0
+  let before = 0
+  let after = 0
   for (let i = 0; i < 12; i++) {
     auth.retryAt = Date.now() - 1
-    const before = Date.now()
+    before = Date.now()
     await assert.rejects(setup.fetch(setup.as.resource), denied('loginFailed'))
-    pause = Date.parse(setup.auth.status().retryAt!) - before
+    after = Date.now()
   }
-  // Five minutes from when it failed, a moment after the request began.
-  assert.ok(pause >= 300_000 && pause < 301_000, String(pause))
+  // Five minutes from when it failed, between `before` and `after`.
+  pausedFor(setup.auth.status().retryAt!, before, after, 300_000)
 })
 
 test('a client wanting more scopes is told to configure them: no one can grant them', async (t) => {

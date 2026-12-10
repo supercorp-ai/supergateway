@@ -358,6 +358,16 @@ test(
       },
     )
     assert.deepEqual(refusal, { status: 401, header: challenge('/message') })
+    // The metadata the challenge points to, at the inserted URL and the root.
+    for (const path of [`${WELL_KNOWN}/message`, WELL_KNOWN]) {
+      const response = await fetch(`${setup.url}${path}`)
+      assert.equal(response.status, 200, path)
+      assert.deepEqual(await response.json(), {
+        resource: `${BASE}/message`,
+        authorization_servers: [as.issuer],
+        bearer_methods_supported: ['header'],
+      })
+    }
     const socket = new WebSocket(`${ws}/message`, {
       headers: bearer(await as.mint()),
     })

@@ -332,6 +332,27 @@ test('every client-only key is recognised', () => {
   assert.ok('config' in loaded)
 })
 
+// An entry with "mcpServers" is combined, whatever else it says: its "oauth"
+// is a client app's, never read as a remote server's sign-in.
+test('a combined entry\'s "oauth" is the client app\'s, even beside a "url"', () => {
+  const loaded = load(
+    file({
+      a: {
+        url: 'https://mcp.example/mcp',
+        mcpServers: { b: local },
+        oauth: { shiny: 1 },
+      },
+    }),
+  )
+  assert.deepEqual(loaded.warnings, [
+    'Ignored mcpServers.a.oauth: it is a setting for the client app, not the gateway',
+  ])
+  assert.match(
+    (loaded as { error: string }).error,
+    /mcpServers\.a\.url: An entry with its own "mcpServers" combines them/,
+  )
+})
+
 test('warnings collected before an error are still returned', () => {
   const loaded = load(file({ a: { autoApprove: [] } }))
   assert.deepEqual(loaded, {

@@ -382,6 +382,19 @@ test('--jwtIssuer with --oauth is refused: whose account the server is reached a
   assert.match(hosted.oauth!.problems[0], /"loginMethod": "hosted"/)
 })
 
+// The check of "tokenSharing" runs after the problems are renamed for the
+// flags, so this one names the file's `oauth`, where the --jwtIssuer error
+// above names --oauth.
+test(
+  'the connect-page problem of --oauthLoginMethod hosted names the flags, as the others do',
+  { todo: 'checkSharing adds it after flagProblems: it begins "oauth:"' },
+  () => {
+    const hosted = read([...remote, '--oauthLoginMethod', 'hosted'])
+    assert.ok(!('error' in hosted))
+    assert.match(hosted.oauth!.problems[0], /^--oauth(LoginMethod)?\b/)
+  },
+)
+
 test('a URL that cannot be read is named as given, and refused as the gateway starts', () => {
   const auth = read(['--streamableHttp', 'not a url', '--oauth'])
   assert.ok(!('error' in auth))
@@ -485,4 +498,12 @@ test('--oauth takes no value: one after it is warned about, as after any switch'
     'Ignored unexpected argument yes (an --stdio command with spaces must be quoted)',
   ])
   assert.deepEqual(read(args).oauthAsWritten, {})
+})
+
+test('a --toolName that cannot be read is refused, with nothing else said', () => {
+  assert.deepEqual(resolve([...remote, '--oauth', '--toolName', 'nope']), {
+    warnings: [],
+    error:
+      'Error: --toolName "nope" needs the tool\'s own name, "=", and its new name, e.g. --toolName search=github_search',
+  })
 })

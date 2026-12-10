@@ -88,6 +88,10 @@
     "reason": "The label reaches only a remote server's error lines, and a health probe's logger drops every error, so nothing logged or answered changes."
   },
   {
+    "id": "src/gateways/wsConnections.ts:53:9-53:34:ConditionalExpression:true",
+    "reason": "A number is never >= undefined, so without maxSessions the comparison is false either way."
+  },
+  {
     "id": "src/invocation.ts:200:9-200:18:ConditionalExpression:true",
     "reason": "An oauth value of undefined is read as absent, and unknown arguments are read only from the top command line."
   },
@@ -108,12 +112,20 @@
     "reason": "A placeholder: `ask.speaks` is replaced on the next line, before it is stored or returned."
   },
   {
-    "id": "src/lib/connectPage.ts:1393:27-1393:29:StringLiteral:Stryker was here!",
+    "id": "src/lib/connectPage.ts:1306:30-1306:32:ArrayDeclaration:[\"Stryker was here\"]",
+    "reason": "A string has no expiresAt, and undefined > now is false for every now, -Infinity included, so the placeholder is filtered out, leaving [] either way."
+  },
+  {
+    "id": "src/lib/connectPage.ts:1394:27-1394:29:StringLiteral:Stryker was here!",
     "reason": "With no Cookie header the placeholder has no '=' and no sg-connect- name, so no sign-in is read, as with ''."
   },
   {
-    "id": "src/lib/connectPage.ts:1469:26-1469:28:StringLiteral:Stryker was here!",
+    "id": "src/lib/connectPage.ts:1470:26-1470:28:StringLiteral:Stryker was here!",
     "reason": "With no Cookie header the placeholder is never 'sg-other-account=1', so no other account is chosen, as with ''."
+  },
+  {
+    "id": "src/lib/connectPage.ts:257:5-257:26:CallExpression:empty",
+    "reason": "Every path after it puts this process's link for the key or throws, and one left behind by a throw is checked against the store before use and found gone, as no entry would be."
   },
   {
     "id": "src/lib/connectPage.ts:278:11-278:42:EqualityOperator:<=",
@@ -128,6 +140,14 @@
     "reason": "found() reads the sign-in record for any kind but 'link', so a kind of '' reads the same record as 'signin'."
   },
   {
+    "id": "src/lib/connectPage.ts:611:9-611:26:ConditionalExpression:true",
+    "reason": "Every sign-in relayed on one state is settled by the same login's done, one right after another, so dropping the state's entry at the first leaves the map as dropping it at the last does."
+  },
+  {
+    "id": "src/lib/connectPage.ts:615:11-615:32:ConditionalExpression:true",
+    "reason": "The sign-in is kept as JSON, which drops a field whose value is undefined, so the record written is the same."
+  },
+  {
     "id": "src/lib/connectPage.ts:627:52-627:54:StringLiteral:Stryker was here!",
     "reason": "A missing state's fallback is compared with sign-ins' states, which are never '' nor the placeholder, so no sign-in matches either way."
   },
@@ -140,8 +160,44 @@
     "reason": "found() reads the sign-in record for any kind but 'link', so a kind of '' reads the same record as 'signin'."
   },
   {
-    "id": "src/lib/connectPage.ts:786:26-786:35:EqualityOperator:<",
+    "id": "src/lib/connectPage.ts:720:11-720:19:StringLiteral:empty",
+    "reason": "found() reads the sign-in record for any kind but 'link', so a kind of '' reads the same record as 'signin'."
+  },
+  {
+    "id": "src/lib/connectPage.ts:738:24-740:10:MethodExpression:removed",
+    "reason": "The sign-in whose answer was just taken is marked taken, which every check of answered meets first, so also marking it answered changes nothing."
+  },
+  {
+    "id": "src/lib/connectPage.ts:739:24-739:38:ConditionalExpression:true",
+    "reason": "The sign-in whose answer was just taken is marked taken, which every check of answered meets first, so also marking it answered changes nothing."
+  },
+  {
+    "id": "src/lib/connectPage.ts:763:64-763:72:StringLiteral:empty",
+    "reason": "found() reads the sign-in record for any kind but 'link', so a kind of '' reads the same record as 'signin'."
+  },
+  {
+    "id": "src/lib/connectPage.ts:787:26-787:35:EqualityOperator:<",
     "reason": "With exactly 0 ms left the mutant naps 0 ms and reads once more before giving up, which is the same as the clock having read a millisecond earlier."
+  },
+  {
+    "id": "src/lib/connectPage.ts:814:49-814:63:ObjectLiteral:{}",
+    "reason": "aborted() removes itself from every signal, the one firing included, so once: true removes nothing more."
+  },
+  {
+    "id": "src/lib/connectPage.ts:814:57-814:61:BooleanLiteral:false",
+    "reason": "aborted() removes itself from every signal, the one firing included, so once: true removes nothing more."
+  },
+  {
+    "id": "src/lib/connectPage.ts:831:65-831:73:StringLiteral:empty",
+    "reason": "found() reads the sign-in record for any kind but 'link', so a kind of '' reads the same record as 'signin'."
+  },
+  {
+    "id": "src/lib/connectPage.ts:915:11-915:26:ConditionalExpression:true",
+    "reason": "The users' census, asked for while it is being listed, finds itself just listed (set before the listing) and is returned without listing again."
+  },
+  {
+    "id": "src/lib/connectPage.ts:915:20-915:26:StringLiteral:empty",
+    "reason": "The users' census, asked for while it is being listed, finds itself just listed (set before the listing) and is returned without listing again."
   },
   {
     "id": "src/lib/fileLock.ts:370:45-370:47:StringLiteral:Stryker was here!",
@@ -200,6 +256,10 @@
     "reason": "Nothing reads the key verdict's field: an API key's verdict is told apart only by having neither a refusal nor an auth."
   },
   {
+    "id": "src/lib/inboundAuth.ts:372:52-372:56:BooleanLiteral:false",
+    "reason": "Nothing reads the key verdict's field: an API key's verdict is told apart only by having neither a refusal nor an auth."
+  },
+  {
     "id": "src/lib/inboundAuth.ts:384:9-384:26:ConditionalExpression:true",
     "reason": "A refusal kept as authenticated has no auth and no expiry, so authOf and onExpiry read undefined either way, and a refused request reaches no route."
   },
@@ -224,8 +284,24 @@
     "reason": "The token is trimmed after the match, so one or several spaces after the scheme give the same token."
   },
   {
+    "id": "src/lib/jwtVerifier.ts:350:17-350:65:Regex:^([!#$%&'*+.^_`|~0-9A-Za-z-]+)(?:[ \\t]+(.*))$",
+    "reason": "A header with a scheme and no token gives no token either way: the original matches it with an empty token, which is undefined, and this one does not match it."
+  },
+  {
+    "id": "src/lib/jwtVerifier.ts:350:17-350:65:Regex:^([!#$%&'*+.^_`|~0-9A-Za-z-]+)(?:[ \\t]+(.*))?",
+    "reason": "The only characters . does not match are line breaks, which Node's HTTP parser refuses in a header value, so every Authorization header that arrives reaches the end either way."
+  },
+  {
     "id": "src/lib/jwtVerifier.ts:351:22-351:24:StringLiteral:Stryker was here!",
     "reason": "With no Authorization header the placeholder's scheme is not Bearer, so there is no token, as with ''."
+  },
+  {
+    "id": "src/lib/loopbackHost.ts:9:33-9:43:Regex:\\[|\\]$",
+    "reason": "Every caller passes a URL's hostname, where [ and ] appear only as an IPv6 literal's first and last characters, so anchoring them or not removes the same brackets."
+  },
+  {
+    "id": "src/lib/loopbackHost.ts:9:33-9:43:Regex:^\\[|\\]",
+    "reason": "Every caller passes a URL's hostname, where [ and ] appear only as an IPv6 literal's first and last characters, so anchoring them or not removes the same brackets."
   },
   {
     "id": "src/lib/oauthCallback.ts:146:39-146:49:Regex:\\[|\\]$",
@@ -442,6 +518,14 @@
   {
     "id": "src/lib/sharedProcess.ts:506:9-506:33:ConditionalExpression:false",
     "reason": "With no level set, LEVELS.indexOf(undefined) is -1, so every level compares as heard, as the early return says."
+  },
+  {
+    "id": "src/lib/streamableHttpApp.ts:82:7-82:12:ConditionalExpression:true",
+    "reason": "Without a jwt no request is let in by a token, so onExpiry finds no expiry and the handler only calls next()."
+  },
+  {
+    "id": "src/lib/streamableHttpApp.ts:83:7-83:14:ConditionalExpression:true",
+    "reason": "express.json() passes over a request whose body it already read (req._body), and one it skipped it skips again, so a second parser changes nothing."
   },
   {
     "id": "src/lib/upstreamAuth.ts:1338:5-1338:36:ConditionalExpression:false",

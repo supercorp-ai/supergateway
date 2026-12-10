@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
+  ABSENT_FOR,
   defaultOAuthDir,
   KNOWN_MOST,
   REMOVAL_MOST,
@@ -267,6 +268,11 @@ test('a record’s identity is its kind and key fields, in any order', () => {
     key: Object.fromEntries(Object.entries(grant.key).reverse()),
   }
   assert.match(recordId(grant), /^[0-9a-f]{64}$/)
+  // The same in every version: it names the record's files.
+  assert.equal(
+    recordId(grant),
+    'e0953814f25a764e0c0471a5b4ded8ffcc7490847c806889048e78c01b59ec25',
+  )
   assert.equal(recordId(reordered), recordId(grant))
   assert.notEqual(recordId({ ...grant, kind: 'client' }), recordId(grant))
   assert.notEqual(
@@ -524,8 +530,11 @@ test('a record is read, written and removed by name: what it costs does not grow
   for (let generation = 0; generation < 3; generation++)
     await other.write(gone, generation, generation)
   assert.equal(await storage.read(gone), undefined)
+  // Exactly ABSENT_FOR ago is a few seconds ago already.
   const known = storage['known'] as Map<string, { at: number }>
-  for (const one of known.values()) one.at -= 5_000
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  for (const one of known.values()) one.at = now - ABSENT_FOR
   assert.deepEqual(await storage.read(gone), { value: 2, generation: 3 })
 })
 

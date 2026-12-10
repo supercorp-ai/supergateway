@@ -391,6 +391,8 @@ test('a kept copy listed but never found is passed over', async (t) => {
 test('a record is on disk before it is put in place, and its name is on disk before the save returns', async (t) => {
   if (process.platform === 'win32') return
   const synced: string[] = []
+  // And every file opened for it closed again, the directory too.
+  const unclosed = new Set<string>()
   const { FileOAuthStorage } = await storageWith(t, 'synced', {
     open: (async (...args: Parameters<typeof fs.open>) => {
       const handle = await fs.open(...args)
@@ -398,6 +400,12 @@ test('a record is on disk before it is put in place, and its name is on disk bef
       handle.sync = async () => {
         synced.push(String(args[0]).endsWith('.tmp') ? 'record' : 'directory')
         return sync()
+      }
+      unclosed.add(String(args[0]))
+      const close = handle.close.bind(handle)
+      handle.close = async () => {
+        unclosed.delete(String(args[0]))
+        return close()
       }
       return handle
     }) as typeof fs.open,
@@ -409,6 +417,7 @@ test('a record is on disk before it is put in place, and its name is on disk bef
   const storage = new FileOAuthStorage(directory(t))
   await storage.write(grant, tokens, 0)
   assert.deepEqual(synced, ['record', 'linked', 'directory'])
+  assert.deepEqual([...unclosed], [])
 })
 
 test('at one generation, the record put in place wins in whatever order the directory lists them', async (t) => {

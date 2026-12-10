@@ -6,7 +6,11 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { LockLostError, type HeldLock } from '../src/lib/fileLock.js'
+import {
+  LockBusyError,
+  LockLostError,
+  type HeldLock,
+} from '../src/lib/fileLock.js'
 import { discover } from '../src/lib/oauthDiscovery.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
@@ -331,12 +335,15 @@ test('a refresh lost twice is left marked, and the next holder sends it again', 
   const tokens = await login(as, context)
   as.options.tokenFailures = [{ hang: true }, { hang: true }]
   const quick = { ...context, timeout: 2000 }
+  const sent = Date.now()
   await assert.rejects(accessToken(quick, tokens.accessToken), {
     name: 'OAuthTokenError',
     failure: 'unknown',
   })
   const marked = (await grantOf(context)).value as GrantValue
-  assert.ok(marked.inflight)
+  // When it was sent.
+  const { startedAt } = marked.inflight!
+  assert.ok(startedAt >= sent && startedAt <= Date.now(), String(startedAt))
   assert.equal(marked.refreshToken, tokens.refreshToken)
   assert.equal(marked.loginRequired, undefined)
   assert.ok(marked.backoff)
@@ -525,6 +532,7 @@ test('a grant with no refresh token needs a login once its token expires', async
   const tokens = await login(as, context)
   await change(context, { ...ending(10_000), refreshToken: undefined })
   await assert.rejects(accessToken(context), {
+    code: 'noRefreshToken',
     message:
       'Login required: the access token expired, and there is no refresh token',
   })
@@ -1025,8 +1033,8 @@ test('a grant given less, or something else, than is configured now needs a logi
     )
   }
   await changed(
-    { ...same, scope: 'read  admin' },
-    /lacks the scopes admin, which are configured now/,
+    { ...same, scope: 'read  admin ops' },
+    /lacks the scopes admin ops, which are configured now/,
   )
   await changed(
     { ...same, authorizationParams: { audience: 'other', prompt: 'consent' } },
@@ -1385,3 +1393,78 @@ test('a refresh whose key cannot sign is the configuration’s failure: no pause
   assert.equal((await grantOf(context)).value.backoff, undefined)
   assert.deepEqual(as.grants, {})
 })
+
+test('at exactly their limits: a token with its margin left is used, a pause that ends now is over, and a refresh token that ends now has ended', async (t) => {
+  const { as, context } = await setUp(t)
+  const tokens = await login(as, context)
+  // The clock stands still, so what is left is exact.
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  await change(context, { issuedAt: now - 3600_000, expiresAt: now + EARLY })
+  assert.equal(await accessToken(context), tokens.accessToken)
+  assert.equal(as.grants.refresh_token, undefined)
+  await change(context, { backoff: { until: now, failures: 1, reason: 'x' } })
+  const next = await accessToken(context, tokens.accessToken)
+  assert.notEqual(next, tokens.accessToken)
+  assert.equal(as.grants.refresh_token, 1)
+  await change(context, { refreshTokenExpiresAt: now })
+  await assert.rejects(accessToken(context, next), {
+    code: 'refreshTokenExpired',
+  })
+  assert.equal(as.grants.refresh_token, 1)
+})
+
+test('a grant whose refreshing is paused is refused without waiting for its lock', async (t) => {
+  const { as, context } = await setUp(t)
+  const tokens = await login(as, context)
+  await change(context, {
+    backoff: { until: Date.now() + 60_000, failures: 1, reason: 'down' },
+  })
+  const real = context.storage
+  let locked = 0
+  const counting: OAuthStorage = Object.assign(Object.create(real), {
+    lock: (...args: Parameters<OAuthStorage['lock']>) => {
+      locked++
+      return real.lock(...args)
+    },
+  })
+  await assert.rejects(
+    accessToken({ ...context, storage: counting }, tokens.accessToken),
+    { failure: 'transient', message: /after it failed: down$/ },
+  )
+  assert.equal(locked, 0)
+})
+
+test(
+  'a caller that gives up waiting for the lock uses the token its holder saved meanwhile',
+  {
+    todo: 'LockBusyError is thrown as it is, though the grant may hold a good token by then',
+  },
+  async (t) => {
+    const { as, context, record } = await setUp(t)
+    const tokens = await login(as, context)
+    const real = context.storage
+    // Another process refreshed and saved, and still holds the lock when
+    // this one gives up on it.
+    const busy: OAuthStorage = Object.assign(Object.create(real), {
+      lock: async () => {
+        const kept = (await real.read(record))!
+        await real.write(
+          record,
+          {
+            ...(kept.value as GrantValue),
+            accessToken: 'saved-by-the-holder',
+            issuedAt: Date.now(),
+            expiresAt: Date.now() + 3600_000,
+          },
+          kept.generation,
+        )
+        throw new LockBusyError(`${record.kind}.lock`, 60000)
+      },
+    })
+    assert.equal(
+      await accessToken({ ...context, storage: busy }, tokens.accessToken),
+      'saved-by-the-holder',
+    )
+  },
+)

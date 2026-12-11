@@ -1079,7 +1079,10 @@ test('what fails a user’s login for every user: the gateway’s own client ref
   ]
   const first = unsupported.userOf('first')
   const start = (await denialOf(first.fetch(BASE))).url!
-  assert.equal((await unsupported.browser('first').connect(start)).response.status, 502)
+  assert.equal(
+    (await unsupported.browser('first').connect(start)).response.status,
+    502,
+  )
   const denied = await denialOf(first.fetch(BASE))
   assert.equal(denied.reason, 'loginFailed')
   assert.equal(denied.url, undefined)

@@ -11,10 +11,10 @@ import { resolveInvocation, type Sources } from '../src/invocation.js'
 // read as a config file's are, and printed as the file they stand for.
 
 test('only an OAuth problem prefix is rewritten as the whole CLI flag', () => {
-  assert.deepEqual(flagProblems(['oauth: wrong value', 'got oauth: as a value']), [
-    '--oauth: wrong value',
-    'got oauth: as a value',
-  ])
+  assert.deepEqual(
+    flagProblems(['oauth: wrong value', 'got oauth: as a value']),
+    ['--oauth: wrong value', 'got oauth: as a value'],
+  )
 })
 
 const remote = ['--streamableHttp', 'https://mcp.example/mcp']

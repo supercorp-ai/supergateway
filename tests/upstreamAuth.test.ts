@@ -482,10 +482,13 @@ test('a token the server refuses right after the login is said to be refused, an
   assert.equal(setup.as.grants.authorization_code, 1)
   assert.equal(setup.as.grants.refresh_token, 1)
   const sent = setup.seen.length
-  await assert.rejects(
-    setup.fetch(setup.as.resource),
-    denied('tokenRejected', undefined, 'tokenRejected'),
-  )
+  await assert.rejects(setup.fetch(setup.as.resource), (error) => {
+    denied('tokenRejected', undefined, 'tokenRejected')(error)
+    const { denial } = error as LoginDenialError
+    assert.equal(denial.issuer, setup.as.issuer)
+    assert.equal(denial.resource, setup.as.resource)
+    return true
+  })
   assert.equal(setup.seen.length, sent + 1)
   assert.equal(setup.as.grants.refresh_token, 1)
   assert.equal(setup.opened.length, 1)
@@ -924,6 +927,13 @@ test('oauth login refuses what cannot work, before asking anyone', async (t) => 
   const send: Fetch = async () => assert.fail('nothing is asked')
   const how = { method: 'browser' as const, onPrompt: () => {}, send }
   const setup = await setUp(t, { problems: ['one is wrong', 'two is too'] })
+  await assert.rejects(setup.fetch(setup.as.resource), (error) => {
+    denied('loginFailed', /one is wrong; two is too/)(error)
+    const { denial } = error as LoginDenialError
+    assert.ok(!('issuer' in denial))
+    assert.ok(!('resource' in denial))
+    return true
+  })
   await assert.rejects(setup.auth.loginNow(how), {
     name: 'OAuthLoginError',
     failure: 'unsupported',
@@ -1051,6 +1061,9 @@ test('a challenge is read as RFC 6750 writes it', () => {
     },
   )
   assert.equal(read('Basic realm="x"').error, undefined)
+  assert.equal(read('Bearer scope = "read write"').scope, 'read write')
+  assert.equal(read('Bearer scope! = "other"').scope, undefined)
+  assert.equal(read('Bearer scope!="other"').scope, undefined)
 })
 
 // A second gateway's UpstreamAuth for the same server and store.

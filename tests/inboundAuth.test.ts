@@ -816,7 +816,10 @@ test('a token’s connection ends when the token expires, the skew past; never w
   await opened(1000000 + 5000, 'soon')
   const cancel = await opened(1000000 + 5000, 'cancelled')
   // Past setTimeout's longest wait, which would otherwise fire at once.
+  const waits = t.mock.method(globalThis, 'setTimeout')
   await opened(1000000 + 2 ** 31 + 5000, 'late')
+  assert.equal(waits.mock.calls.at(-1)!.arguments[1], 2 ** 31 - 1)
+  waits.mock.restore()
   // No token, as with an API key: nothing.
   onExpiry({}, () => ended.push('no token'))
   cancel()

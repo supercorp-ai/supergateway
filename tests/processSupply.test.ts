@@ -50,8 +50,10 @@ function client(
 ) {
   const received: Message[] = []
   const events: string[] = []
+  let outputChecks = 0
   // What failed, for each failure: the process, its stdin, ...
   const kinds: string[] = []
+  let outputChecks = 0
   const owner: ChildOwner = {
     message: (message) => received.push(message),
     nonJson: (line) => events.push(`nonJson ${line}`),
@@ -61,7 +63,10 @@ function client(
       events.push(`failure ${err.message}`)
     },
     exit: () => events.push('exit'),
-    output: () => undefined,
+    output: () => {
+      outputChecks++
+      return undefined
+    },
   }
   const peer = supply.peer(admission)(owner)
   const answer = async (id: unknown) => {
@@ -72,7 +77,16 @@ function client(
     }
     throw new Error(`no answer to ${id}`)
   }
-  return { peer, received, events, kinds, answer }
+  return {
+    peer,
+    received,
+    events,
+    kinds,
+    answer,
+    get outputChecks() {
+      return outputChecks
+    },
+  }
 }
 
 const initialize = (id: number, name = 'client') => ({
@@ -285,6 +299,8 @@ test('what the server says beside its messages reaches the client', async (t) =>
   const a = client(supply, await supply.admit('legacy'))
   a.peer.write(initialize(1))
   for (let i = 0; i < 100 && !a.events.includes('exit'); i++) await delay(10)
+  assert.ok(a.events.includes('exit'))
+  assert.ok(a.outputChecks > 0)
   assert.ok(a.events.includes('nonJson not json'))
   assert.ok(a.events.some((e) => e.startsWith('stderr careful')))
   // Its process's failures too.

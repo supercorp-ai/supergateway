@@ -300,7 +300,8 @@ test('a kept redirect’s port in use is passed over for a free one', async (t) 
 })
 
 test('a completed sign-in releases the listener on its storage lock', async (t) => {
-  const setup = await setUp(t)
+  const caller = new AbortController().signal
+  const setup = await setUp(t, {}, { signal: caller })
   const signal = new AbortController().signal
   const storage = setup.storage
   setup.context.storage = {
@@ -313,6 +314,7 @@ test('a completed sign-in releases the listener on its storage lock', async (t) 
   }
   await login(setup.context)
   assert.equal(getEventListeners(signal, 'abort').length, 0)
+  assert.equal(getEventListeners(caller, 'abort').length, 0)
 })
 
 test('a configured port is the only one tried', async (t) => {
@@ -1006,6 +1008,11 @@ test('a redirect elsewhere than this machine is pasted back, and without somewhe
     rejects('unsupported', /not on this machine/),
   )
   assert.equal(none.prompts.length, 0)
+  const https = await setUp(t, {}, { redirectUrl: 'https://localhost/back' })
+  await assert.rejects(
+    login(https.context),
+    rejects('unsupported', /not on this machine/),
+  )
   const bad = await setUp(t, {}, { redirectUrl: 'http://app.example/back' })
   await assert.rejects(
     login(bad.context),

@@ -361,6 +361,7 @@ test('closing stops measuring memory at once', async (t) => {
   await pool.lease(undefined)
   assert.equal(setInterval.mock.callCount(), 1)
   const timer = setInterval.mock.calls[0].result
+  assert.equal(timer!.hasRef(), false)
   await pool.close()
   assert.ok(
     clearInterval.mock.calls.some((call) => call.arguments[0] === timer),
@@ -534,6 +535,28 @@ test('restarts older than the window are not counted', async () => {
     await delay(50)
   }
   assert.equal(pool.unhealthy, false)
+  await pool.close()
+})
+
+test('restarts keep using the last configured delay', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { pool, spawned } = sharing({ restart: true }, { backoff: [25] })
+  pool.share('k')
+  for (const index of [0, 1]) {
+    spawned[index].crash()
+    assert.match(lines.at(-1)!, /starting it again in 25 ms/)
+    t.mock.timers.tick(25)
+    assert.equal(spawned.length, index + 2)
+  }
+  await pool.close()
+})
+
+test('a shared process without a partition stays up when idle', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { pool, spawned } = sharing({ idleTimeout: 10 })
+  pool.share('k').release(true)
+  t.mock.timers.tick(11)
+  assert.equal(spawned[0].stopped, false)
   await pool.close()
 })
 

@@ -795,6 +795,7 @@ test('what the command line gets wrong is said with how to use it', async (t) =>
       'user:5f1d',
       `user:${'A'.repeat(64)}`,
       `x${userId('i', 's')}`,
+      `${userId('i', 's')}x`,
     ].map(
       (principal) =>
         [

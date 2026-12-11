@@ -31,6 +31,47 @@ const read = (value: unknown) => {
   return { block, warnings }
 }
 
+test('registration defaults and authorization parameters stay with their owner', () => {
+  for (const field of [
+    'clientPrivateKey',
+    'clientPrivateKeyFile',
+    'redirectUrl',
+  ]) {
+    const top = { settings: { [field]: 'value' }, problems: [] }
+    assert.ok(
+      mergeOAuth(top, undefined, ['oauth'])!.problems.includes(
+        `oauth.${field} is one server's: set it on the entry`,
+      ),
+    )
+  }
+  for (const name of [
+    'response_type',
+    'response_mode',
+    'client_id',
+    'redirect_uri',
+    'scope',
+    'state',
+    'code_challenge',
+    'code_challenge_method',
+    'resource',
+    'request',
+    'request_uri',
+  ]) {
+    const authorizationParams = { [name]: 'other' }
+    assert.deepEqual(read({ authorizationParams }).block, {
+      settings: { authorizationParams },
+      problems: [
+        `oauth.authorizationParams cannot set ${name}; supergateway sets it`,
+      ],
+    })
+  }
+  const settings = {
+    registration: 'cimd',
+    authorizationUrl: 'http://localhost/authorize',
+  }
+  assert.deepEqual(read(settings).block, { settings, problems: [] })
+})
+
 test('every field is read as written, and true is all defaults', () => {
   const settings = {
     clientId: 'gw',

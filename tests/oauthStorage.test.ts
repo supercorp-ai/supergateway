@@ -208,7 +208,10 @@ test('a key field that is not a string is refused, not quietly dropped', async (
   const storage = new FileOAuthStorage(directory(t))
   const loose = { kind: 'grant', key: { principal: undefined } } as any
   await assert.rejects(storage.write(loose, tokens, 0), TypeError)
-  await assert.rejects(storage.read(loose), TypeError)
+  await assert.rejects(storage.read(loose), {
+    name: 'TypeError',
+    message: 'Every field of an OAuth record key is a string',
+  })
 })
 
 test('files are readable by their user only, and named for nothing in them', async (t) => {
@@ -406,6 +409,23 @@ test('removing a record forgets it, yet its generations go on counting', async (
     value: { again: true },
     generation: 4,
   })
+})
+
+test('a writer clears every superseded generation after a failed cleanup', async (t) => {
+  const dir = directory(t)
+  const storage = new FileOAuthStorage(dir)
+  await storage.write(grant, tokens, 0)
+  const clear = t.mock.method(storage as any, 'clear', async () => {
+    throw new Error('held')
+  })
+  await storage.write(grant, tokens, 1)
+  await storage.write(grant, tokens, 2)
+  assert.equal(readdirSync(dir).length, 3)
+  clear.mock.restore()
+  await storage.write(grant, tokens, 3)
+  assert.deepEqual(readdirSync(dir), [
+    `grant-${recordId(grant).slice(0, 32)}.4.json`,
+  ])
 })
 
 test('a record kept only in a copy is removed too', async (t) => {
@@ -701,6 +721,30 @@ test('removals are looked for again exactly a minute on, every file exactly an h
   // Forgotten: this process's, the other's, and the one of the most size.
   // Left: the file a writer may still be writing.
   assert.deepEqual(readdirSync(dir), [basename(killed)])
+})
+
+test('a sweep recognizes only complete store filenames and keeps recent removals', async (t) => {
+  const dir = directory(t)
+  const storage = new FileOAuthStorage(dir)
+  mkdirSync(dir)
+  const base = `pending-${'a'.repeat(32)}`
+  const old = `${base}.12.json`
+  const recent = `${base}.13.json`
+  const other = [`_${old}`, `${old}.bak`, `_${base}.1.tmp`, `${base}.1.tmp.bak`]
+  const now = Math.floor(Date.now() / 2000) * 2000
+  for (const name of [old, recent, ...other]) {
+    const path = join(dir, name)
+    writeFileSync(
+      path,
+      JSON.stringify({ format: 1, generation: 12, removed: true }),
+    )
+    const at = (now - (name === recent ? 12 : 25) * 3600_000) / 1000
+    utimesSync(path, at, at)
+  }
+  storage['sweptAt'] = 0
+  storage['forgotAt'] = 0
+  await storage['forgetRemoved'](join(dir, 'pending-none'), 1)
+  assert.deepEqual(readdirSync(dir).sort(), [recent, ...other].sort())
 })
 
 test('removing what is not there forgets no removal either', async (t) => {

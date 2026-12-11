@@ -361,7 +361,9 @@ test('closing stops measuring memory at once', async (t) => {
   await pool.lease(undefined)
   assert.equal(setInterval.mock.callCount(), 1)
   const timer = setInterval.mock.calls[0].result
+  const keepsProcessAlive = timer!.hasRef()
   await pool.close()
+  assert.equal(keepsProcessAlive, false)
   assert.ok(
     clearInterval.mock.calls.some((call) => call.arguments[0] === timer),
     'the measuring interval is cleared as the pool closes',
@@ -534,6 +536,28 @@ test('restarts older than the window are not counted', async () => {
     await delay(50)
   }
   assert.equal(pool.unhealthy, false)
+  await pool.close()
+})
+
+test('restarts keep using the last configured delay', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { pool, spawned } = sharing({ restart: true }, { backoff: [25] })
+  pool.share('k')
+  for (const index of [0, 1]) {
+    spawned[index].crash()
+    assert.match(lines.at(-1)!, /starting it again in 25 ms/)
+    t.mock.timers.tick(25)
+    assert.equal(spawned.length, index + 2)
+  }
+  await pool.close()
+})
+
+test('a shared process without a partition stays up when idle', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { pool, spawned } = sharing({ idleTimeout: 10 })
+  pool.share('k').release(true)
+  t.mock.timers.tick(11)
+  assert.equal(spawned[0].stopped, false)
   await pool.close()
 })
 
@@ -1063,5 +1087,21 @@ test('a restart exactly a window ago still counts', async (t) => {
   t.mock.timers.tick(1000 - RESTART_LIMIT * 10)
   spawned.at(-1)!.crash()
   assert.equal(pool.unhealthy, true)
+  await pool.close()
+})
+
+test('releasing an unusable process refills the minimum but leaves a crashed process alone', async () => {
+  const { pool, spawned } = reusing({ min: 1 })
+  pool.prestart()
+  const first = await pool.lease('k')
+  first.release(false)
+  assert.equal(spawned[0].stopped, true)
+  assert.equal(pool.size, 1)
+  assert.equal(spawned.length, 2)
+  const second = await pool.lease('k')
+  spawned[1].crash()
+  second.release(false)
+  assert.equal(spawned[1].stopped, false)
+  assert.equal(pool.size, 0)
   await pool.close()
 })

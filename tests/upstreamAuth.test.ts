@@ -207,6 +207,11 @@ test('a 401 starts a login, and the request is sent again with its token, which 
   assert.equal(setup.seen[1], `Bearer ${grant.accessToken}`)
   // What it was asked for, as configured: nothing was.
   assert.deepEqual(grant.requested, {})
+  assert.equal((await setup.auth['context']()).scope, undefined)
+  const reads = t.mock.method(setup.auth as any, 'grant')
+  await setup.auth['using'](grant.accessToken)
+  assert.equal(reads.mock.callCount(), 0)
+  reads.mock.restore()
   assert.match(
     setup.logs.join('\n'),
     /remote: sign in to http:\/\/127\.0\.0\.1:\d+: open http/,
@@ -482,10 +487,13 @@ test('a token the server refuses right after the login is said to be refused, an
   assert.equal(setup.as.grants.authorization_code, 1)
   assert.equal(setup.as.grants.refresh_token, 1)
   const sent = setup.seen.length
-  await assert.rejects(
-    setup.fetch(setup.as.resource),
-    denied('tokenRejected', undefined, 'tokenRejected'),
-  )
+  await assert.rejects(setup.fetch(setup.as.resource), (error) => {
+    denied('tokenRejected', undefined, 'tokenRejected')(error)
+    const { denial } = error as LoginDenialError
+    assert.equal(denial.issuer, setup.as.issuer)
+    assert.equal(denial.resource, setup.as.resource)
+    return true
+  })
   assert.equal(setup.seen.length, sent + 1)
   assert.equal(setup.as.grants.refresh_token, 1)
   assert.equal(setup.opened.length, 1)
@@ -860,6 +868,11 @@ test('a grant is kept under its issuer without a trailing slash, and signed in, 
   // Its metadata says its issuer ends in a slash, as Auth0's does.
   const setup = await setUp(t, { as: { issuerSlash: true } })
   assert.match(setup.as.issuer, /\/$/)
+  setup.auth['options'].oauth.settings.issuer = setup.as.issuer
+  setup.as.options.prmChange = (prm) => ({
+    ...prm,
+    authorization_servers: [setup.as.issuer.slice(0, -1)],
+  })
   assert.equal((await setup.fetch(setup.as.resource)).status, 200)
   const record = {
     kind: 'grant' as const,
@@ -867,6 +880,7 @@ test('a grant is kept under its issuer without a trailing slash, and signed in, 
   }
   const kept = (await setup.storage.read(record))?.value as GrantValue
   assert.ok(kept, 'kept under the issuer without its slash')
+  assert.doesNotMatch(setup.logs.join('\n'), /is not one/)
   assert.equal(await setup.storage.read(setup.record), undefined)
   // Refreshed under that key.
   setup.as.valid.clear()
@@ -924,6 +938,13 @@ test('oauth login refuses what cannot work, before asking anyone', async (t) => 
   const send: Fetch = async () => assert.fail('nothing is asked')
   const how = { method: 'browser' as const, onPrompt: () => {}, send }
   const setup = await setUp(t, { problems: ['one is wrong', 'two is too'] })
+  await assert.rejects(setup.fetch(setup.as.resource), (error) => {
+    denied('loginFailed', /one is wrong; two is too/)(error)
+    const { denial } = error as LoginDenialError
+    assert.ok(!('issuer' in denial))
+    assert.ok(!('resource' in denial))
+    return true
+  })
   await assert.rejects(setup.auth.loginNow(how), {
     name: 'OAuthLoginError',
     failure: 'unsupported',
@@ -1051,6 +1072,9 @@ test('a challenge is read as RFC 6750 writes it', () => {
     },
   )
   assert.equal(read('Basic realm="x"').error, undefined)
+  assert.equal(read('Bearer scope = "read write"').scope, 'read write')
+  assert.equal(read('Bearer scope! = "other"').scope, undefined)
+  assert.equal(read('Bearer scope!="other"').scope, undefined)
 })
 
 // A second gateway's UpstreamAuth for the same server and store.
@@ -1553,7 +1577,8 @@ test('upstreamFetch signs in with one UpstreamAuth for every request', async (t)
 })
 
 test('a refresh asks for the scopes configured when the server never said which it granted', async (t) => {
-  const setup = await setUp(t, { settings: { scopes: 'read' } })
+  const setup = await setUp(t, { settings: { scopes: ['read', 'write'] } })
+  setup.as.options.scopes = ['read', 'write']
   await setup.fetch(setup.as.resource)
   const kept = (await setup.storage.read(setup.record))!
   const { scope: _, ...unsaid } = kept.value as GrantValue
@@ -1564,7 +1589,7 @@ test('a refresh asks for the scopes configured when the server never said which 
     (one) => one.path === '/token' && one.body.includes('refresh_token'),
   )
   assert.equal(refresh.length, 1)
-  assert.equal(new URLSearchParams(refresh[0].body).get('scope'), 'read')
+  assert.equal(new URLSearchParams(refresh[0].body).get('scope'), 'read write')
 })
 
 test('status says where signing in stands, from what is known', async (t) => {
@@ -2095,4 +2120,16 @@ test('signing out reads and removes a grant under its lock, and revokes every lo
   )
   storage.read = read
   assert.ok(await storage.read(busy))
+})
+
+test('a missing grant needs no registered client lookup', async (t) => {
+  const setup = await setUp(t)
+  await setup.fetch(setup.as.resource)
+  const kept = (await setup.storage.read(setup.record))!
+  await setup.storage.remove(setup.record, kept.generation)
+  setup.auth['options'].oauth.settings.clientId = undefined
+  const lists = t.mock.method(setup.storage, 'list')
+  const context = await setup.auth['context']()
+  assert.equal(lists.mock.callCount(), 0)
+  assert.deepEqual(context.client, { clientId: '' })
 })

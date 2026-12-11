@@ -155,7 +155,11 @@ export async function identityOf(
       'failed',
       `The ID token ${server.issuer} sent is not for this sign-in (its nonce differs)`,
     )
-  if (Array.isArray(payload.aud) && payload.azp !== client.clientId)
+  if (
+    Array.isArray(payload.aud) &&
+    (payload.aud.length > 1 || payload.azp !== undefined) &&
+    payload.azp !== client.clientId
+  )
     throw new IdentityError(
       'failed',
       `The ID token ${server.issuer} sent names several audiences, and was issued to another client`,

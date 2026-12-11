@@ -617,6 +617,16 @@ test('a remote server cannot steer discovery at this machine', async (t) => {
 
 test('issuers may be pinned as a list, any of which the resource names; what it names is said', async (t) => {
   const as = await server(t)
+  const many = await server(t, {
+    prmChange: (prm) => ({
+      ...prm,
+      authorization_servers: ['https://one.example', 'https://two.example'],
+    }),
+  })
+  await assert.rejects(
+    discover(new URL(many.resource), { issuer: 'https://elsewhere.example' }),
+    /it names https:\/\/one\.example, https:\/\/two\.example$/,
+  )
   const found = await discover(new URL(as.resource), {
     issuer: ['https://other.example', `${as.issuer}/`],
   })

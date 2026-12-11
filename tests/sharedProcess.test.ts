@@ -94,9 +94,21 @@ async function ready(capabilities: object = { logging: {} }) {
 }
 
 test('one handshake, the gateway own, answers every session', async () => {
-  const { process, a, b } = await ready()
+  const { process, a, b, shared } = await ready()
+  assert.equal(shared['held'].length, 0)
   const handshakes = process.written.filter((m) => m.method === 'initialize')
   assert.equal(handshakes.length, 1)
+  assert.match(handshakes[0].id, /^sg:init\d+$/)
+  assert.deepEqual(
+    process.written.map((m) => [m.jsonrpc, m.method]),
+    [
+      ['2.0', 'initialize'],
+      ['2.0', 'notifications/initialized'],
+    ],
+  )
+  // A repeated answer must not initialize the process twice.
+  process.say({ jsonrpc: '2.0', id: handshakes[0].id, result: {} })
+  assert.equal(process.written.length, 2)
   assert.deepEqual(handshakes[0].params.capabilities, {})
   assert.equal(handshakes[0].params.clientInfo.name, 'supergateway')
   assert.equal(handshakes[0].params.protocolVersion, '2025-06-18')
@@ -227,6 +239,8 @@ test('what the process asks goes to the one session with a request in flight', a
   // None in flight: the process is told there is no one to ask.
   process.say({ jsonrpc: '2.0', id: 50, method: 'sampling/createMessage' })
   const refused = process.written.find((m) => m.id === 50)!
+  assert.equal(refused.jsonrpc, '2.0')
+  assert.equal(refused.error.code, -32603)
   assert.match(refused.error.message, /no single client to ask/)
   // One in flight: it goes there, and its answer back to the process.
   a.send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {} })
@@ -263,7 +277,10 @@ test('what the process asks goes to the one session with a request in flight', a
   assert.ok(process.written.find((m) => m.id === 52)!.error)
   // A ping is answered here.
   process.say({ jsonrpc: '2.0', id: 53, method: 'ping' })
-  assert.deepEqual(process.written.find((m) => m.id === 53)!.result, {})
+  assert.deepEqual(
+    process.written.find((m) => m.id === 53),
+    { jsonrpc: '2.0', id: 53, result: {} },
+  )
   // The process gives up on something it asked: the session hears.
   a.send({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: {} })
   process.say({ jsonrpc: '2.0', id: process.last('tools/call').id, result: {} })
@@ -479,13 +496,22 @@ test('a session that never sets a level hears every log message', async () => {
 
 test('list changes go to every session', async () => {
   const { process, a, b } = await ready()
-  process.say({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
-  for (const s of [a, b])
-    assert.equal(
-      s.received.filter((m) => m.method === 'notifications/tools/list_changed')
-        .length,
-      1,
-    )
+  for (const kind of ['tools', 'prompts', 'resources']) {
+    const method = `notifications/${kind}/list_changed`
+    process.say({ jsonrpc: '2.0', method })
+    for (const s of [a, b])
+      assert.equal(s.received.filter((m) => m.method === method).length, 1)
+  }
+})
+
+test('an ordinary result with a tasks field is delivered intact', async () => {
+  const { process, a, shared } = await ready()
+  a.send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: {} })
+  const result = { tasks: [{ taskId: 'data' }] }
+  process.say({ jsonrpc: '2.0', id: process.last('tools/call').id, result })
+  assert.deepEqual(a.answer(2).result, result)
+  assert.equal(shared['tasks'].size, 0)
+  assert.equal(shared['subscribers'].size, 0)
 })
 
 test('tasks belong to the session that started them', async () => {
@@ -644,6 +670,10 @@ test('a process that stops fails what was in flight, and is set up again once re
   a.send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: {} })
   process.owner.exit(1, null)
   assert.match(a.answer(3).error.message, /shared server process stopped/)
+  assert.equal(shared['outbound'].size, 0)
+  assert.equal(shared['own'].size, 0)
+  assert.equal(shared['handshake'], undefined)
+  assert.equal(shared['busySession'](), undefined)
   // Until it is replaced, what a session sends waits.
   a.send({ jsonrpc: '2.0', id: 4, method: 'tools/list' })
   const replacement = new FakeProcess()
@@ -669,6 +699,38 @@ test('a process that stops fails what was in flight, and is set up again once re
     method: 'resources/subscribe',
     params: { uri: 'file:///x' },
   })
+})
+
+test('a stopped process leaves no session routing behind', async () => {
+  const { process, a, shared } = await ready()
+  a.send({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'tools/call',
+    params: { _meta: { progressToken: 'mine' } },
+  })
+  process.say({
+    jsonrpc: '2.0',
+    method: 'elicitation/create',
+    id: 31,
+    params: { elicitationId: 'old' },
+  })
+  const cancel = {
+    jsonrpc: '2.0',
+    method: 'notifications/cancelled',
+    params: { requestId: 31 },
+  }
+  process.say(cancel)
+  process.say(cancel)
+  assert.equal(a.received.filter((m) => m.method === cancel.method).length, 1)
+  process.say({ jsonrpc: '2.0', method: 'sampling/createMessage', id: 32 })
+  assert.equal(shared['asked'].size, 1)
+  assert.equal(shared['progress'].size, 1)
+  assert.equal(shared['elicitations'].size, 1)
+  process.owner.exit(1, null)
+  assert.equal(shared['asked'].size, 0)
+  assert.equal(shared['progress'].size, 0)
+  assert.equal(shared['elicitations'].size, 0)
 })
 
 test('a process stopped before its handshake waits for a session to make it', async () => {
@@ -710,7 +772,9 @@ test('a handshake cut off by a stop is made again on the replacement', async () 
   const shared = new SharedProcess(process as unknown as ServerProcess, quiet)
   const a = sessionOf(shared)
   a.send(initialize(1))
+  assert.equal(shared['own'].size, 1)
   process.owner.exit(1, null)
+  assert.equal(shared['own'].size, 0)
   const replacement = new FakeProcess()
   shared.replaced(replacement as unknown as ServerProcess)
   const handshake = replacement.last('initialize')

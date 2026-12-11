@@ -40,16 +40,15 @@ permissions:
   contents: read
 
 env:
-  SUPERCOV: supercov@5.0.2
+  SUPERCOV: supercov@5.0.3
   # One command, measured by the baseline and run by the shards. Keep it
   # literal, with no `$` and no --test-shard: Supercov narrows each run to
   # the one test file it needs by rewriting this command, and gives up on a
   # `$` outside single quotes, which ran all 294 files for every mutant. The
-  # build skips the type check: the strong pass compiles source with every
-  # mutant's switch in it, which strict tsc rejects (TS2722, "possibly
-  # undefined"), and the Tests workflow checks the types anyway.
+  # baseline keeps the project's type check. Supercov adds --noCheck to
+  # the switched TypeScript build during strong mutation.
   MUTATION_COMMAND: >-
-    npm run build -- --noCheck &&
+    npm run build &&
     node --import tsx --test --test-concurrency=1
     --experimental-test-module-mocks
     'tests/**/*.test.ts'
@@ -158,7 +157,7 @@ jobs:
         run: |
           mkdir -p mutation
           status=0
-          npx -y "$SUPERCOV" mutants --diff "$BASE" --shard "${{ matrix.shard }}/$SHARDS" --budget "$BUDGET" --json -- sh -c "$MUTATION_COMMAND" > mutation/shard-${{ matrix.shard }}.json || status=$?
+          npx -y "$SUPERCOV" mutants --diff "$BASE" --shard "${{ matrix.shard }}/$SHARDS" --budget "$BUDGET" --fail-on error --json -- sh -c "$MUTATION_COMMAND" > mutation/shard-${{ matrix.shard }}.json || status=$?
           echo "exit $status"
           node -e 'const j = JSON.parse(require("fs").readFileSync("mutation/shard-${{ matrix.shard }}.json", "utf8")); console.log(JSON.stringify(j.summary))' || true
           node -e 'const { summary } = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (summary.error > 0) { console.log(`::error::${summary.error} mutant(s) ended as errors`); process.exit(1) }' "mutation/shard-${{ matrix.shard }}.json"
@@ -226,7 +225,7 @@ jobs:
         run: |
           mkdir -p mutation
           npx -y "$SUPERCOV" runs latest mutants --diff "$BASE" --format jsonl --output mutation/mutants.jsonl
-          npx -y "$SUPERCOV" runs latest mutants --diff "$BASE" --format markdown --output mutation/supercov.md
+          npx -y "$SUPERCOV" runs latest mutants --diff "$BASE" --format markdown --all --output mutation/supercov.md
           node scripts/mutation-summary.mjs mutation/mutants.jsonl "$BASE" > mutation/summary.md
           # A step summary holds at most 1 MiB; the whole is in the artifact.
           head -c 1000000 mutation/summary.md >> "$GITHUB_STEP_SUMMARY"

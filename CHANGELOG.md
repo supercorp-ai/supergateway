@@ -1,19 +1,21 @@
 # Changelog
 
-## Unreleased
+## 4.5.0-rc.2
 
 Upgrading from 4.5.0-rc.1: signing in to remote servers with OAuth, and requiring a sign-in from clients. Nothing changes unless a config file has `oauth` or `jwt`, or a new flag is given, except one stderr line when a remote server answers `401`. No defaults change.
 
 - **Signing in to remote servers.** `"oauth": {}` on a `url` entry of a config file has the gateway sign in when the server answers `401`, keep the tokens and refresh them. A browser opens where it can; waiting clients are told where to sign in. `status()` and the `onLogin` hook report each login; a health check never starts one. Needs Node 20+ (#431, #432, #434, #435; asked for by @Wlain).
-- **`supergateway oauth login` and `oauth logout`** sign in ahead of time (`--oauthLoginMethod`), or revoke and remove; `oauth logout --prune` removes logins a file no longer names. Only a command line that is one of them is taken: any other is the gateway's, as before (#437).
-- **Client registration.** A client you registered (`clientId`); else, where the server takes one, supergateway's client metadata document, on GitHub Pages at a versioned URL kept permanently; else dynamic registration, kept and reused (#437, #438).
+- **`supergateway oauth login` and `oauth logout`** sign in ahead of time (`--oauthLoginMethod`) or revoke and remove saved logins. `oauth logout --prune` removes logins a file no longer names. The OAuth subcommands require `oauth` as the first argument. Existing gateway invocations continue through the usual parser (#437, #441).
+- **Client registration.** Supergateway uses your `clientId` if you provide one. Otherwise, when the server supports it, it uses the [versioned client metadata document](https://supercorp-ai.github.io/supergateway/oauth/v1/client.json). If neither applies, supergateway uses dynamic registration and reuses the saved registration. The document URL is a permanent OAuth client ID. The GitHub organization, repository name and Pages domain must stay in place (#437, #438).
 - **Client credentials and `private_key_jwt`**, for a gateway signing in as its own account (#437).
-- **`jwt`** lets clients in with access tokens from your identity provider, beside or instead of `apiKey`, checked against the issuer's keys, audience, lifetime and scopes. A connection ends when its token expires, never a millisecond early (#436; @ivanlee1999, @nullStack65).
-- **Each user's own account.** With `jwt` and `"tokenSharing": "user"`, each user signs in to the remote server on the gateway's connect page, and their grant serves only their requests (#439; @adiityaaa19, @cesar-blog, @qdrddr).
+- **`jwt`** lets clients in with access tokens from your identity provider, beside or instead of `apiKey`, checked against the issuer's keys, audience, lifetime and scopes. Long-lived connections recheck the token's expiry before closing, with the configured clock tolerance applied (#436, #437, @ivanlee1999, @nullStack65).
+- **Each user's own account.** With `jwt` and `"tokenSharing": "user"`, each user signs in to the remote server on the gateway's connect page, and their grant serves only their requests. The page handles normalized base URL paths and tells users when another tab has already finished signing in (#439, #442, @adiityaaa19, @cesar-blog, @qdrddr).
 - **Command-line flags:** `--oauth`, `--oauthClientId`, `--oauthClientSecret(File)`, `--oauthScopes`, `--oauthCallbackPort`, `--oauthResource`, `--oauthLoginMethod`, `--oauthDir`, `--jwtIssuer`, `--jwtAudience`; the new `"loginMethod": "print"` opens no browser. The client secret can come from `SUPERGATEWAY_OAUTH_CLIENT_SECRET(_FILE)`.
-- **Token storage.** In `oauthDir`, else `SUPERGATEWAY_OAUTH_DIR`, else the user's config directory; no one else may write to it. Gateways sharing it share logins under a file lock whose waiters honour the holder's lease (#438).
+- **Token storage.** The store lives in `oauthDir`, `SUPERGATEWAY_OAUTH_DIR` or the user's configuration directory, in that order. Gateways sharing the store honour the lock holder's lease. Shutdown can finish releasing a lock even if release was already in progress, and a waiting refresh can use a token another process just saved (#437, #438, #446).
 - **Docker and Helm.** The images set `SUPERGATEWAY_OAUTH_DIR=/var/lib/supergateway/oauth`, read only for OAuth: mount a volume on `/var/lib/supergateway` to keep sign-ins. The chart's `tokenStorage` (off by default) mounts a claim it makes, yours, or another writable volume.
 - **The `401` warning.** A remote server answering `401` to a gateway that sends no `Authorization` header gets one stderr line per URL, naming the fix: `"oauth": {}` in a config file, or `--oauth2Bearer`.
+- **Command-line diagnostics.** A rejected command line writes the complete error and help to piped stderr before exiting. Hosted sign-in errors name the `--oauth` flag when the setting came from the command line (#440, #446).
+- **Library and WebSocket shutdown.** `close()` releases stdin when a combined stdio gateway was its last reader. A shared WebSocket gateway shuts down on `SIGTERM` with clients still connected, using the existing process-exit close code (#446).
 - **From rc.1**, unchanged: the library API, port checks, `--port 0` and `Origin: null` (#407, #409, #410, #408).
 
 ## 4.5.0-rc.1

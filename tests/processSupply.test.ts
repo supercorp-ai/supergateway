@@ -117,10 +117,21 @@ test('without settings that need a pool, a server has none', (t) => {
   assert.notEqual(supplyOf(source, other, quiet), supply)
   assert.equal(localSupply({}, children, quiet), undefined)
   assert.equal(pooledHealth({}, children, quiet), undefined)
+  // Nor with settings that would need one: it has no process to run.
+  assert.equal(
+    localSupply({ processes: { maxProcesses: 1 } }, children, quiet),
+    undefined,
+  )
   // Each server of an owner has its own.
   const another = { stdioCmd: command, processes: { maxProcesses: 1 } }
   assert.notEqual(supplyOf(another, children, quiet), supply)
-  // Supplies are made for a combined entry's servers as it starts.
+  // Supplies are made for a server, or a combined entry's servers, as it
+  // starts.
+  const own = { stdioCmd: command, processes: { maxProcesses: 1 } }
+  const made = suppliesOf(children).length
+  prepareSupplies(own, children, quiet)
+  assert.equal(suppliesOf(children).length, made + 1)
+  assert.equal(suppliesOf(children).at(-1), localSupply(own, children, quiet))
   const member = { stdioCmd: command, processes: { maxProcesses: 1 } }
   const before = suppliesOf(children).length
   prepareSupplies({ combined: { members: [member] } }, children, quiet)
@@ -359,6 +370,18 @@ test('all: sessions share a process; one let in by its server too', async (t) =>
   for (let i = 0; i < 100 && !b.events.includes('exit'); i++) await delay(10)
   assert.ok(b.events.includes('exit'))
   supply.abandon(undefined)
+})
+
+test('all: a session let in now gets a place on the shared process, past maxProcesses', async (t) => {
+  const { supply } = setup(t, { processSharing: 'all', maxProcesses: 1 })
+  const first = supply.admitNow('legacy')
+  const second = supply.admitNow('legacy')
+  // Both on the one process: no room reserved, none to run out of.
+  assert.equal(first.reservation, undefined)
+  assert.equal(second.reservation, undefined)
+  assert.equal(first.lease!.slot, second.lease!.slot)
+  supply.abandon(first)
+  supply.abandon(second)
 })
 
 test('all: a process that keeps stopping turns the server unhealthy, and new clients are refused', async (t) => {

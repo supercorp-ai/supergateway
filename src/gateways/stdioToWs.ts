@@ -188,7 +188,14 @@ export function stdioToWsMount(
         `WebSocket endpoint: ws://${endpointHost(listenHost)}:${listenPort}${messagePath}`,
       ),
     close: async () => {
-      await Promise.all([wsTransport.close(), children.close()])
+      // The WebSocket server is closed once every client has gone.
+      const transportClosed = wsTransport.close()
+      await children.close()
+      // A connection's own child ends it as it stops; a process every
+      // connection shares ends none, so those still open end as if theirs
+      // had: the same close a client sees without sharing.
+      connections.endAll('MCP server process exited')
+      await transportClosed
     },
     ...guardedMount(guard),
   }

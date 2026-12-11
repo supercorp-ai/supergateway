@@ -406,6 +406,49 @@ test('each session has its own log level, and a log message goes where it can', 
   )
 })
 
+test('every level of the protocol can be set, and no other', async () => {
+  const { process, a } = await ready()
+  const levels = [
+    'debug',
+    'info',
+    'notice',
+    'warning',
+    'error',
+    'critical',
+    'alert',
+    'emergency',
+  ]
+  levels.forEach((level, i) =>
+    a.send({
+      jsonrpc: '2.0',
+      id: 100 + i,
+      method: 'logging/setLevel',
+      params: { level },
+    }),
+  )
+  a.send({
+    jsonrpc: '2.0',
+    id: 99,
+    method: 'logging/setLevel',
+    params: { level: 'verbose' },
+  })
+  await delay(1)
+  levels.forEach((_level, i) =>
+    assert.deepEqual(a.answer(100 + i), {
+      jsonrpc: '2.0',
+      id: 100 + i,
+      result: {},
+    }),
+  )
+  assert.deepEqual(a.answer(99), {
+    jsonrpc: '2.0',
+    id: 99,
+    error: { code: -32602, message: 'Invalid log level: verbose' },
+  })
+  // The last level asked, the least verbose, is the one the process is at.
+  assert.equal(process.last('logging/setLevel').params.level, 'emergency')
+})
+
 test('a process that takes no log level is sent none', async () => {
   const { process, a } = await ready({})
   a.send({
@@ -878,6 +921,32 @@ test('one session leaving keeps what is another session’s', async () => {
   )
 })
 
+test('a request naming a resource, other than a subscription, subscribes no one', async () => {
+  const { process, a } = await ready()
+  a.send({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'resources/read',
+    params: { uri: 'file:///x' },
+  })
+  process.say({
+    jsonrpc: '2.0',
+    id: process.last('resources/read').id,
+    result: { contents: [] },
+  })
+  process.say({
+    jsonrpc: '2.0',
+    method: 'notifications/resources/updated',
+    params: { uri: 'file:///x' },
+  })
+  assert.deepEqual(a.answer(2).result, { contents: [] })
+  assert.equal(
+    a.received.filter((m) => m.method === 'notifications/resources/updated')
+      .length,
+    0,
+  )
+})
+
 test('two sessions subscribing at once are both counted', async () => {
   const { process, a, b } = await ready()
   a.send({
@@ -912,10 +981,15 @@ test('two sessions subscribing at once are both counted', async () => {
 
 test('every task method checks whose task it is, and a list with no tasks passes', async () => {
   const { process, a, b } = await ready()
-  for (const method of ['tasks/result', 'tasks/cancel']) {
-    b.send({ jsonrpc: '2.0', id: 21, method, params: { taskId: 'nope' } })
+  for (const [id, method] of [
+    [21, 'tasks/result'],
+    [23, 'tasks/cancel'],
+  ] as const) {
+    b.send({ jsonrpc: '2.0', id, method, params: { taskId: 'nope' } })
     await delay(1)
-    assert.equal(b.received.filter((m) => m.id === 21).length > 0, true)
+    assert.equal(b.answer(id).error.message, 'No such task')
+    // Refused here: the process never hears of it.
+    assert.equal(process.written.filter((m) => m.method === method).length, 0)
   }
   a.send({ jsonrpc: '2.0', id: 22, method: 'tasks/list' })
   process.say({ jsonrpc: '2.0', id: process.last('tasks/list').id, result: {} })

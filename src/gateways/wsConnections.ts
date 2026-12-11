@@ -191,6 +191,12 @@ export class WsConnections {
     this.transport.disconnect(clientId, reason)
   }
 
+  /** Every connection still open, ended as `end` ends one. */
+  endAll(reason: string) {
+    for (const clientId of [...this.connections.keys()])
+      this.end(clientId, reason)
+  }
+
   // A connection forgotten, its child stopped or handed on.
   private stop(
     clientId: string,

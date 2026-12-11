@@ -26,6 +26,11 @@ const logins = process.env.LOGINS
 // 'end' listeners stdin had before it started and has after it closed.
 const endListeners = () => process.stdin.listenerCount('end')
 const before = endListeners()
+// READER=1: the caller reads stdin too, and says each line it reads.
+if (process.env.READER)
+  process.stdin.on('data', (chunk) =>
+    console.error(`read ${String(chunk).trimEnd()}`),
+  )
 const gateway = await startSupergateway(JSON.parse(process.argv[2]), {
   logger,
   ...hooks,

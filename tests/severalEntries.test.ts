@@ -436,3 +436,21 @@ test("shutdown stops every entry's children", options, async (t) => {
   for (let i = 0; i < 100 && pids.some(alive); i++) await delay(20)
   assert.deepEqual(pids.map(alive), [false, false])
 })
+
+// Nothing else reads stdin when no entry is on stdio: the gateway drains it,
+// or the end of it would never be seen.
+test(
+  'the end of stdin stops every entry, with none on stdio',
+  options,
+  async (t) => {
+    const { gateway } = await serve(t, {
+      mcpServers: {
+        events: mock,
+        requests: { ...mock, outputTransport: 'ws' },
+      },
+    })
+    gateway.child.stdin.end()
+    assert.deepEqual(await gateway.exited, { code: 0, signal: null })
+    assert.match(gateway.output(), /stdin closed\. Exiting\.\.\./)
+  },
+)

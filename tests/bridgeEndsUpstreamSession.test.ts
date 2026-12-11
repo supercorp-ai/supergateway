@@ -1,11 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  boundPort,
   gatewayTimeout,
   initialize,
   launchGateway,
   peerCommand,
-  unusedPort,
 } from './helpers/gateway-process.js'
 import { descendantsOf } from './helpers/process-tree.js'
 
@@ -13,22 +13,27 @@ import { descendantsOf } from './helpers/process-tree.js'
 // upstream, and with it that session's server process, until the upstream's
 // session timeout (30 minutes by default). A desktop client restarting the
 // bridge stranded one more process each time. It now ends the session.
+//
+// The upstream listens on a port the system chose: one probed free beforehand
+// can be taken by another test process before the upstream listens on it, and
+// the upstream then never starts.
 const upstream = async (
   t: Parameters<typeof launchGateway>[0],
   stateful: boolean,
 ) => {
-  const port = await unusedPort()
   const gateway = launchGateway(t, [
     '--stdio',
     peerCommand,
     '--outputTransport',
     'streamableHttp',
     '--port',
-    String(port),
+    '0',
+    '--host',
+    '127.0.0.1',
     ...(stateful ? ['--stateful'] : []),
   ])
   await gateway.ready()
-  return { gateway, url: `http://127.0.0.1:${port}/mcp` }
+  return { gateway, url: `http://127.0.0.1:${boundPort(gateway)}/mcp` }
 }
 
 const bridgeTo = async (

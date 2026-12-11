@@ -186,6 +186,9 @@ test('the tokens are taken as granted, however a server spells them', async (t) 
     ],
     [{ access_token: 'a', expires_in: '' }, { lifetime: undefined }],
     [{ access_token: 'a', expires_in: 'soon' }, { lifetime: undefined }],
+    // Only digits, and all of them: no fraction, sign or space in text.
+    [{ access_token: 'a', expires_in: '1.5' }, { lifetime: undefined }],
+    [{ access_token: 'a', expires_in: ' 60' }, { lifetime: undefined }],
     [{ access_token: 'a', expires_in: 0 }, { lifetime: undefined }],
     [{ access_token: 'a', expires_in: -5 }, { lifetime: undefined }],
     [{ access_token: 'a', expires_in: 1.5 }, { lifetime: 1.5 }],
@@ -400,6 +403,13 @@ test('what a server says about an error is kept short and on one line', async (t
   assert.ok(!/[\n\u0007]/.test(error.message))
   assert.ok(error.message.length < 300, String(error.message.length))
   assert.match(error.message, /line one x/)
+  // Named as the token request, where it was sent.
+  assert.match(
+    error.message,
+    new RegExp(
+      `^The token request at ${new URL(as.issuer).origin} was refused \\(invalid_grant: line one `,
+    ),
+  )
 })
 
 test('a request refused before it was sent spends nothing; one lost after may have', async (t) => {

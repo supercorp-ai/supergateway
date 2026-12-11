@@ -318,7 +318,16 @@ test('a registration is kept whole, as the server answered it; one this version 
   // so the two never take turns replacing each other's.
   const later = { ...value, authMethod: 'private_key_jwt' }
   await storage.write(record, later, kept.generation)
-  const again = await clientFor(authServer, {}, needs, storage)
+  const warned: string[] = []
+  const again = await clientFor(
+    authServer,
+    { warn: (message) => warned.push(message) },
+    needs,
+    storage,
+  )
+  assert.deepEqual(warned, [
+    `Signing in to ${authServer.issuer} as a client registered for this process only: the one kept for ${needs.redirectUri} is one this version can't use, and is left as it is`,
+  ])
   assert.notEqual(again.clientId, first.clientId)
   assert.equal(registrations(as).length, 2)
   assert.deepEqual(await storage.read(record), {
@@ -341,6 +350,10 @@ test('a registration is kept whole, as the server answered it; one this version 
   const elsewhere = { ...authServer, issuer: 'https://other.example' }
   assert.deepEqual(await grantClient(elsewhere, {}, again.clientId, storage), {
     client: { clientId: again.clientId, authMethod: 'none' },
+  })
+  // Nor the one kept in the store.
+  assert.deepEqual(await grantClient(elsewhere, {}, first.clientId, storage), {
+    client: { clientId: first.clientId, authMethod: 'none' },
   })
   // Forgotten, as a server that no longer knows it makes it: this one
   // only, the later version's left as it is, and the next login makes

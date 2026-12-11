@@ -48,7 +48,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/tests.yaml/runs?head_sha=$GITHUB_SHA&event=push&per_page=100" > "$RUNNER_TEMP/test-runs.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/tests.yaml/runs?head_sha=$GITHUB_SHA&event=workflow_dispatch&per_page=100" > "$RUNNER_TEMP/test-runs.json"
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
           import fs from 'node:fs';
@@ -60,8 +60,8 @@ jobs:
             assert.match(pkg.version, /^\d+\.\d+\.\d+$/, 'Prereleases must not use latest');
           }
           const runs = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/test-runs.json`)).workflow_runs;
-          const run = runs.find(r => r.head_sha === process.env.GITHUB_SHA && r.event === 'push' && r.head_branch === 'main');
-          assert.ok(run, 'No main CI run exists for this commit');
+          const run = runs.find(r => r.head_sha === process.env.GITHUB_SHA && r.event === 'workflow_dispatch' && r.head_branch === 'main');
+          assert.ok(run, 'Dispatch the full Tests workflow on main for this commit first');
           assert.equal(run.status, 'completed', 'Main CI has not finished');
           assert.equal(run.conclusion, 'success', 'Main CI did not pass');
           console.log(`Publishing ${pkg.version} to ${process.env.CHANNEL}; CI run ${run.id} passed`);

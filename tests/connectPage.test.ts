@@ -1,6 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { getEventListeners, once } from 'node:events'
 import { createServer, request as httpRequest } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import {
@@ -2648,4 +2649,180 @@ test('the page and the login wake each other as soon as either writes', async (t
   finish!()
   assert.equal((await visit).status, 200)
   assert.ok(emitted.includes(waiting), emitted.join())
+})
+
+test('what can’t be a link’s or sign-in’s id is never looked for in the store', async (t) => {
+  const setup = await setUp(t)
+  const id = 'a'.repeat(43)
+  // Too long, or with more before it: no id, however much of one it holds.
+  const notIds = [`${id}a`, `!${id}`]
+  const asked = await counted(setup, async () => {
+    for (const state of notIds)
+      await notThis(
+        fetch(
+          `${setup.local}/.supergateway/oidc/callback?state=${encodeURIComponent(state)}&code=c`,
+        ),
+      )
+    await notThis(
+      fetch(`${setup.local}/.supergateway/oauth/callback?state=s&code=c`, {
+        headers: {
+          cookie: notIds.map((one) => `sg-connect-${one}=v`).join('; '),
+        },
+      }),
+    )
+  })
+  assert.deepEqual(asked, { lists: 0, reads: 0 })
+})
+
+test('a link is made under the store’s lock for its user and server; one this process keeps is told again without it', async (t) => {
+  const here = await setUp(t)
+  const there = await replica(t, here)
+  const storage = storeOf(here)
+  const locked: OAuthRecord[] = []
+  const lock = storage.lock.bind(storage)
+  storage.lock = (record, fn, options) => {
+    locked.push(record)
+    return lock(record, fn, options)
+  }
+  const lockOf = (subject: string): OAuthRecord => ({
+    kind: 'link',
+    key: { server: 'files', principal: here.login(subject).principal.id },
+  })
+  // The lock every gateway on the store takes, whatever its version.
+  const made = await here.connect.link(here.login())
+  assert.deepEqual(locked, [lockOf('alice')])
+  assert.deepEqual(await here.connect.link(here.login()), {
+    ...made,
+    fresh: false,
+  })
+  assert.equal(locked.length, 1)
+  // Another gateway's, found under the lock once, then kept here too.
+  const theirs = await there.connect.link(here.login('bob'))
+  for (let i = 0; i < 2; i++)
+    assert.deepEqual(await here.connect.link(here.login('bob')), {
+      ...theirs,
+      fresh: false,
+    })
+  assert.deepEqual(locked, [lockOf('alice'), lockOf('bob')])
+})
+
+test('a login that ends lets go of where its answer was looked for', async (t) => {
+  const setup = await setUp(t)
+  const visit = await setup.browser.request(await toServerAnswer(setup))
+  assert.equal(visit.status, 200)
+  assert.equal(setup.page['relays'].size, 0)
+})
+
+test('a login the gateway’s stopping ends is kept as failed, for a page another gateway shows', async (t) => {
+  const setup = await setUp(t)
+  const proven = await setup.browser.request(await toIssuerAnswer(setup))
+  assert.equal(proven.status, 303)
+  const [name] = [...setup.browser.cookies('gw.example').keys()]
+  const flow = name.slice('sg-connect-'.length)
+  const kept = once(setup.page['wakers'], `outcome:${flow}`)
+  setup.page.close()
+  await promptly(kept)
+  const record = await storeOf(setup).read({
+    kind: 'signin',
+    key: { signin: flow },
+  })
+  assert.equal((record!.value as { outcome?: string }).outcome, 'failed')
+})
+
+test('the store failing as the login takes its answer fails the login, which took none', async (t) => {
+  const setup = await setUp(t)
+  const back = await toServerAnswer(setup)
+  intercept(
+    setup,
+    'write',
+    (record, value) => record.kind === 'signin' && value!.taken === true,
+    () => Promise.reject(new Error('disk failed')),
+  )
+  // Not taken, so not told it connected; never taken on a later look.
+  await notThis(setup.browser.request(back))
+  assert.deepEqual(setup.answers, [])
+})
+
+test('a login that ends after its sign-in went keeps nothing, and says nothing', async (t) => {
+  const setup = await setUp(t)
+  let finish!: () => void
+  setup.start = async () => ({
+    url: `${UPSTREAM}/authorize?state=up-gone`,
+    done: new Promise<void>((resolve) => (finish = resolve)),
+  })
+  const proven = await setup.browser.request(await toIssuerAnswer(setup))
+  assert.equal(proven.status, 303)
+  const [name] = [...setup.browser.cookies('gw.example').keys()]
+  const record: OAuthRecord = {
+    kind: 'signin',
+    key: { signin: name.slice('sg-connect-'.length) },
+  }
+  const store = storeOf(setup)
+  await store.remove(record, (await store.read(record))!.generation)
+  // How it ended, as the page would keep it.
+  const page = setup.page as unknown as Record<
+    string,
+    (...args: unknown[]) => Promise<void>
+  >
+  const update = page.update
+  const kept: Promise<void>[] = []
+  page.update = (...args) => {
+    const one = update.apply(page, args)
+    kept.push(one)
+    return one
+  }
+  finish()
+  // Asked as soon as the login ends, before anything else runs.
+  await new Promise(setImmediate)
+  assert.equal(kept.length, 1)
+  await kept[0].catch(() => {})
+  assert.equal(await store.read(record), undefined)
+  assert.deepEqual(setup.lines, [])
+})
+
+test('a wait lets go of what it listened to each time it ends', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const page = new ConnectPage({ info: () => {}, error: () => {} })
+  t.after(() => page.close())
+  const given = new AbortController()
+  const answer = (
+    page as unknown as {
+      answer(state: string, signal: AbortSignal): Promise<string>
+    }
+  ).answer('s', given.signal)
+  answer.catch(() => {})
+  const listening = () => [
+    getEventListeners(given.signal, 'abort').length,
+    getEventListeners(page['stopping'].signal, 'abort').length,
+    page['wakers'].listenerCount('answer:s'),
+  ]
+  // Each nap, ended by the clock or by a write, then the next.
+  for (const end of [
+    () => t.mock.timers.tick(250),
+    () => t.mock.timers.tick(250),
+    () => page['wake']('answer:s'),
+  ]) {
+    await new Promise(setImmediate)
+    assert.deepEqual(listening(), [1, 1, 1])
+    end()
+  }
+  await new Promise(setImmediate)
+  assert.deepEqual(listening(), [1, 1, 1])
+  given.abort(new Error('given up'))
+  await assert.rejects(answer, /given up/)
+  assert.deepEqual(listening(), [0, 0, 0])
+})
+
+test('a page’s style is the one its policy lets in', async (t) => {
+  const setup = await setUp(t)
+  const response = await fetch(`${setup.local}/.supergateway/nothing`)
+  assert.equal(response.status, 404)
+  const style = /<style>(.*?)<\/style>/.exec(await response.text())![1]
+  assert.match(style, /^body\{.+\}button\{.+\}$/)
+  assert.equal(
+    headersOf(response)['content-security-policy'].match(
+      /style-src 'sha256-([\w+/=]+)'/,
+    )![1],
+    createHash('sha256').update(style).digest('base64'),
+  )
 })

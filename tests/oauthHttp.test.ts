@@ -111,6 +111,14 @@ test('JSON answers are read, and only JSON or forms count as a body', async (t) 
       '/null': ['application/json', 'null'],
       '/none': ['', 'x'],
     }
+    // No body at all: a form with nothing in it.
+    if (req.url === '/no-content') {
+      res.writeHead(204, {
+        'content-type': 'application/x-www-form-urlencoded',
+      })
+      res.end()
+      return
+    }
     const [type, body] = answers[req.url!]
     res.writeHead(200, type ? { 'content-type': type } : {})
     res.end(body)
@@ -121,6 +129,7 @@ test('JSON answers are read, and only JSON or forms count as a body', async (t) 
   assert.deepEqual(await body('/spaced'), { a: 2 })
   assert.deepEqual(await body('/plus'), { keys: [] })
   assert.deepEqual(await body('/form'), { access_token: 'x', scope: 'a b' })
+  assert.deepEqual(await body('/no-content'), {})
   for (const path of ['/html', '/array', '/broken', '/null', '/none'])
     assert.equal(await body(path), undefined, path)
 })
@@ -254,9 +263,16 @@ test('an answer too slow, headers or body, is given up on in time', async (t) =>
     const started = Date.now()
     await assert.rejects(
       getJson(new URL(path, origin), 'token endpoint', { timeout: 200 }),
-      {
-        name: 'OAuthHttpError',
-        message: `The token endpoint at ${origin} did not answer within 200 ms`,
+      (error: OAuthHttpError) => {
+        assert.equal(error.name, 'OAuthHttpError')
+        assert.equal(
+          error.message,
+          `The token endpoint at ${origin} did not answer within 200 ms`,
+        )
+        // Worth trying again later, and why it failed kept.
+        assert.equal(error.unreachable, true)
+        assert.ok(error.cause instanceof Error, String(error.cause))
+        return true
       },
       path,
     )

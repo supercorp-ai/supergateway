@@ -68,6 +68,20 @@ test('takes exactly the command line flags, by their own names', () => {
     (name) => !(CLI_ONLY as readonly string[]).includes(name),
   )
   assert.deepEqual([...LIBRARY_FLAGS].sort(), declared.sort())
+  // Each with the kind the command line declares it as.
+  const kinds = declaredFlags()
+  assert.deepEqual(
+    ['header', 'port', 'stateful', 'stdio', 'logLevel'].map((name) =>
+      kinds.get(name),
+    ),
+    [
+      { kind: 'array', choices: undefined },
+      { kind: 'number', choices: undefined },
+      { kind: 'boolean', choices: undefined },
+      { kind: 'string', choices: undefined },
+      { kind: 'string', choices: ['debug', 'info', 'none'] },
+    ],
+  )
 })
 
 test(
@@ -604,6 +618,12 @@ test('--jwtIssuer and --jwtAudience take a list, as the command line takes them 
       { ...base, [name]: ['a', ''] },
       new RegExp(`^--${name} can't be an empty string$`),
     )
+    // One string alone is the command line's one value, refused as
+    // `--jwtIssuer ''` is.
+    await refused(
+      { ...base, jwtIssuer: issuers[0], [name]: '' },
+      new RegExp(`^--${name}: Expected a non-empty string$`),
+    )
   }
 })
 
@@ -1046,6 +1066,51 @@ for (const [flag, output] of [
     },
   )
 
+// combinedToStdio's stop takes its 'data' listener off stdin and pauses it
+// when no other reader is left, as the SDK's transport, which the bridges
+// use, does: the process ends by itself.
+const combined = {
+  config: {
+    mcpServers: {
+      both: { outputTransport: 'stdio', mcpServers: { a: mock } },
+    },
+  },
+}
+
+test(
+  'servers combined on stdio closed by their caller let go of stdin',
+  options,
+  async (t) => {
+    const gateway = onStdio(combined, { CLOSE: '1' })
+    t.after(() => gateway.child.kill())
+    // Still reading stdin, it would never end by itself.
+    assert.deepEqual(await gateway.exited, { code: 0, signal: null })
+    assert.equal(gateway.stderr().trimEnd().split('\n').at(-1), 'closed')
+  },
+)
+
+test(
+  'servers combined on stdio closed by their caller leave stdin flowing for a caller that still reads it',
+  options,
+  async (t) => {
+    const gateway = onStdio(combined, { CLOSE: '1', READER: '1' })
+    t.after(() => gateway.child.kill())
+    const said = async (line: string) => {
+      for (let i = 0; i < 200; i++) {
+        if (gateway.stderr().split('\n').includes(line)) return
+        await delay(25)
+      }
+      assert.fail(`never said ${line}: ${gateway.stderr()}`)
+    }
+    await said('closed')
+    // Closed, and the caller's reader still gets what comes.
+    gateway.child.stdin.write('after\n')
+    await said('read after')
+    gateway.child.stdin.end()
+    assert.deepEqual(await gateway.exited, { code: 0, signal: null })
+  },
+)
+
 // close() stopped a Streamable HTTP bridge twice over: through the cleanup it
 // registered and through the stop it gave. Each ended the upstream session, so
 // the second DELETE found it gone and the caller's logger got an error.
@@ -1146,6 +1211,23 @@ test(
     gateway.send(initialize())
     assert.ok((await gateway.answer(1)).error, gateway.stderr())
     assert.deepEqual(await gateway.exited, { code: 0, signal: null })
+  },
+)
+
+// Only a server on stdio ends with stdin: a caller's listening servers keep
+// serving whatever its own stdin does.
+test(
+  'listening servers alone never wait for the end of stdin',
+  options,
+  async (t) => {
+    const before = process.stdin.listenerCount('end')
+    const gateway = await started(t, {
+      stdio: mockCommand,
+      outputTransport: 'streamableHttp',
+      ...local,
+    })
+    assert.equal(process.stdin.listenerCount('end'), before)
+    assert.equal(gateway.status().state, 'running')
   },
 )
 

@@ -169,6 +169,57 @@ test(
   },
 )
 
+test(
+  "an onLogin hook that throws is told to the logger under its server's name, and the login goes on",
+  options,
+  async (t) => {
+    const setup = await setUp(t)
+    const record = (...args: unknown[]) => setup.lines.push(args.join(' '))
+    const gateway = await startSupergateway(
+      {
+        config: {
+          host: '127.0.0.1',
+          port: 0,
+          oauthDir: setup.tokens,
+          mcpServers: {
+            remote: {
+              ...remote(setup, 'streamableHttp', 2000),
+              outputTransport: 'streamableHttp',
+            },
+          },
+        },
+      },
+      {
+        logger: { info: record, error: record },
+        onLogin: (login) => {
+          setup.logins.push(login)
+          throw new Error('observer broke')
+        },
+      },
+    )
+    t.after(() => gateway.close())
+    const url = gateway.servers[0].url!
+    const denied = await rpc(url, initialize())
+    assert.equal(
+      errorOf(denied.messages[0]).data.supergateway.userCode,
+      'ABCD-EFGH',
+    )
+    await signIn(setup)
+    assert.ok(
+      setup.lines.some((line) =>
+        /^\[remote\] The onLogin hook failed: .*observer broke/.test(line),
+      ),
+      setup.lines.join('\n'),
+    )
+    const ready = await rpc(url, initialize(2))
+    assert.equal(
+      (ready.messages[0].result as { serverInfo: { name: string } }).serverInfo
+        .name,
+      'guarded',
+    )
+  },
+)
+
 for (const stateful of [false, true])
   test(
     `Streamable HTTP${stateful ? ' (stateful)' : ''}: a client is told where to sign in, and gets on once someone has`,

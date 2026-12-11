@@ -358,6 +358,16 @@ test(
       },
     )
     assert.deepEqual(refusal, { status: 401, header: challenge('/message') })
+    // The metadata the challenge points to, at the inserted URL and the root.
+    for (const path of [`${WELL_KNOWN}/message`, WELL_KNOWN]) {
+      const response = await fetch(`${setup.url}${path}`)
+      assert.equal(response.status, 200, path)
+      assert.deepEqual(await response.json(), {
+        resource: `${BASE}/message`,
+        authorization_servers: [as.issuer],
+        bearer_methods_supported: ['header'],
+      })
+    }
     const socket = new WebSocket(`${ws}/message`, {
       headers: bearer(await as.mint()),
     })
@@ -1072,8 +1082,19 @@ test(
     let late: Response | undefined
     const until = Date.now() + 45000
     while (Date.now() < until) {
-      late = await post(endpoint, listTools(), { ...bearer(token), ...session })
-      await late.text()
+      // A request let in just before the token expires is ended when it
+      // does, as a long response is: on a slow runner one can be cut off
+      // mid-answer. That is the expiry arriving, not the refusal; ask again.
+      try {
+        late = await post(endpoint, listTools(), {
+          ...bearer(token),
+          ...session,
+        })
+        await late.text()
+      } catch (error) {
+        if ((error as Error).message !== 'terminated') throw error
+        continue
+      }
       if (late.status !== 200) break
       await delay(250)
     }

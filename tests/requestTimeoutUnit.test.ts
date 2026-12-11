@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import {
   timedPeer,
   TimedModernChild,
@@ -245,4 +247,31 @@ test('a 2026-07-28 request closed, by the server or the gateway, before its time
     [...ended.sent, ...silent.sent].map((m) => m.method),
     ['tools/call', 'tools/call'],
   )
+})
+
+test("an answered request's clock is let go, so a long session keeps no timer per request", async (t) => {
+  // Garbage collection on demand: what the clock still holds stays alive.
+  setFlagsFromString('--expose-gc')
+  const gc = runInNewContext('gc') as () => void
+  const real = globalThis.setTimeout
+  const timers: WeakRef<object>[] = []
+  globalThis.setTimeout = ((...args: Parameters<typeof real>) => {
+    const timer = real(...args)
+    timers.push(new WeakRef(timer))
+    return timer
+  }) as typeof real
+  t.after(() => (globalThis.setTimeout = real))
+  const server = fakeStart()
+  const peer = timedPeer(server.start, 60_000)(ownerOf().owner)
+  for (let id = 1; id <= 20; id++) {
+    peer.write(call(id))
+    server.say({ jsonrpc: '2.0', id, result: {} })
+  }
+  globalThis.setTimeout = real
+  assert.equal(timers.length, 20)
+  // A weak reference holds its target until the current job ends.
+  await new Promise((resolve) => setImmediate(resolve))
+  gc()
+  assert.equal(timers.filter((timer) => timer.deref()).length, 0)
+  await peer.stop()
 })

@@ -3,18 +3,19 @@ import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import fc from 'fast-check'
 import {
+  boundPort,
   gatewayTimeout,
   initialize,
   launchGateway,
   requestTimeout,
   rpc,
-  unusedPort,
 } from './helpers/gateway-process.js'
 
 const peer = 'node tests/helpers/session-state-peer.mjs'
 
+// On a port the system chose: one probed free beforehand can be taken by
+// another test process before the gateway listens, and it then never starts.
 async function setup(t: TestContext, timeout?: number) {
-  const port = await unusedPort()
   const gateway = launchGateway(t, [
     '--stdio',
     peer,
@@ -22,11 +23,13 @@ async function setup(t: TestContext, timeout?: number) {
     'streamableHttp',
     '--stateful',
     '--port',
-    String(port),
+    '0',
+    '--host',
+    '127.0.0.1',
     ...(timeout ? ['--sessionTimeout', String(timeout)] : []),
   ])
   await gateway.ready()
-  const url = `http://127.0.0.1:${port}/mcp`
+  const url = `http://127.0.0.1:${boundPort(gateway)}/mcp`
   const open = async () => {
     const result = await rpc(url, initialize())
     assert.equal(result.response.status, 200)
@@ -194,6 +197,10 @@ test(
   async (t) => {
     // Two sessions always exist; unlike a random open/use/close array this cannot
     // degenerate into mostly no-ops. Every use checks both identity and state.
+    // One gateway serves every run, each with sessions of its own, which it
+    // ends: a gateway per run made the test eight starts long, and a loaded
+    // runner spent its time limit on them.
+    const b = await setup(t)
     await fc
       .assert(
         fc.asyncProperty(
@@ -202,32 +209,33 @@ test(
             maxLength: 16,
           }),
           async (operations) => {
-            const b = await setup(t)
-            try {
-              const sessions = [await b.open(), await b.open()]
-              for (const operation of operations) {
-                const index = operation % 2
-                if (operation < 2) await b.step(sessions[index])
-                else {
-                  const held = await b.stream(sessions[index].session)
-                  await b.step(sessions[1 - index])
-                  await held.abort()
-                  await b.step(sessions[index])
-                }
+            const sessions = [await b.open(), await b.open()]
+            for (const operation of operations) {
+              const index = operation % 2
+              if (operation < 2) await b.step(sessions[index])
+              else {
+                const held = await b.stream(sessions[index].session)
+                await b.step(sessions[1 - index])
+                await held.abort()
+                await b.step(sessions[index])
               }
-              await b.close(sessions[0].session)
-              await b.step(sessions[1])
-              const fresh = await b.open()
-              assert.notEqual(fresh.session, sessions[0].session)
-              await b.step(fresh)
-            } finally {
-              await b.gateway.dispose()
             }
+            await b.close(sessions[0].session)
+            await b.step(sessions[1])
+            const fresh = await b.open()
+            assert.notEqual(fresh.session, sessions[0].session)
+            await b.step(fresh)
+            await b.close(sessions[1].session)
+            await b.close(fresh.session)
           },
         ),
         {
           seed: Number(process.env.LIFECYCLE_SEED ?? 141182),
           numRuns: Number(process.env.LIFECYCLE_RUNS ?? 8),
+          // Shrinking starts the failing run over and over, until the time
+          // limit hides the failure it was given: report that failure as it
+          // happened.
+          endOnFailure: true,
         },
       )
       .catch((error: Error) => {

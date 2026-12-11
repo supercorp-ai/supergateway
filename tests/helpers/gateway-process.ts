@@ -342,6 +342,18 @@ export async function unusedPort() {
 }
 
 /**
+ * The port a gateway started with `--port 0`, and ready, bound: read from
+ * its log. Nothing can take it first, as another test process can take a
+ * port `unusedPort` found free before the gateway listens on it.
+ */
+export function boundPort(gateway: { output(): string; errors(): string }) {
+  const log = gateway.output() + gateway.errors()
+  const port = Number(/Listening on port (\d+)/.exec(log)?.[1])
+  if (!(port > 0)) throw Error(`No port bound in the log:\n${log}`)
+  return port
+}
+
+/**
  * Resolves once something accepts connections on `port`. For a gateway
  * started without `launchGateway`, whose log is not read: how long it takes
  * to start is the machine's business, and a fixed wait is a guess at it.

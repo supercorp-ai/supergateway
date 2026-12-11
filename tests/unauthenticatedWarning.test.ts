@@ -225,14 +225,12 @@ test('listenOn takes a stand-in that cannot say where it bound at its word', asy
       },
     ),
   )
-  assert.deepEqual(
-    told.map(({ port, address }) => ({ port, address })),
-    [
-      { port: 8123, address: '' },
-      { port: 8124, address: '127.0.0.1' },
-      { port: 8125, address: '' },
-    ],
-  )
+  // The port given, the host if any, and no family it can't know.
+  assert.deepEqual(told, [
+    { port: 8123, address: '', family: '' },
+    { port: 8124, address: '127.0.0.1', family: '' },
+    { port: 8125, address: '', family: '' },
+  ])
 })
 
 test('listenOn tells where it bound, and warns nobody when every server is keyed', async (t) => {

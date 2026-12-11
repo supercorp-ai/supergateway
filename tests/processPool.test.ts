@@ -354,6 +354,20 @@ test('memory is measured only while processes run, and not for one stopped meanw
   await pool.close()
 })
 
+test('closing stops measuring memory at once', async (t) => {
+  const setInterval = t.mock.method(globalThis, 'setInterval')
+  const clearInterval = t.mock.method(globalThis, 'clearInterval')
+  const { pool } = poolOf({ maxMemory: 100 }, { memoryOf: async () => 1 })
+  await pool.lease(undefined)
+  assert.equal(setInterval.mock.callCount(), 1)
+  const timer = setInterval.mock.calls[0].result
+  await pool.close()
+  assert.ok(
+    clearInterval.mock.calls.some((call) => call.arguments[0] === timer),
+    'the measuring interval is cleared as the pool closes',
+  )
+})
+
 test('memory is measured every five seconds by default', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] })
   let measured = 0
@@ -409,6 +423,9 @@ test('a shared process serves every client, up to `max` of them shared out', asy
   assert.notEqual(a.slot, b.slot)
   const c = pool.share('legacy')
   assert.ok(c.slot === a.slot || c.slot === b.slot)
+  // Shared out: not started for it.
+  assert.equal(a.fresh && b.fresh, true)
+  assert.equal(c.fresh, false)
   // Another handshake gets its own.
   const modern = pool.share('modern')
   assert.equal(spawned.length, 3)
@@ -528,6 +545,19 @@ test('a restart waits a second by default, and none happens once closed', async 
   await pool.close()
   await delay(1100)
   assert.equal(spawned.length, 1)
+})
+
+test('a kept process that stops is not replaced once the pool is closed', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { pool, spawned } = reusing({ min: 1, restart: true })
+  pool.prestart()
+  spawned[0].crash()
+  assert.match(lines.at(-1)!, /starting it again in 10 ms/)
+  await pool.close()
+  // The restart's wait ends after the pool closed: nothing is started.
+  t.mock.timers.tick(10)
+  assert.equal(spawned.length, 1)
+  assert.equal(pool.size, 0)
 })
 
 test('a kept process that stops is replaced after a wait, until it keeps stopping', async () => {
@@ -702,6 +732,8 @@ test('a partition makes room under the cap from an idle process, or is turned aw
 test('with partitions, the cap holds for everyone: a partition shares its own, others wait', async () => {
   const { pool } = partitioned({ max: 2 }, true)
   const anns = pool.share('legacy', ann)
+  // Started for her, in the room under the cap.
+  assert.equal(anns.fresh, true)
   pool.share('legacy', bob)
   // Ann's next client joins her process rather than being turned away.
   const joined = pool.share('legacy', ann)
@@ -730,6 +762,38 @@ test('with partitions and room under the cap, a client with no key gets a proces
   pool.share('legacy', ann)
   pool.share('legacy')
   assert.deepEqual(envs, [{ TOKEN: 'ann' }, undefined])
+  await pool.close()
+})
+
+test('with one process kept to a partition and one not, the cap still holds for everyone', async () => {
+  const { pool } = partitioned({ max: 2 }, true)
+  pool.share('legacy', ann)
+  pool.share('legacy')
+  // A third handshake with no key: no room, and nothing idle to make some.
+  assert.throws(() => pool.share('modern'), PoolBusy)
+  assert.equal(pool.size, 2)
+  await pool.close()
+})
+
+test("a partition's clients are taken again at the very end of its give-up", async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 })
+  const { pool, spawned } = partitioned({ restart: true }, true, {
+    restartWindowMs: 1000,
+    backoff: [10],
+  })
+  pool.share('legacy', ann)
+  // Stopped once more than restarts are allowed: given up on until 1050.
+  for (let i = 0; i < RESTART_LIMIT; i++) {
+    spawned.at(-1)!.crash()
+    t.mock.timers.tick(10)
+  }
+  spawned.at(-1)!.crash()
+  assert.equal(Date.now(), 50)
+  assert.throws(() => pool.share('legacy', ann), PoolBusy)
+  t.mock.timers.tick(999)
+  assert.throws(() => pool.share('legacy', ann), PoolBusy)
+  t.mock.timers.tick(1)
+  assert.equal(pool.share('legacy', ann).fresh, true)
   await pool.close()
 })
 

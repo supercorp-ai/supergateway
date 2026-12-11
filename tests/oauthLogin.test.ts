@@ -510,6 +510,39 @@ test('a registration the server forgot is let go when the code is refused for it
   )
 })
 
+test('a code refused for any other reason keeps the client registered for it', async (t) => {
+  const setup = await setUp(
+    t,
+    {
+      clients: {},
+      tokenFailures: [{ status: 400, body: { error: 'invalid_grant' } }],
+    },
+    { clientSettings: {} },
+  )
+  await assert.rejects(
+    login(setup.context),
+    rejects('refused', /invalid_grant/, 'invalid_grant'),
+  )
+  assert.equal((await setup.storage.list('client')).length, 1)
+})
+
+test('a kept login kept until this very moment is started anew', async (t) => {
+  const setup = await setUp(t, {}, { openBrowser: async () => false })
+  await leftAtPrompt(setup)
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const kept = (await setup.storage.read(setup.pending))!
+  await setup.storage.write(
+    setup.pending,
+    { ...(kept.value as PendingValue), expiresAt: now },
+    kept.generation,
+  )
+  signInWhenShown(setup)
+  await login(setup.context)
+  assert.equal(setup.prompts[1].resumed, false)
+  assert.notEqual(setup.prompts[1].url, setup.prompts[0].url)
+})
+
 test('a login nobody completes in time is kept, and the next one resumes it at the same address', async (t) => {
   const setup = await setUp(
     t,
@@ -696,10 +729,12 @@ test('a client that cannot be had for a new login stops it, and listens no more'
       callbackPort: 0,
     },
   )
-  await assert.rejects(
-    login(setup.context),
-    rejects('unsupported', /does not let clients register/),
-  )
+  await assert.rejects(login(setup.context), (error: unknown) => {
+    rejects('unsupported', /does not let clients register/)(error)
+    // Why, kept.
+    assert.equal((error as Error).cause instanceof Error, true)
+    return true
+  })
   assert.equal(setup.prompts.length, 0)
   assert.equal(await pendingOf(setup), undefined)
 })
@@ -858,6 +893,26 @@ test('a pasted address from another sign-in is refused, and the login is kept to
     },
   )
   await assert.rejects(login(bare.context), rejects('mismatch'))
+  // What is pasted is read as it is: only a ? that starts it is dropped,
+  // so a state with one after it is another sign-in's.
+  let landed: URL | undefined
+  const marked = await setUp(
+    t,
+    {},
+    {
+      method: 'paste',
+      onPrompt: (prompt) =>
+        void landing(prompt.url).then((back) => (landed = back)),
+      readAnswer: async () => {
+        while (!landed) await new Promise((resolve) => setTimeout(resolve, 5))
+        return landed.search.slice(1).replace(/(state=[^&]*)/, '$1?')
+      },
+    },
+  )
+  await assert.rejects(
+    login(marked.context),
+    rejects('mismatch', /not the one this sign-in ends at/),
+  )
 })
 
 test('pasting needs somewhere to paste into', async (t) => {

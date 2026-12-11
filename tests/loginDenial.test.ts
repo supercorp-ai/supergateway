@@ -54,6 +54,7 @@ test('a denial reaches the client with our code and what to do, through the brid
     },
   })
   assert.ok(isLoginDenial(denial))
+  assert.equal(denial.name, 'LoginDenialError')
 })
 
 test('a client that can show an address gets MCP’s own error for it', () => {
@@ -136,7 +137,7 @@ test('a server sent a token of the user’s own is not warned about', async () =
   const send: Fetch = async () => new Response(null, { status: 401 })
   const wrapped = upstreamFetch(send, {
     url: new URL('https://other.example/mcp'),
-    headers: { Authorization: 'Bearer mine' },
+    headers: { 'x-a': '1', Authorization: 'Bearer mine' },
     logger: logger(logs),
   })
   assert.equal(wrapped, send)

@@ -118,6 +118,7 @@ test('every field is read as written, and true is all defaults', () => {
 test('values that cannot be used are problems for the login, never for the load', () => {
   const { block, warnings } = read({
     clientId: '',
+    clientSecret: '',
     clientSecretFile: 7,
     clientPrivateKey: '',
     clientPrivateKeyFile: false,
@@ -145,6 +146,7 @@ test('values that cannot be used are problems for the login, never for the load'
   assert.deepEqual((block as { settings: object }).settings, {})
   assert.deepEqual((block as { problems: string[] }).problems, [
     'oauth.clientId must be a string',
+    'oauth.clientSecret must be a string',
     'oauth.clientSecretFile must be a file path',
     'oauth.clientPrivateKey must be a PEM or JWK private key',
     'oauth.clientPrivateKeyFile must be a file path',
@@ -249,7 +251,14 @@ test('values that cannot be used are problems for the login, never for the load'
 test('reserved fields and the login’s own parameters are problems; conflicting secrets wait for the merge', () => {
   const { block } = read({
     xaa: true,
+    enterpriseManaged: true,
     account: 'work',
+    bearerTokenType: 'id_token',
+    registrationToken: 'r',
+    registrationTokenFile: 'r.txt',
+    appendOfflineAccess: false,
+    dpop: true,
+    tokenExchange: true,
     audience: 'api',
     authorizationParams: { scope: 'x', prompt: 'consent' },
     clientSecret: 'a',
@@ -258,18 +267,44 @@ test('reserved fields and the login’s own parameters are problems; conflicting
   })
   assert.deepEqual((block as { problems: string[] }).problems, [
     'oauth.xaa (enterprise-managed authorization) is not supported in this version',
+    'oauth.enterpriseManaged (enterprise-managed authorization) is not supported in this version',
     'oauth.account (several accounts at one server) is not supported in this version',
+    'oauth.bearerTokenType (sending an ID token) is not supported in this version',
+    'oauth.registrationToken (initial access tokens for registration) is not supported in this version',
+    'oauth.registrationTokenFile (initial access tokens for registration) is not supported in this version',
+    'oauth.appendOfflineAccess (leaving offline_access out) is not supported in this version',
+    'oauth.dpop (DPoP) is not supported in this version',
+    'oauth.tokenExchange (token exchange) is not supported in this version',
     'oauth.audience (token exchange (for an Auth0 audience, use authorizationParams)) is not supported in this version',
     'oauth.authorizationParams cannot set scope; supergateway sets it',
   ])
 })
 
 test('unknown fields are warned about, with the name meant where another client uses it', () => {
-  const { block, warnings } = read({ scope: 'read', CLIENT_ID: 'x', shiny: 1 })
+  // Every name another client uses, and the one it means here.
+  const hints = {
+    scope: 'scopes',
+    client_id: 'clientId',
+    CLIENT_ID: 'clientId',
+    oauthClientId: 'clientId',
+    client_secret: 'clientSecret',
+    redirectUri: 'redirectUrl',
+    redirect_uri: 'redirectUrl',
+    authorizationServer: 'issuer',
+    omitResource: '"resource": false',
+    mode: 'loginMethod',
+    timeout: 'loginTimeout',
+  }
+  const { block, warnings } = read({
+    ...Object.fromEntries(Object.keys(hints).map((key) => [key, 'x'])),
+    shiny: 1,
+  })
   assert.deepEqual(block, { settings: {}, problems: [] })
   assert.deepEqual(warnings, [
-    'Ignored oauth.scope: it is not a supergateway setting. Did you mean scopes?',
-    'Ignored oauth.CLIENT_ID: it is not a supergateway setting. Did you mean clientId?',
+    ...Object.entries(hints).map(
+      ([key, meant]) =>
+        `Ignored oauth.${key}: it is not a supergateway setting. Did you mean ${meant}?`,
+    ),
     'Ignored oauth.shiny: it is not a supergateway setting',
   ])
 })

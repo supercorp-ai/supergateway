@@ -81,6 +81,10 @@ export function combinedToStdio(args: CombinedToStdioArgs) {
   process.stdin.on('data', read)
   lifecycle.stopWith?.(async () => {
     process.stdin.off('data', read)
+    // With no reader left, stdin no longer keeps the process running, as
+    // the SDK's transport has it for the bridges. A caller still reading it
+    // keeps it flowing.
+    if (process.stdin.listenerCount('data') === 0) process.stdin.pause()
     await children.close()
   })
 

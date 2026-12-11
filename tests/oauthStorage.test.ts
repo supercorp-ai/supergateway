@@ -412,8 +412,9 @@ test('removing a record forgets it, yet its generations go on counting', async (
 })
 
 test('a listing uses its directory snapshot and a known record reads by name', async (t) => {
-  const storage = new FileOAuthStorage(directory(t))
-  await storage.write(grant, tokens, 0)
+  const dir = directory(t)
+  await new FileOAuthStorage(dir).write(grant, tokens, 0)
+  const storage = new FileOAuthStorage(dir)
   const byName = t.mock.method(storage as any, 'byName')
   const all = t.mock.method(storage as any, 'all')
   assert.equal((await storage.list('grant')).length, 1)

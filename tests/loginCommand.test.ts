@@ -828,6 +828,8 @@ test('what the command line gets wrong is said with how to use it', async (t) =>
   for (const help of ['--help', '-h']) {
     const one = run(['login', help])
     assert.equal(await one.code, EXIT.done)
+    assert.match(one.said(), /supergateway oauth login <name\|url>/)
+    assert.match(one.said(), /supergateway oauth logout --prune/)
     assert.equal(one.said(), USAGE)
   }
   // The old flag is no longer the command's: unknown, as any other.

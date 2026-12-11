@@ -65,6 +65,10 @@ test('registration defaults and authorization parameters stay with their owner',
       ],
     })
   }
+  assert.deepEqual(read({ registration: 'auto' }).block, {
+    settings: { registration: 'auto' },
+    problems: [],
+  })
   const settings = {
     registration: 'cimd',
     authorizationUrl: 'http://localhost/authorize',

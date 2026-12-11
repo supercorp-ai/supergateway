@@ -1,0 +1,37 @@
+name: Read the saved round two verdicts
+on:
+  push:
+    branches: [ci/mutation]
+permissions:
+  contents: read
+jobs:
+  saved:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 94ee7460d8f224a18fe4ebf6b0b8d496ddf93c21
+          fetch-depth: 0
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: .supercov/runs
+          key: mutation-supercov@5.0.2-94ee7460d8f224a18fe4ebf6b0b8d496ddf93c21-v4.4.0-48839843194-1
+          fail-on-cache-miss: true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: saved-round-two
+          include-hidden-files: true
+          path: .supercov/runs
+          retention-days: 3
+      - run: |
+          jq '.anchors' .supercov/runs/*/strong-mutation.json > anchors.json
+          npx -y supercov@5.0.3 runs latest mutants test --diff v4.4.0 --plan --json > plan.json
+          jq '.summary' plan.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: verdict-plan
+          path: |
+            anchors.json
+            plan.json

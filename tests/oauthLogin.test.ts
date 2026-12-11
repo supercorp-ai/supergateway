@@ -169,8 +169,6 @@ test('a browser login asks for a code with PKCE, state and the resource, and kee
     },
   }
   const result = await login(setup.context)
-  const exchange = setup.as.requests.find((r) => r.path === '/token')
-  assert.equal(exchange?.headers['x-login-test'], 'exchange')
   // Told so only once the code was exchanged.
   assert.match(await shown, /Signed in\./)
   assert.equal(setup.prompts.length, 1)
@@ -212,6 +210,7 @@ test('a browser login asks for a code with PKCE, state and the resource, and kee
   const exchange = setup.as.requests.find((one) =>
     one.body.includes('grant_type=authorization_code'),
   )!
+  assert.equal(exchange.headers['x-login-test'], 'exchange')
   const form = new URLSearchParams(exchange.body)
   assert.equal(form.get('redirect_uri'), q.get('redirect_uri'))
   assert.match(form.get('code_verifier')!, /^[\w-]{43}$/)

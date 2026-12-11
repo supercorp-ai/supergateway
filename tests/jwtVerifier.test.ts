@@ -724,9 +724,13 @@ test('keys are fetched again when older than their age, single-flight', async (t
   )
   assert.ok(all.every((verdict) => 'auth' in verdict))
   assert.equal(setup.as.jwksFetches, 1)
+  // The verifier starts a background fetch before verification returns.
+  // Count it when issued, even if the request has yet to reach the server.
+  const fetches = t.mock.method(globalThis, 'fetch')
   setup.at.now += KEYS_MAX_AGE - 1
   await setup.verifier.verify(bearer(token))
   assert.equal(setup.as.jwksFetches, 1)
+  assert.equal(fetches.mock.callCount(), 0)
   setup.at.now += 1
   // Used meanwhile, and fetched again once, in the background.
   const meanwhile = await Promise.all(

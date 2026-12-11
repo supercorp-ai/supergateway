@@ -801,6 +801,9 @@ test('a holder that lost its lock uses what the new holder saved, or says what w
     ...lostLock(false),
     read: (r) => real.read(r),
     lock: async () => {
+      // Even if a usable token appears meanwhile, a broken store is reported.
+      const prior = (await real.read(record))!
+      await real.write(record, theirs, prior.generation)
       throw new Error('disk gone')
     },
   }

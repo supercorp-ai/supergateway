@@ -1072,6 +1072,21 @@ test('what fails a user’s login for every user: the gateway’s own client ref
     /signing in fails for every user, as the gateway is configured: .*invalid_client/,
   )
   assert.equal(lasting.url, undefined)
+  // A response type refused by the token endpoint also applies to every user.
+  const unsupported = await setUp(t)
+  unsupported.as.options.tokenFailures = [
+    { status: 400, body: { error: 'unsupported_response_type' } },
+  ]
+  const first = unsupported.userOf('first')
+  const start = (await denialOf(first.fetch(BASE))).url!
+  assert.equal(
+    (await unsupported.browser('first').connect(start)).response.status,
+    502,
+  )
+  const denied = await denialOf(first.fetch(BASE))
+  assert.equal(denied.reason, 'loginFailed')
+  assert.equal(denied.url, undefined)
+  assert.match(denied.message, /unsupported_response_type/)
   // An answer with no error of the server's: this sign-in's alone.
   const once = await setUp(t)
   const bob = once.userOf('bob')

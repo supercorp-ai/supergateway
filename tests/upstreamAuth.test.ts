@@ -1232,6 +1232,18 @@ test('a login another gateway runs is shown as theirs', async (t) => {
   assert.equal((await fetch(setup.as.resource)).status, 200)
 })
 
+test('a successful response with a scope challenge is returned on the first request', async (t) => {
+  const setup = await setUp(t, {
+    answer: () =>
+      new Response('ok', {
+        headers: { 'www-authenticate': 'Bearer error="insufficient_scope"' },
+      }),
+  })
+  assert.equal(await (await setup.fetch(setup.as.resource)).text(), 'ok')
+  assert.deepEqual(setup.seen, [null])
+  assert.deepEqual(setup.opened, [])
+})
+
 test('a 403 for scope that names none asks again for what is configured', async (t) => {
   let first: string | undefined
   const setup = await setUp(t, {

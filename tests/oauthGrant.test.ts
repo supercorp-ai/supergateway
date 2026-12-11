@@ -111,6 +111,45 @@ const ending = (left: number): Partial<GrantValue> => ({
   expiresAt: Date.now() + left,
 })
 
+// Let the second request reach the pending-refresh lookup before the first
+// fails. Its own store should still be able to obtain a token.
+async function requestWhileAnotherFails(
+  t: TestContext,
+  first: GrantContext,
+  second: GrantContext,
+  request: (context: GrantContext) => Promise<string>,
+) {
+  const failure = new Error('first store could not take the lock')
+  let rejectLock!: (error: Error) => void
+  const lock = new Promise<never>((_, reject) => (rejectLock = reject))
+  let entered!: () => void
+  const waiting = new Promise<void>((resolve) => (entered = resolve))
+  t.mock.method(first.storage, 'lock', () => {
+    entered()
+    return lock
+  })
+  const failed = assert.rejects(request(first), (error) => error === failure)
+  await Promise.race([waiting, failed])
+  const read = second.storage.read.bind(second.storage)
+  const reject = () => rejectLock(failure)
+  t.mock.method(
+    second.storage,
+    'read',
+    async (record: OAuthRecord) => {
+      const result = await read(record)
+      setImmediate(reject)
+      return result
+    },
+    { times: 1 },
+  )
+  try {
+    return await request(second)
+  } finally {
+    reject()
+    await failed
+  }
+}
+
 test('without a login there is no token, and the user is told to log in', async (t) => {
   const { context, as } = await setUp(t)
   await assert.rejects(accessToken(context), {
@@ -170,7 +209,7 @@ test('many callers in one process refreshing at once send one refresh', async (t
   assert.equal(as.revoked.size, 0)
   // One of them takes the lock; the rest wait on it in this process.
   let locks = 0
-  const counted: GrantContext = {
+  const callers = Array.from({ length: 5 }, () => ({
     ...context,
     storage: Object.assign(Object.create(context.storage), {
       lock: (...args: Parameters<OAuthStorage['lock']>) => {
@@ -178,11 +217,25 @@ test('many callers in one process refreshing at once send one refresh', async (t
         return context.storage.lock(...args)
       },
     }),
-  }
-  await Promise.all(
-    Array.from({ length: 5 }, () => accessToken(counted, tokens[0])),
-  )
+  }))
+  await Promise.all(callers.map((caller) => accessToken(caller, tokens[0])))
   assert.equal(locks, 1)
+})
+
+test('a refresh failure in one OAuth directory does not affect the same key in another', async (t) => {
+  const { as, context, dir } = await setUp(t)
+  const second = {
+    ...context,
+    storage: new FileOAuthStorage(join(dir, '..', 'other')),
+  }
+  await login(as, context)
+  await login(as, second)
+  await change(context, ending(0))
+  await change(second, ending(0))
+
+  const token = await requestWhileAnotherFails(t, context, second, accessToken)
+  assert.equal(await accessToken(second), token)
+  assert.equal(as.grants.refresh_token, 1)
 })
 
 test('processes refreshing one rotating grant at once send one refresh, and the grant survives', async (t) => {
@@ -1244,6 +1297,28 @@ test('many callers in one process ask for one client token', async (t) => {
   assert.equal(new Set(tokens).size, 1)
   assert.equal(as.grants.client_credentials, 1)
   assert.equal(locks, 1)
+})
+
+test('asking for a client token isolates distinct OAuth storage instances', async (t) => {
+  const { as, context, storage, dir } = await clientSetUp(t)
+  const adapter = (store: FileOAuthStorage): OAuthStorage => ({
+    read: store.read.bind(store),
+    write: store.write.bind(store),
+    remove: store.remove.bind(store),
+    discard: store.discard.bind(store),
+    list: store.list.bind(store),
+    lock: store.lock.bind(store),
+  })
+  const first = { ...context, storage: adapter(storage) }
+  const second = {
+    ...context,
+    storage: adapter(new FileOAuthStorage(join(dir, '..', 'other'))),
+  }
+
+  const token = await requestWhileAnotherFails(t, first, second, clientToken)
+  const next = await clientToken(second, token)
+  assert.notEqual(next, token)
+  assert.equal(as.grants.client_credentials, 2)
 })
 
 test('processes asking for one client token at once ask the server once', async (t) => {

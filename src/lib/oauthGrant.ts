@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { LockBusyError, LockLostError } from './fileLock.js'
 import { sameIssuer, type AuthServer } from './oauthDiscovery.js'
 import {
+  FileOAuthStorage,
   OAuthConflictError,
   OAuthStorageError,
   racing,
@@ -169,9 +170,22 @@ const LONGEST_BACKOFF = 300_000
 export const backoffAfter = (failures: number) =>
   Math.min(BACKOFF * 2 ** (failures - 1), LONGEST_BACKOFF)
 
-// One refresh per grant in this process at a time; the lock keeps
-// processes apart.
-const refreshing = new Map<string, Promise<string>>()
+// One refresh per stored grant in this process. File stores opened for the
+// same directory share refreshes, just as they share file locks.
+const fileRefreshes = new Map<string, Promise<string>>()
+const storeRefreshes = new WeakMap<OAuthStorage, Map<string, Promise<string>>>()
+
+function pendingRefresh({ storage, record }: GrantContext) {
+  const id = recordId(record)
+  if (storage instanceof FileOAuthStorage)
+    return { pending: fileRefreshes, key: `${storage.dir}\0${id}` }
+  let pending = storeRefreshes.get(storage)
+  if (!pending) {
+    pending = new Map()
+    storeRefreshes.set(storage, pending)
+  }
+  return { pending, key: id }
+}
 
 /**
  * An access token for the grant: the one kept, unless it has expired (or
@@ -190,17 +204,17 @@ export async function accessToken(
   const usable = current(kept, refused, context.requested)
   if (usable) return usable
   paused(kept!.value as GrantValue)
-  const key = recordId(context.record)
-  const running = refreshing.get(key)
+  const { pending, key } = pendingRefresh(context)
+  const running = pending.get(key)
   if (running) {
     // Its outcome is this caller's too; on success, look again.
     await running
     return accessToken(context, refused)
   }
   const refresh = refreshUnderLock(context, refused).finally(() =>
-    refreshing.delete(key),
+    pending.delete(key),
   )
-  refreshing.set(key, refresh)
+  pending.set(key, refresh)
   return refresh
 }
 
@@ -220,8 +234,8 @@ export async function clientToken(
 ): Promise<string> {
   const usable = await keptClientToken(context, refused)
   if (usable) return usable
-  const key = recordId(context.record)
-  const running = refreshing.get(key)
+  const { pending, key } = pendingRefresh(context)
+  const running = pending.get(key)
   if (running) {
     await running
     return clientToken(context, refused)
@@ -245,8 +259,8 @@ export async function clientToken(
       await saveLogin(context, tokens)
       return tokens.accessToken
     })
-    .finally(() => refreshing.delete(key))
-  refreshing.set(key, got)
+    .finally(() => pending.delete(key))
+  pending.set(key, got)
   return got
 }
 

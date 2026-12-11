@@ -1,6 +1,7 @@
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WebSocket } from 'ws'
 import {
@@ -8,7 +9,8 @@ import {
   type SupergatewayFlags,
   type SupergatewayStatus,
 } from 'supergateway'
-import { initialize, rpc } from './helpers/gateway-process.js'
+import { gatewayTimeout, initialize, rpc } from './helpers/gateway-process.js'
+import { readyTimeout } from './helpers/slow-host.js'
 
 // gateway.status(): what each server is doing, read from what the gateway
 // keeps. Each case drives a gateway and reads it back.
@@ -302,24 +304,56 @@ test(
 )
 
 // A server on stdio output: in a child of its own, which prints its status.
-const onStdio = async (flags: SupergatewayFlags, send: object[]) => {
+const onStdio = async (
+  t: TestContext,
+  flags: SupergatewayFlags,
+  send: object[],
+) => {
+  const statusDelay = 1500
   const child = spawn(
     process.execPath,
     ['tests/helpers/api-start.mjs', JSON.stringify(flags)],
-    { env: { ...process.env, STATUS_AFTER_MS: '1500' } },
+    { env: { ...process.env, STATUS_AFTER_MS: String(statusDelay) } },
   )
+  const exited = once(child, 'exit').then(
+    ([code, signal]) => code ?? signal,
+    (error: Error) => error.message,
+  )
+  t.after(async () => {
+    child.stdin.end()
+    await Promise.race([exited, delay(6500, undefined, { ref: false })])
+    if (child.exitCode === null && child.signalCode === null)
+      child.kill('SIGKILL')
+    await exited
+  })
+  child.stdout.resume()
   let stderr = ''
-  child.stderr.on('data', (chunk) => (stderr += chunk))
+  child.stdin.on('error', (error) => (stderr += `${error.message}\n`))
+  const status = new Promise<string>((resolve) => {
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr += chunk
+      const line = /^status (.*)\r?\n/m.exec(stderr)
+      if (line) resolve(line[1])
+    })
+  })
   for (const message of send) child.stdin.write(`${JSON.stringify(message)}\n`)
-  await until(() => /status /.test(stderr), `a status: ${stderr}`)
+  const snapshot = await Promise.race([
+    status,
+    exited.then((result) => {
+      stderr += `stdio child exited (${result})\n`
+      return undefined
+    }),
+    delay(readyTimeout() + statusDelay, undefined, { ref: false }),
+  ])
+  assert.ok(snapshot, `stdio child did not report status:\n${stderr}`)
   child.stdin.end()
-  await new Promise((resolve) => child.once('exit', resolve))
-  return JSON.parse(/status (.*)\n/.exec(stderr)![1]) as SupergatewayStatus
+  assert.equal(await exited, 0, `stdio child failed:\n${stderr}`)
+  return JSON.parse(snapshot) as SupergatewayStatus
 }
 
 test(
   "a server on stdio: its client, and a combined one's processes",
-  options,
+  { timeout: gatewayTimeout(30000) },
   async (t) => {
     const upstream = await started(t, {
       stdio: mockCommand,
@@ -327,6 +361,7 @@ test(
       ...local,
     })
     const remote = await onStdio(
+      t,
       { streamableHttp: upstream.servers[0].url },
       [],
     )
@@ -344,6 +379,7 @@ test(
       ],
     })
     const combined = await onStdio(
+      t,
       {
         config: {
           mcpServers: {

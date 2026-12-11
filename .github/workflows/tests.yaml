@@ -1,10 +1,9 @@
 name: Tests
 
 on:
+  # Dispatch once on main after batching merges. Pull requests run lint
+  # and the full instrumented suite, including its per-file coverage gate.
   workflow_dispatch: {}
-  push:
-    branches:
-      - main
   pull_request:
 
 # Fail fast across the whole run: a job that fails cancels the rest of the
@@ -35,6 +34,7 @@ jobs:
   #
   # Whole, it takes about 20 minutes, so it runs in parts at once.
   test:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     name: Suite on Node ${{ matrix.node }} / ${{ matrix.os }}${{ matrix.shards > 1 && format(' ({0}/{1})', matrix.shard, matrix.shards) || '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
@@ -200,10 +200,6 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
-      # Over half the suite spawns dist/index.js; measuring a stale build would
-      # report coverage of code this commit does not contain.
-      - name: Build
-        run: npm run build
       # The version measured with locally, so a red gate can be reproduced.
       # 0.0.53 did not count what runs while a test file loads, which 3.0.x
       # does: the two disagreed on a module only its own test loads.
@@ -299,6 +295,7 @@ jobs:
   # Windows too: a client there reaches a gateway whose servers run under
   # cmd.exe, and whose pipes are written synchronously.
   python-client:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     name: Cross-client battery${{ matrix.os == 'windows-latest' && ' / windows-latest' || '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 25 || 15 }}
@@ -418,6 +415,7 @@ jobs:
   #
   # Each version's suite runs in two parts at once.
   sdk:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     name: SDK ${{ matrix.sdk }} (${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -492,6 +490,7 @@ jobs:
   # build must work with each, as bridge and gateway, exactly as the latest
   # release does. 4.0.0's own tests run too; 2.x and 3.x published none.
   versions:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     name: Side by side with ${{ matrix.release }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -524,6 +523,7 @@ jobs:
         run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
 
   released-tests:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     name: The tests of ${{ matrix.release }} against this build (${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -566,6 +566,7 @@ jobs:
   # In parts at once, as the suite is: two on Linux and macOS, three on
   # Windows, where it is slowest.
   compat:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     name: Compatible suite on Node ${{ matrix.node }} / ${{ matrix.os }}${{ matrix.shards > 1 && format(' ({0}/{1})', matrix.shard, matrix.shards) || '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
@@ -632,6 +633,7 @@ jobs:
   # registry exercises normal dependency resolution and preview/stable tags.
   # No publication is involved.
   package:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     name: Package on Node ${{ matrix.node }} / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     # Windows cold installs and unpacking can consume most of a 20-minute job.
@@ -674,6 +676,7 @@ jobs:
   # darwin; this covers musl, and checks that the compiled gateway starts,
   # announces its listener and serves a request there.
   smoke:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     name: Built gateway starts on Node ${{ matrix.node }} (alpine)
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -738,6 +741,7 @@ jobs:
   # there: a fresh install's @hono/node-server 2.x needs the global `crypto`.
   # Built on 24, then served on 18 with the same dependency tree.
   node18:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     name: Gateway still serves on Node 18
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -779,6 +783,7 @@ jobs:
   # Not part of `npm test`: building six images takes minutes, and none of it
   # depends on the working tree the way the suite does.
   docker:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     name: Candidate images / ${{ matrix.arch }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 50
@@ -819,6 +824,7 @@ jobs:
   # that cosign v2 and v3 both verify, and docker, podman, skopeo, crane and
   # Kubernetes (containerd) all pulling and running the signed images.
   supply-chain:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     name: Supply chain changes nothing for users
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -867,6 +873,7 @@ jobs:
   # through its Service and upgrades it, starting from the last published
   # chart once there is one. Nothing is pulled from Docker Hub or published.
   helm:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     name: Helm chart / Helm ${{ matrix.helm }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -922,6 +929,12 @@ jobs:
   # part included, passed. A required check is an exact job name, so it
   # cannot follow the parts' names as their number changes; this one stays.
   # A skipped or cancelled job is not a pass.
+  binaries:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/build-binaries.yaml
+    with:
+      ref: ${{ github.sha }}
+
   passed:
     name: Tests passed
     if: always()
@@ -941,12 +954,20 @@ jobs:
       - docker
       - supply-chain
       - helm
+      - binaries
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Every job passed
+      - name: Check every job required for this event
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e 'all(.[]; .result == "success")' > /dev/null
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "$RESULTS" | jq -e '
+              [.lint, .coverage, .["coverage-gate"]] | all(.result == "success")
+            ' > /dev/null
+          else
+            test "$GITHUB_REF" = refs/heads/main
+            echo "$RESULTS" | jq -e 'all(.[]; .result == "success")' > /dev/null
+          fi

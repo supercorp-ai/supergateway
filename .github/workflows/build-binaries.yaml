@@ -1,0 +1,143 @@
+name: Build and test standalone binaries
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  build:
+    name: Build and test ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x64, runner: ubuntu-latest, archive: tar.gz }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm, archive: tar.gz }
+          - { target: darwin-arm64, runner: macos-latest, archive: tar.gz }
+          - { target: win-x64, runner: windows-latest, archive: zip }
+    env:
+      SUPERGATEWAY_TEST_READY_TIMEOUT: '30000'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Set up Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.13'
+      - name: Install the Python MCP SDK the tests use
+        run: pip install 'mcp==2.2.0'
+      - name: Install dependencies
+        run: npm ci
+      - name: Build
+        run: npm run build
+      - name: Build the executable
+        shell: bash
+        run: SUPERGATEWAY_BINARY_KEEP=1 node scripts/build-binary.mjs
+      - name: End-to-end tests against the executable
+        shell: bash
+        env:
+          SUPERGATEWAY_TEST_PYTHON: python
+          SUPERGATEWAY_REQUIRE_PYTHON: '1'
+          # As in tests.yaml: a first start on a Windows runner can take
+          # seconds more. Read only when set to a positive number.
+          SUPERGATEWAY_TEST_READY_TIMEOUT: ${{ runner.os == 'Windows' && '30000' || '' }}
+        run: node scripts/test-binary.mjs ".binary/${{ matrix.target }}/supergateway$([ '${{ runner.os }}' = Windows ] && echo .exe)"
+      # The tests above need Node to run, so they cannot show the executable
+      # does not. These run it where Node is not on PATH at all.
+      - name: Runs with no Node on stock Linux images
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          for image in debian:bookworm-slim ubuntu:24.04 python:3.13-slim; do
+            docker run --rm -v "$PWD/.binary/${{ matrix.target }}:/sg:ro" "$image" \
+              sh -c '! command -v node && /sg/supergateway --version'
+          done
+          docker run -d --name sg -p 8000:8000 -v "$PWD/.binary/${{ matrix.target }}:/sg:ro" \
+            debian:bookworm-slim /sg/supergateway --stdio cat --healthEndpoint /healthz --port 8000
+          for _ in $(seq 1 30); do curl -fsS localhost:8000/healthz && break; sleep 1; done
+          test "$(curl -fsS localhost:8000/healthz)" = ok
+          docker rm -f sg
+      - name: Runs with no Node on PATH
+        if: runner.os == 'macOS'
+        run: env -i PATH=/usr/bin:/bin "$PWD/.binary/${{ matrix.target }}/supergateway" --version
+      - name: Runs with no Node on PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\Windows\System32"
+          & ".binary\${{ matrix.target }}\supergateway.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: supergateway-${{ matrix.target }}
+          path: .binary/supergateway-${{ matrix.target }}.${{ matrix.archive }}
+          if-no-files-found: error
+      - name: Stop the rest of the run (this job failed)
+        if: failure()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
+
+  # Alpine has no GitHub runner, and JavaScript actions cannot run inside an
+  # Alpine container on arm64, so these build and test in a plain docker run.
+  # Its Node is a musl build; the executable needs `apk add libstdc++`. The
+  # tests' process-tree walk needs procps: BusyBox `ps` has no `-p`.
+  build-musl:
+    name: Build and test ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-musl-x64, runner: ubuntu-latest }
+          - { target: linux-musl-arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Build and test in node:24-alpine
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w -e SUPERGATEWAY_TEST_READY_TIMEOUT=30000 node:24-alpine sh -euc '
+            apk add --no-cache git procps python3 py3-pip >/dev/null
+            pip install --break-system-packages -q "mcp==2.2.0"
+            npm ci
+            npm run build
+            SUPERGATEWAY_BINARY_KEEP=1 node scripts/build-binary.mjs
+            SUPERGATEWAY_TEST_PYTHON=python3 SUPERGATEWAY_REQUIRE_PYTHON=1 \
+              node scripts/test-binary.mjs .binary/${{ matrix.target }}/supergateway
+          '
+      - name: Runs with no Node on bare Alpine
+        run: |
+          docker run --rm -v "$PWD/.binary/${{ matrix.target }}:/sg:ro" alpine:3 \
+            sh -c 'apk add --no-cache libstdc++ >/dev/null && ! command -v node && /sg/supergateway --version'
+      - name: Upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: supergateway-${{ matrix.target }}
+          path: .binary/supergateway-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+      - name: Stop the rest of the run (this job failed)
+        if: failure()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}

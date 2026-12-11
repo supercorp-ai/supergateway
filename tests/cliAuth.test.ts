@@ -2,13 +2,20 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { givenOptions, parseCli, unknownArguments } from '../src/cli.js'
-import { authFromCli } from '../src/config/cliAuth.js'
+import { authFromCli, flagProblems } from '../src/config/cliAuth.js'
 import { printableConfig } from '../src/config/cliConfig.js'
 import { loadConfig } from '../src/config/configFile.js'
 import { resolveInvocation, type Sources } from '../src/invocation.js'
 
 // The command line's `oauth` and `jwt`: `--oauth<Field>` and `--jwt<Field>`,
 // read as a config file's are, and printed as the file they stand for.
+
+test('only an OAuth problem prefix is rewritten as the whole CLI flag', () => {
+  assert.deepEqual(flagProblems(['oauth: wrong value', 'got oauth: as a value']), [
+    '--oauth: wrong value',
+    'got oauth: as a value',
+  ])
+})
 
 const remote = ['--streamableHttp', 'https://mcp.example/mcp']
 const listening = [

@@ -1,5 +1,6 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import { getEventListeners } from 'node:events'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -298,6 +299,22 @@ test('a kept redirect’s port in use is passed over for a free one', async (t) 
   )
 })
 
+test('a completed sign-in releases the listener on its storage lock', async (t) => {
+  const setup = await setUp(t)
+  const signal = new AbortController().signal
+  const storage = setup.storage
+  setup.context.storage = {
+    read: (r) => storage.read(r),
+    write: (r, v, g) => storage.write(r, v, g),
+    remove: (r, g) => storage.remove(r, g),
+    list: (k, m) => storage.list(k, m),
+    lock: (r, fn, options) =>
+      storage.lock(r, (held) => fn({ ...held, signal }), options),
+  }
+  await login(setup.context)
+  assert.equal(getEventListeners(signal, 'abort').length, 0)
+})
+
 test('a configured port is the only one tried', async (t) => {
   const { createServer } = await import('node:http')
   const taken = createServer()
@@ -338,7 +355,11 @@ test('the answer must come from the server signed in to (RFC 9207)', async (t) =
         return true
       },
     })
-    await assert.rejects(login(setup.context), rejects('mismatch', message))
+    await assert.rejects(login(setup.context), (error) => {
+      rejects('mismatch', message)(error)
+      assert.ok((error as Error).message.endsWith(`not ${setup.server.issuer}`))
+      return true
+    })
     assert.equal(await grantOf(setup), undefined)
     // Failed for good: the next login starts anew.
     assert.equal(await pendingOf(setup), undefined)
@@ -986,7 +1007,10 @@ test('a redirect elsewhere than this machine is pasted back, and without somewhe
   )
   assert.equal(none.prompts.length, 0)
   const bad = await setUp(t, {}, { redirectUrl: 'http://app.example/back' })
-  await assert.rejects(login(bad.context), rejects('failed', /must use https/))
+  await assert.rejects(
+    login(bad.context),
+    rejects('failed', /The redirectUrl must use https/),
+  )
 })
 
 test('a redirect configured on this machine is listened on at the port it names', async (t) => {

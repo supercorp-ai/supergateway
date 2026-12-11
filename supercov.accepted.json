@@ -46,12 +46,12 @@
   },
   {
     "id": "src/config/cliAuth.ts:182:7-182:16:ArrayDeclaration:[]",
-    "anchor": "9ce96722757115ed",
+    "anchor": "838c769533a84bf5",
     "reason": "With no top-level block nothing is misplaced, so mergeOAuth never reads the top level's path."
   },
   {
     "id": "src/config/cliAuth.ts:182:8-182:15:StringLiteral:empty",
-    "anchor": "c50aea62b8727f3d",
+    "anchor": "0db57ff3826c4f5c",
     "reason": "With no top-level block nothing is misplaced, so mergeOAuth never reads the top level's path."
   },
   {
@@ -377,6 +377,11 @@
     "reason": "An owner file that does not parse then throws a TypeError, which the try/catch around it turns into the same skip of that lock as the continue."
   },
   {
+    "id": "src/lib/fileLock.ts:430:56-430:62:StringLiteral:empty",
+    "anchor": "dcc0547ca68cf4d5",
+    "reason": "With an empty encoding readFileSync returns a Buffer. JSON.parse converts it to the same UTF-8 owner text before comparing the lock ID."
+  },
+  {
     "id": "src/lib/fileLock.ts:434:47-434:51:BooleanLiteral:false",
     "reason": "The directory was renamed to that name just before and nothing else removes it for a day, so rmSync finds it with or without force, and any failure there is caught."
   },
@@ -521,32 +526,44 @@
     "reason": "found is only set by a look that answered, and a candidate that did not answer either threw or set busyAt, so !answered alone decides."
   },
   {
-    "id": "src/lib/oauthGrant.ts:264:6-264:35:ConditionalExpression:true",
-    "reason": "With no expiry, undefined minus a time is NaN and NaN < anything is false, so the token is used either way."
+    "id": "src/lib/oauthGrant.ts:278:6-278:35:ConditionalExpression:true",
+    "reason": "With no expiry, undefined minus a time is NaN and NaN < anything is false, so the token is used either way.",
+    "anchor": "37aa6330cee69021"
   },
   {
-    "id": "src/lib/oauthGrant.ts:337:5-337:34:ConditionalExpression:true",
-    "reason": "With no expiry, undefined minus a time is NaN and NaN < anything is false, so the token is used either way."
+    "id": "src/lib/oauthGrant.ts:351:5-351:34:ConditionalExpression:true",
+    "reason": "With no expiry, undefined minus a time is NaN and NaN < anything is false, so the token is used either way.",
+    "anchor": "c39a16b6e01254cd"
   },
   {
-    "id": "src/lib/oauthGrant.ts:351:47-351:52:Regex:\\s",
-    "reason": "Splitting on single spaces only adds empty strings, which match no configured scope in the granted set and which the filter drops from the configured ones, so the missing scopes are the same."
+    "id": "src/lib/oauthGrant.ts:365:47-365:52:Regex:\\s",
+    "reason": "Splitting on single spaces only adds empty strings, which match no configured scope in the granted set and which the filter drops from the configured ones, so the missing scopes are the same.",
+    "anchor": "8d6f0af5cf64618f"
   },
   {
-    "id": "src/lib/oauthGrant.ts:353:14-353:19:Regex:\\s",
-    "reason": "Splitting on single spaces only adds empty strings, which match no configured scope in the granted set and which the filter drops from the configured ones, so the missing scopes are the same."
+    "id": "src/lib/oauthGrant.ts:367:14-367:19:Regex:\\s",
+    "reason": "Splitting on single spaces only adds empty strings, which match no configured scope in the granted set and which the filter drops from the configured ones, so the missing scopes are the same.",
+    "anchor": "3dce3c8165da7956"
   },
   {
-    "id": "src/lib/oauthGrant.ts:397:35-397:40:Regex:\\s",
-    "reason": "Splitting on single spaces only adds empty strings, which filter(Boolean) removes, so the scope set is the same."
+    "id": "src/lib/oauthGrant.ts:411:35-411:40:Regex:\\s",
+    "reason": "Splitting on single spaces only adds empty strings, which filter(Boolean) removes, so the scope set is the same.",
+    "anchor": "1632c7b2756bc618"
   },
   {
-    "id": "src/lib/oauthGrant.ts:401:54-401:59:EqualityOperator:<=",
-    "reason": "The compared names are an object's own keys, which are never equal, so < and <= sort them alike."
+    "id": "src/lib/oauthGrant.ts:415:54-415:59:EqualityOperator:<=",
+    "reason": "The compared names are an object's own keys, which are never equal, so < and <= sort them alike.",
+    "anchor": "c4db639c06806a60"
   },
   {
-    "id": "src/lib/oauthGrant.ts:486:29-486:38:UpdateOperator:--",
-    "reason": "attempt is only compared with 0, and counting down moves it away from 0 as counting up does."
+    "id": "src/lib/oauthGrant.ts:478:7-478:48:ConditionalExpression:true",
+    "anchor": "4f119c681cd7b4e1",
+    "reason": "An absent refreshTokenExpiresAt compares false against the current time. Omitting the undefined check expires exactly the same grants."
+  },
+  {
+    "id": "src/lib/oauthGrant.ts:500:29-500:38:UpdateOperator:--",
+    "reason": "attempt is only compared with 0, and counting down moves it away from 0 as counting up does.",
+    "anchor": "1c2e249d10ea8185"
   },
   {
     "id": "src/lib/oauthHttp.ts:281:42-281:56:ObjectLiteral:{}",
@@ -567,6 +584,11 @@
   {
     "id": "src/lib/oauthHttp.ts:314:26-314:28:StringLiteral:Stryker was here!",
     "reason": "With no content type the media type is that placeholder, which is neither JSON nor a form, as the empty string is not, so there is no body either way."
+  },
+  {
+    "id": "src/lib/oauthHttp.ts:321:13-323:6:BlockStatement:{}",
+    "anchor": "059d37e1bde4307e",
+    "reason": "If JSON parsing fails, the JSON media type cannot match the form media type below. Falling through returns the same undefined body."
   },
   {
     "id": "src/lib/oauthHttp.ts:354:62-354:64:StringLiteral:Stryker was here!",
@@ -645,6 +667,11 @@
     "reason": "no() is only used as `saved`, which is only tested for truthiness, and undefined is as falsy as false."
   },
   {
+    "id": "src/lib/oauthStorage.ts:844:49-844:55:StringLiteral:empty",
+    "anchor": "6bf5a5694f941c22",
+    "reason": "With an empty encoding readFile returns a Buffer. JSON.parse converts it to the same UTF-8 text, so the tombstone check sees the same envelope."
+  },
+  {
     "id": "src/lib/oauthStorage.ts:845:7-845:27:OptionalChaining:.removed",
     "reason": "A file that does not parse then throws a TypeError instead of being left, and the only caller's .catch(ignore) leaves it alike."
   },
@@ -659,6 +686,11 @@
   {
     "id": "src/lib/oauthTokens.ts:131:38-131:55:ConditionalExpression:true",
     "reason": "A kid of undefined is dropped when jose serializes the header, so the assertion's header is the same."
+  },
+  {
+    "id": "src/lib/oauthTokens.ts:232:41-232:62:StringLiteral:empty",
+    "anchor": "8b593d471361db4e",
+    "reason": "When the server lists no methods, neither fallback list contains client_secret_post. Both select the required client_secret_basic default."
   },
   {
     "id": "src/lib/oauthTokens.ts:322:26-322:53:StringLiteral:empty",

@@ -400,6 +400,7 @@ test('removing a record forgets it, yet its generations go on counting', async (
   assert.equal(await storage.write(grant, { again: true }, 0), 4)
   await assert.rejects(storage.write(grant, { stale: true }, 2), {
     name: 'OAuthConflictError',
+    message: 'The grant record changed since generation 2 was read',
   })
   assert.deepEqual(await storage.read(grant), {
     value: { again: true },

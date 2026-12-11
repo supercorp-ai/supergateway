@@ -53,7 +53,6 @@ function client(
   let outputChecks = 0
   // What failed, for each failure: the process, its stdin, ...
   const kinds: string[] = []
-  let outputChecks = 0
   const owner: ChildOwner = {
     message: (message) => received.push(message),
     nonJson: (line) => events.push(`nonJson ${line}`),

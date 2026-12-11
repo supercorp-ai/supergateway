@@ -361,8 +361,9 @@ test('closing stops measuring memory at once', async (t) => {
   await pool.lease(undefined)
   assert.equal(setInterval.mock.callCount(), 1)
   const timer = setInterval.mock.calls[0].result
-  assert.equal(timer!.hasRef(), false)
+  const keepsProcessAlive = timer!.hasRef()
   await pool.close()
+  assert.equal(keepsProcessAlive, false)
   assert.ok(
     clearInterval.mock.calls.some((call) => call.arguments[0] === timer),
     'the measuring interval is cleared as the pool closes',

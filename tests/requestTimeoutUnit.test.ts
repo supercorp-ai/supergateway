@@ -240,6 +240,8 @@ test('a 2026-07-28 request closed, by the server or the gateway, before its time
   byGateway.onmessage = (message) => fromGateway.push(message)
   await byGateway.send(call(2) as never)
   await byGateway.close()
+  assert.equal(byGateway['clock']['timers'].size, 0)
+  assert.equal(byServer['clock']['timers'].size, 0)
   t.mock.timers.tick(20)
   assert.deepEqual(fromServer, [])
   assert.deepEqual(fromGateway, [])

@@ -1253,3 +1253,15 @@ test('a user sent their link still needs to sign in while another request of the
   go()
   assert.equal((await asked).reason, 'loginRequired')
 })
+
+test('a request checks once when no other login is under way', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice')
+  let checks = 0
+  underWayElsewhere(setup, alice, () => {
+    checks++
+    return undefined
+  })
+  assert.equal((await denialOf(alice.fetch(BASE))).reason, 'loginRequired')
+  assert.equal(checks, 1)
+})

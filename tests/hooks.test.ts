@@ -2,7 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
-import { hookedPeer, HookedModernChild } from '../src/lib/hooks.js'
+import express from 'express'
+import { IncomingMessage } from 'node:http'
+import { Socket } from 'node:net'
+import { hookedMount, hookedPeer, HookedModernChild } from '../src/lib/hooks.js'
 import type { ChildOwner, StartPeer } from '../src/lib/peer.js'
 import type { ModernChild } from '../src/lib/upstreamModernChild.js'
 
@@ -340,4 +343,29 @@ test('stopping a server whose messages pass the hook waits until it is gone', as
   gone()
   await stopping
   assert.equal(stopped, true)
+})
+
+test('an accepted upgrade hands back the socket without the temporary error listener', async (t) => {
+  const socket = new Socket()
+  t.after(() => socket.destroy())
+  const req = new IncomingMessage(socket)
+  req.method = 'GET'
+  req.url = '/ws'
+  const before = socket.listenerCount('error')
+  await new Promise<void>((resolve) => {
+    const mount = hookedMount(
+      {
+        app: express(),
+        path: '/ws',
+        listening: () => {},
+        close: async () => {},
+        status: () => assert.fail('unexpected status'),
+        upgrade: { path: '/ws', handle: () => resolve() },
+      },
+      {},
+      [],
+    )
+    mount.upgrade!.handle(req, socket, Buffer.alloc(0))
+  })
+  assert.equal(socket.listenerCount('error'), before)
 })

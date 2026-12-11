@@ -411,6 +411,19 @@ test('removing a record forgets it, yet its generations go on counting', async (
   })
 })
 
+test('a listing uses its directory snapshot and a known record reads by name', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  await storage.write(grant, tokens, 0)
+  const byName = t.mock.method(storage as any, 'byName')
+  const all = t.mock.method(storage as any, 'all')
+  assert.equal((await storage.list('grant')).length, 1)
+  assert.equal(byName.mock.callCount(), 0)
+  const later = Date.now() + ABSENT_FOR
+  t.mock.method(Date, 'now', () => later)
+  assert.equal((await storage.read(grant))!.generation, 1)
+  assert.equal(all.mock.callCount(), 1)
+})
+
 test('a writer clears every superseded generation after a failed cleanup', async (t) => {
   const dir = directory(t)
   const storage = new FileOAuthStorage(dir)
@@ -422,7 +435,13 @@ test('a writer clears every superseded generation after a failed cleanup', async
   await storage.write(grant, tokens, 2)
   assert.equal(readdirSync(dir).length, 3)
   clear.mock.restore()
+  const probes = t.mock.method(storage as any, 'there')
   await storage.write(grant, tokens, 3)
+  // After verifying the predecessor, walk back through older files only.
+  assert.deepEqual(
+    probes.mock.calls.map((call) => call.arguments[1]),
+    [3, 2, 1],
+  )
   assert.deepEqual(readdirSync(dir), [
     `grant-${recordId(grant).slice(0, 32)}.4.json`,
   ])
@@ -615,7 +634,9 @@ test('this process’s removals are forgotten a day on by name, at most once a m
   const day = Date.now() / 1000 - 25 * 3600
   utimesSync(join(storage.dir, removal), day, day)
   const removals = storage['removals'] as Map<string, number>
-  for (const [path, at] of removals) removals.set(path, at - 25 * 3600_000)
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  for (const path of removals.keys()) removals.set(path, now - 24 * 3600_000)
   const all = storage['all'].bind(storage)
   let listed = 0
   storage['all'] = () => (listed++, all())
@@ -1187,4 +1208,12 @@ test('a step lost to another process is tried again, after a pause that grows, a
     (error) => error === broken,
   )
   assert.equal(tries, 1)
+})
+
+test('a half-written backup leaves the last value readable at the newer generation', async (t) => {
+  const storage = new FileOAuthStorage(directory(t))
+  await storage.write(grant, tokens, 0)
+  await storage.read(grant)
+  writeFileSync(`${baseOf(storage.dir)}.2.unsaved`, '{')
+  assert.deepEqual(await storage.read(grant), { value: tokens, generation: 2 })
 })

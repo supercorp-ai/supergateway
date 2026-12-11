@@ -624,3 +624,37 @@ test('forgetting removals leaves a link planted among the records alone', async 
   assert.ok(left.includes(planted))
   assert.ok(!left.includes(removal))
 })
+
+test('conflict retries double their delay up to the cap before jitter', async (t) => {
+  const delays: number[] = []
+  t.mock.module('node:timers/promises', {
+    namedExports: {
+      ...(await import('node:timers/promises')),
+      setTimeout: async (ms: number) => {
+        delays.push(ms)
+      },
+    },
+  })
+  const { racing, OAuthConflictError } = await storageWith(t, 'backoff', {})
+  t.mock.method(Math, 'random', () => 0)
+  await assert.rejects(
+    racing(async () => {
+      throw new OAuthConflictError(grant, 0)
+    }),
+    OAuthConflictError,
+  )
+  assert.deepEqual(delays, [5, 10, 20, 40, 80, 100, 100])
+})
+
+test(
+  'an owner-only directory needs no change of permissions',
+  { skip: !process.getuid },
+  async (t) => {
+    const { FileOAuthStorage } = await storageWith(t, 'owner-only', {
+      chmod: async () => {
+        assert.fail('unexpected chmod')
+      },
+    })
+    await new FileOAuthStorage(directory(t)).write(grant, tokens, 0)
+  },
+)

@@ -94,7 +94,8 @@ async function ready(capabilities: object = { logging: {} }) {
 }
 
 test('one handshake, the gateway own, answers every session', async () => {
-  const { process, a, b } = await ready()
+  const { process, a, b, shared } = await ready()
+  assert.equal(shared['held'].length, 0)
   const handshakes = process.written.filter((m) => m.method === 'initialize')
   assert.equal(handshakes.length, 1)
   assert.match(handshakes[0].id, /^sg:init\d+$/)
@@ -768,7 +769,9 @@ test('a handshake cut off by a stop is made again on the replacement', async () 
   const shared = new SharedProcess(process as unknown as ServerProcess, quiet)
   const a = sessionOf(shared)
   a.send(initialize(1))
+  assert.equal(shared['own'].size, 1)
   process.owner.exit(1, null)
+  assert.equal(shared['own'].size, 0)
   const replacement = new FakeProcess()
   shared.replaced(replacement as unknown as ServerProcess)
   const handshake = replacement.last('initialize')

@@ -650,7 +650,8 @@
   },
   {
     "id": "src/lib/oauthStorage.ts:508:29-508:44:ObjectLiteral:{}",
-    "reason": "The temporary was just linked into place and is still there, so removing it with or without force does the same, and the .catch(ignore) swallows any failure alike."
+    "reason": "Cleanup before falling back to direct creation ignores any removal error, including an already missing temporary file.",
+    "anchor": "b7a5aa993826771c"
   },
   {
     "id": "src/lib/oauthStorage.ts:508:38-508:42:BooleanLiteral:false",
@@ -659,6 +660,11 @@
   {
     "id": "src/lib/oauthStorage.ts:513:25-513:40:ObjectLiteral:{}",
     "anchor": "a30967580c5ac361",
+    "reason": "Cleanup after linking ignores removal failures, including a temporary file already gone."
+  },
+  {
+    "id": "src/lib/oauthStorage.ts:513:34-513:38:BooleanLiteral:false",
+    "anchor": "9cd64664723b46a6",
     "reason": "Cleanup after linking ignores removal failures, including a temporary file already gone."
   },
   {
@@ -711,6 +717,11 @@
     "reason": "The sweep ignores each removal failure, including one for a record another process already cleared."
   },
   {
+    "id": "src/lib/oauthStorage.ts:845:53-845:57:BooleanLiteral:false",
+    "anchor": "d1b5431945122e56",
+    "reason": "The sweep ignores each removal failure, including one for a record another process already cleared."
+  },
+  {
     "id": "src/lib/oauthStorage.ts:850:60-850:75:ObjectLiteral:{}",
     "reason": "Without force, removing a file cleared since its lstat fails with ENOENT, and the only caller's .catch(ignore) swallows it as it swallows every failure there."
   },
@@ -752,6 +763,11 @@
   {
     "id": "src/lib/oauthTokens.ts:93:7-93:25:ConditionalExpression:true",
     "reason": "Only RSA keys have a modulus length, and undefined < 2048 is false, so other keys pass either way."
+  },
+  {
+    "id": "src/lib/oauthTokens.ts:393:19-393:21:StringLiteral:Stryker was here!",
+    "anchor": "01d4f2890bb1d0b2",
+    "reason": "Neither the empty string nor the placeholder is in the list of connection errors that identify an unsent request."
   },
   {
     "id": "src/lib/oauthTokens.ts:445:20-445:28:Regex:[\\s,]",
@@ -869,6 +885,11 @@
     "id": "src/lib/sharedProcess.ts:180:18-180:23:BooleanLiteral:true",
     "anchor": "edd0bfabdb1c0963",
     "reason": "The handshake sets logs from the advertised capabilities before the process is ready to set a level."
+  },
+  {
+    "id": "src/lib/sharedProcess.ts:232:9-232:42:ConditionalExpression:true",
+    "anchor": "889f6a4888054bd0",
+    "reason": "Only generated string tokens enter the progress map, so deleting undefined cannot remove an entry."
   },
   {
     "id": "src/lib/sharedProcess.ts:286:7-286:44:EqualityOperator:<=",

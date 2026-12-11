@@ -393,6 +393,36 @@ test('an ID token for another sign-in (its nonce) is refused', async (t) => {
   }
 })
 
+test('one audience in an array identifies the client without a separate azp', async (t) => {
+  const { as, request, answer } = await setUp(t, {
+    idTokenChange: (claims) => {
+      claims.aud = ['web']
+      delete claims.azp
+    },
+  })
+  assert.deepEqual(
+    await identityOf(request, await answer(), { ...CHECK, issuer: as.issuer }),
+    { principal: principalOf(as.issuer, 'alice') },
+  )
+  as.options.idTokenChange = (claims) => {
+    claims.aud = ['web']
+    claims.azp = 'web'
+  }
+  assert.deepEqual(
+    await identityOf(request, await answer(), { ...CHECK, issuer: as.issuer }),
+    { principal: principalOf(as.issuer, 'alice') },
+  )
+  as.options.idTokenChange = (claims) => {
+    claims.aud = ['web']
+    claims.azp = 'other'
+  }
+  await refused(
+    identityOf(request, await answer(), CHECK),
+    'failed',
+    /issued to another client/,
+  )
+})
+
 test('among several audiences, the token must have been issued to this client (azp)', async (t) => {
   const several = await setUp(t, {
     idTokenChange: (claims) => {

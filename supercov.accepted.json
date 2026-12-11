@@ -639,12 +639,27 @@
     "reason": "Generation 0 is never written (generations start at 1), so looking for it too finds nothing and stops at 1, where > 1 stops."
   },
   {
+    "id": "src/lib/oauthStorage.ts:500:29-500:44:ObjectLiteral:{}",
+    "anchor": "17154c89e1d123d9",
+    "reason": "The temporary file may already be gone and the cleanup catches the missing-file error before reporting the same conflict."
+  },
+  {
+    "id": "src/lib/oauthStorage.ts:500:38-500:42:BooleanLiteral:false",
+    "anchor": "6e480d4c363fc729",
+    "reason": "The temporary file may already be gone and the cleanup catches the missing-file error before reporting the same conflict."
+  },
+  {
     "id": "src/lib/oauthStorage.ts:508:29-508:44:ObjectLiteral:{}",
     "reason": "The temporary was just linked into place and is still there, so removing it with or without force does the same, and the .catch(ignore) swallows any failure alike."
   },
   {
     "id": "src/lib/oauthStorage.ts:508:38-508:42:BooleanLiteral:false",
     "reason": "The temporary was just linked into place and is still there, so removing it with or without force does the same, and the .catch(ignore) swallows any failure alike."
+  },
+  {
+    "id": "src/lib/oauthStorage.ts:513:25-513:40:ObjectLiteral:{}",
+    "anchor": "a30967580c5ac361",
+    "reason": "Cleanup after linking ignores removal failures, including a temporary file already gone."
   },
   {
     "id": "src/lib/oauthStorage.ts:549:37-549:52:ObjectLiteral:{}",
@@ -657,6 +672,21 @@
   {
     "id": "src/lib/oauthStorage.ts:549:9-549:15:ConditionalExpression:true",
     "reason": "When the temporary was saved it was renamed away, so removing it with force: true finds nothing and does nothing; the name holds a random UUID, so no other file can be there."
+  },
+  {
+    "id": "src/lib/oauthStorage.ts:683:38-683:48:ObjectLiteral:{}",
+    "anchor": "b83fcbb4aae3f310",
+    "reason": "When no generation was found, reading latest from the empty object gives the same undefined value."
+  },
+  {
+    "id": "src/lib/oauthStorage.ts:751:44-751:50:StringLiteral:empty",
+    "anchor": "d4560908ea6c518c",
+    "reason": "An empty encoding returns a Buffer, which JSON.parse converts to the same UTF-8 string."
+  },
+  {
+    "id": "src/lib/oauthStorage.ts:791:43-791:45:ArrayDeclaration:[\"Stryker was here\"]",
+    "anchor": "c7bdf35d9107002e",
+    "reason": "The placeholder matches no record or temporary file name, so every directory filter still finds nothing."
   },
   {
     "id": "src/lib/oauthStorage.ts:826:53-826:58:EqualityOperator:<=",
@@ -676,12 +706,22 @@
     "reason": "A file that does not parse then throws a TypeError instead of being left, and the only caller's .catch(ignore) leaves it alike."
   },
   {
+    "id": "src/lib/oauthStorage.ts:845:44-845:59:ObjectLiteral:{}",
+    "anchor": "e265fab8dbc31c58",
+    "reason": "The sweep ignores each removal failure, including one for a record another process already cleared."
+  },
+  {
     "id": "src/lib/oauthStorage.ts:850:60-850:75:ObjectLiteral:{}",
     "reason": "Without force, removing a file cleared since its lstat fails with ENOENT, and the only caller's .catch(ignore) swallows it as it swallows every failure there."
   },
   {
     "id": "src/lib/oauthStorage.ts:850:69-850:73:BooleanLiteral:false",
     "reason": "Without force, removing a file cleared since its lstat fails with ENOENT, and the only caller's .catch(ignore) swallows it as it swallows every failure there."
+  },
+  {
+    "id": "src/lib/oauthStorage.ts:894:11-896:4:BlockStatement:{}",
+    "anchor": "e36a8954d00a4ca9",
+    "reason": "Falling through the catch returns undefined just as the explicit return does."
   },
   {
     "id": "src/lib/oauthTokens.ts:131:38-131:55:ConditionalExpression:true",
@@ -691,6 +731,11 @@
     "id": "src/lib/oauthTokens.ts:232:41-232:62:StringLiteral:empty",
     "anchor": "8b593d471361db4e",
     "reason": "When the server lists no methods, neither fallback list contains client_secret_post. Both select the required client_secret_basic default."
+  },
+  {
+    "id": "src/lib/oauthTokens.ts:232:40-232:63:ArrayDeclaration:[]",
+    "anchor": "ee8a8516869a1d41",
+    "reason": "With neither method listed, the absence of client_secret_post still selects client_secret_basic."
   },
   {
     "id": "src/lib/oauthTokens.ts:322:26-322:53:StringLiteral:empty",
@@ -707,6 +752,11 @@
   {
     "id": "src/lib/oauthTokens.ts:93:7-93:25:ConditionalExpression:true",
     "reason": "Only RSA keys have a modulus length, and undefined < 2048 is false, so other keys pass either way."
+  },
+  {
+    "id": "src/lib/oauthTokens.ts:445:20-445:28:Regex:[\\s,]",
+    "anchor": "7794bd8125d62d3a",
+    "reason": "Splitting adjacent separators individually adds only empty strings, all removed by the following filter."
   },
   {
     "id": "src/lib/peer.ts:104:16-104:20:BooleanLiteral:false",
@@ -765,6 +815,11 @@
     "reason": "Only a combined server's members take this path, so every 2026-07-28 child of that supply gets the same key; '' still differs from 'legacy', and the key is never shown."
   },
   {
+    "id": "src/lib/processSupply.ts:230:29-230:33:BooleanLiteral:false",
+    "anchor": "48cc80c31c846cb4",
+    "reason": "A shared slot is released on the shared path before the pool consults the reusable flag."
+  },
+  {
     "id": "src/lib/processSupply.ts:308:37-308:45:StringLiteral:empty",
     "reason": "LeasedPeer serves only sharing other than 'all', where admit() ignores the era and reserves room."
   },
@@ -799,6 +854,21 @@
   {
     "id": "src/lib/serve.ts:209:24-209:53:MethodExpression:removed",
     "reason": "Every mount's first metadata path is already in `named`, so the loop skips it whether or not it is sliced off."
+  },
+  {
+    "id": "src/lib/serverProcess.ts:53:39-53:45:StringLiteral:empty",
+    "anchor": "7f61221f998db11d",
+    "reason": "StringDecoder defaults to UTF-8 when given an empty encoding."
+  },
+  {
+    "id": "src/lib/sharedModern.ts:107:9-107:42:ConditionalExpression:true",
+    "anchor": "022268cb4c09e9af",
+    "reason": "Only generated string tokens enter the progress map, so deleting undefined cannot remove an entry."
+  },
+  {
+    "id": "src/lib/sharedProcess.ts:180:18-180:23:BooleanLiteral:true",
+    "anchor": "edd0bfabdb1c0963",
+    "reason": "The handshake sets logs from the advertised capabilities before the process is ready to set a level."
   },
   {
     "id": "src/lib/sharedProcess.ts:286:7-286:44:EqualityOperator:<=",
@@ -871,6 +941,16 @@
   {
     "id": "src/lib/upstreamAuth.ts:930:14-930:19:BooleanLiteral:true",
     "reason": "The login opens the browser without waiting and ignores what open returns."
+  },
+  {
+    "id": "src/lib/upstreamAuth.ts:1460:62-1460:64:StringLiteral:Stryker was here!",
+    "anchor": "da9ee63166951eff",
+    "reason": "The placeholder has no Bearer challenge, just like a missing header."
+  },
+  {
+    "id": "src/lib/upstreamAuth.ts:1462:67-1462:69:StringLiteral:Stryker was here!",
+    "anchor": "0baa99801a51eb3d",
+    "reason": "The placeholder has no parameter assignment, so the parser still returns no challenge parameters."
   },
   {
     "id": "src/loginCommand.ts:221:44-221:47:StringLiteral:empty",

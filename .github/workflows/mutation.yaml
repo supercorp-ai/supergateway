@@ -9,17 +9,10 @@ name: Mutation testing
 # Run by hand only. It takes hours of runner time, so it is never part of a
 # push or a pull request, and never a required check.
 #
-# 1. baseline: the whole suite measured once under Supercov, with the probes
-#    the mutants' verdicts read (SUPERCOV_MUTANTS=1). A test that fails here
-#    fails the job, so the pass never starts on a red suite (a failing test
-#    would "kill" every mutant).
-# 2. shard: each job takes that run and runs its share of the mutants without
-#    measuring again, each mutant against only the test files that reach it.
-# 3. report: the shards' runs merged; the summary and every verdict.
-#
-# A shard stops at its budget and keeps what it decided. The report caches
-# the merged verdicts, so dispatching again on the same commit and base runs
-# only the mutants still undecided (a second round).
+# The baseline measures once and assigns the most expensive work first.
+# Every worker receives the same packed run and ownership map. A retry
+# restores the merged run and launches only the remaining original shares.
+# Timing history may cross commits. Verdicts and ownership never do.
 on:
   workflow_dispatch:
     inputs:
@@ -35,6 +28,15 @@ on:
         description: Seconds each shard may spend before it stops and saves what it decided
         default: '18000'
         required: true
+
+# Bound concurrent mutation jobs across dispatches, including retries.
+concurrency:
+  group: mutation-testing
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
 
 permissions:
   contents: read
@@ -59,48 +61,89 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 75
     outputs:
+      base: ${{ steps.scope.outputs.base }}
+      width: ${{ steps.scope.outputs.width }}
+      key: ${{ steps.scope.outputs.key }}
       shards: ${{ steps.shards.outputs.shards }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Resolve the diff and cap the number of workers
+        id: scope
+        env:
+          REF: ${{ inputs.base }}
+          SHARDS: ${{ inputs.shards }}
+          BUDGET: ${{ inputs.budget }}
+        run: |
+          base=$(git rev-parse --verify --end-of-options "$REF^{commit}")
+          [[ "$SHARDS" =~ ^[0-9]{1,6}$ && "$BUDGET" =~ ^[1-9][0-9]*$ ]]
+          width=$((10#$SHARDS))
+          width=$((width < 1 ? 1 : width > 40 ? 40 : width))
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "width=$width" >> "$GITHUB_OUTPUT"
+          echo "key=mutation-v2-$SUPERCOV-$GITHUB_SHA-$base-$width-" >> "$GITHUB_OUTPUT"
+      - name: Restore one checkpoint for the entire round
+        id: checkpoint
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: mutation-state
+          key: ${{ steps.scope.outputs.key }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ steps.scope.outputs.key }}
+      - name: Look for measured costs from a previous plan
+        if: steps.checkpoint.outputs.cache-matched-key == ''
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: mutation-costs.json
+          key: mutation-costs-${{ env.SUPERCOV }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: mutation-costs-${{ env.SUPERCOV }}-
       # 24: Node 20's mocked timers misbehave in tests that rely on them.
       - name: Set up Node
+        if: steps.checkpoint.outputs.cache-matched-key == ''
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
       - name: Install dependencies
+        if: steps.checkpoint.outputs.cache-matched-key == ''
         run: npm ci
       # The whole suite in one job: about 25 to 30 minutes.
       - name: Measure the suite
+        if: steps.checkpoint.outputs.cache-matched-key == ''
         timeout-minutes: 70
         env:
           SUPERCOV_MUTANTS: '1'
         run: npx -y "$SUPERCOV" -- sh -c "$MUTATION_COMMAND"
-      # The query index is rebuilt wherever the run is read, and is most of it.
-      - name: Keep the run
+      - name: Make one balanced plan and pack its evidence
+        if: steps.checkpoint.outputs.cache-matched-key == ''
+        env:
+          WIDTH: ${{ steps.scope.outputs.width }}
+          BASE: ${{ steps.scope.outputs.base }}
+        run: |
+          mkdir mutation-state
+          bash scripts/mutation-plan.sh create latest
+          npx -y "$SUPERCOV" runs pack latest --for merge --output mutation-state/run.tgz
+      - name: Schedule the pending shares
+        id: shards
+        run: |
+          shards=$(jq -ce 'select(type == "array")' mutation-state/shards.json)
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          echo "Scheduled shares of ${{ steps.scope.outputs.width }} — $shards" >> "$GITHUB_STEP_SUMMARY"
+      - name: Distribute the checkpoint
+        if: steps.shards.outputs.shards != '[]'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mutation-baseline
-          include-hidden-files: true
+          path: mutation-state
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
-          path: |
-            .supercov/runs
-            !.supercov/runs/**/query-index.v1.bin
-      - name: The shard numbers
-        id: shards
-        env:
-          SHARDS: ${{ inputs.shards }}
-        # 1..n for the matrix, at most 40 (see the shard job's max-parallel).
-        run: |
-          n=$(( SHARDS < 1 ? 1 : SHARDS > 40 ? 40 : SHARDS ))
-          [ "$n" = "$SHARDS" ] || echo "::warning::shards=$SHARDS is cut to $n: this workflow runs at most 40 jobs at once"
-          echo "shards=[$(seq 1 "$n" | paste -sd, -)]" >> "$GITHUB_OUTPUT"
 
   shard:
     name: Shard ${{ matrix.shard }}
     needs: baseline
+    if: needs.baseline.outputs.shards != '[]'
     runs-on: ubuntu-latest
     # The pass stops itself at its budget and saves what it decided.
     timeout-minutes: 330
@@ -125,68 +168,59 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
-      # The verdicts of an earlier round on this commit, if one ran out of
-      # budget: the pass keeps them and runs only what is left.
-      - name: The last round's verdicts
-        id: last-round
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: .supercov/runs
-          key: mutation-${{ env.SUPERCOV }}-${{ github.sha }}-${{ inputs.base }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: mutation-${{ env.SUPERCOV }}-${{ github.sha }}-${{ inputs.base }}-
-      # Only for a first round. Supercov builds a share's run from the newest
-      # run of the command, so a fresh baseline beside the last round's
-      # verdicts would hide them and the round would start over.
-      - name: The baseline run
-        if: steps.last-round.outputs.cache-matched-key == ''
+      - name: Get the shared plan and run
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: mutation-baseline
-          path: .supercov/runs
-      - name: Note the runs restored
-        run: ls .supercov/runs | tee restored.txt
+          path: mutation-state
+      - name: Restore the measured run
+        run: |
+          tar xzf mutation-state/run.tgz
+          ls .supercov/runs > restored.txt
       # A share fails if any mutant ended as an error (the command could not
       # run it), whatever the exit; otherwise 0, or 2 with nothing left to
       # run (every mutant decided without running), passes. A mutant no switch could be placed for is
       # `unplaceable`, not an error.
       - name: Run the share's mutants
         env:
-          BASE: ${{ inputs.base }}
-          SHARDS: ${{ strategy.job-total }}
+          BASE: ${{ needs.baseline.outputs.base }}
+          SHARDS: ${{ needs.baseline.outputs.width }}
           BUDGET: ${{ inputs.budget }}
         run: |
           mkdir -p mutation
           status=0
-          npx -y "$SUPERCOV" mutants --diff "$BASE" --shard "${{ matrix.shard }}/$SHARDS" --budget "$BUDGET" --fail-on error --json -- sh -c "$MUTATION_COMMAND" > mutation/shard-${{ matrix.shard }}.json || status=$?
+          npx -y "$SUPERCOV" mutants --diff "$BASE" --shard-plan mutation-state/plan.json --shard "${{ matrix.shard }}/$SHARDS" --budget "$BUDGET" --fail-on error --json -- sh -c "$MUTATION_COMMAND" > mutation/shard-${{ matrix.shard }}.json || status=$?
           echo "exit $status"
-          node -e 'const j = JSON.parse(require("fs").readFileSync("mutation/shard-${{ matrix.shard }}.json", "utf8")); console.log(JSON.stringify(j.summary))' || true
-          node -e 'const { summary } = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (summary.error > 0) { console.log(`::error::${summary.error} mutant(s) ended as errors`); process.exit(1) }' "mutation/shard-${{ matrix.shard }}.json"
+          jq '.summary' mutation/shard-${{ matrix.shard }}.json
+          jq -e '.summary.error == 0' mutation/shard-${{ matrix.shard }}.json
           [ "$status" = 0 ] || [ "$status" = 2 ]
-      # Also when the job is cancelled: the pass saves what it decided on
-      # SIGTERM. Only this share's run goes on: every job holds the rest.
-      - name: Set the share's run apart
-        if: always()
+      # Only send this worker's new run, including progress saved on SIGTERM.
+      - name: Pack the share
+        if: always() && hashFiles('restored.txt') != ''
         run: |
-          mkdir -p share
-          for run in $(ls .supercov/runs); do grep -qx "$run" restored.txt || mv ".supercov/runs/$run" share/; done
-          ls share
+          for path in .supercov/runs/run_*; do
+            run=${path##*/}
+            if ! grep -Fxq "$run" restored.txt; then
+              npx -y "$SUPERCOV" runs pack "$run" --for merge --output "mutation/share-${{ matrix.shard }}.tgz"
+            fi
+          done
+          test -s mutation/share-${{ matrix.shard }}.tgz
       - name: Keep the share's run
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mutation-shard-${{ matrix.shard }}
-          include-hidden-files: true
+          path: mutation
           if-no-files-found: ignore
           retention-days: 7
-          path: |
-            share
-            !share/**/query-index.v1.bin
-            mutation/shard-${{ matrix.shard }}.json
 
   report:
     name: Report
     needs: [baseline, shard]
-    if: always() && needs.baseline.result == 'success'
+    if: always() && needs.baseline.result == 'success' && needs.baseline.outputs.shards != '[]'
+    env:
+      BASE: ${{ needs.baseline.outputs.base }}
+      WIDTH: ${{ needs.baseline.outputs.width }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -202,47 +236,59 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: mutation-baseline
-          path: .supercov/runs
+          path: mutation-state
       - name: The shares' runs
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: mutation-shard-*
           merge-multiple: true
           path: shares
-      # The shares' runs are named: `merge` alone looks only for runs measured
-      # on this checkout, and a share's run was made without measuring.
-      - name: Merge the shares
+      - name: Collect the completed shares
         run: |
-          runs=$(ls shares/share)
-          echo "$(echo "$runs" | wc -l) shares' runs"
-          mv shares/share/* .supercov/runs/
-          npx -y "$SUPERCOV" merge $runs 2>&1 | tee merge.log
-          grep -o 'merged run run_[0-9a-f]*' merge.log | cut -d' ' -f3 > merged.txt
+          shopt -s nullglob
+          for archive in shares/share-*.tgz; do tar xzf "$archive"; done
+          runs=(.supercov/runs/run_*)
+          (( ${#runs[@]} > 0 ))
+          if (( ${#runs[@]} == 1 )); then
+            # Supercov merge needs two inputs. A single worker already
+            # includes the verdicts restored at the beginning of the round.
+            basename "${runs[0]}" > merged.txt
+          else
+            npx -y "$SUPERCOV" merge "${runs[@]##*/}" 2>&1 | tee merge.log
+            grep -o 'merged run run_[0-9a-f]*' merge.log | cut -d' ' -f3 > merged.txt
+          fi
           test -s merged.txt
       - name: Summarize
-        env:
-          BASE: ${{ inputs.base }}
-        run: |
-          mkdir -p mutation
-          npx -y "$SUPERCOV" runs latest mutants --diff "$BASE" --format jsonl --output mutation/mutants.jsonl
-          npx -y "$SUPERCOV" runs latest mutants --diff "$BASE" --format markdown --all --output mutation/supercov.md
-          node scripts/mutation-summary.mjs mutation/mutants.jsonl "$BASE" > mutation/summary.md
-          # A step summary holds at most 1 MiB; the whole is in the artifact.
-          head -c 1000000 mutation/summary.md >> "$GITHUB_STEP_SUMMARY"
-      # For another round on this commit (the workflow dispatched again with
-      # the same base): the merged run holds every verdict so far.
-      - name: Keep only the merged run
         run: |
           merged=$(cat merged.txt)
-          for run in $(ls .supercov/runs); do [ "$run" = "$merged" ] || rm -rf ".supercov/runs/$run"; done
-          rm -f .supercov/runs/*/query-index.v1.bin
-          ls .supercov/runs
-      - name: Save the verdicts for another round
+          mkdir mutation
+          npx -y "$SUPERCOV" runs "$merged" mutants --diff "$BASE" --format jsonl --output mutation/mutants.jsonl
+          npx -y "$SUPERCOV" runs "$merged" mutants --diff "$BASE" --format markdown --all --output mutation/supercov.md
+          node scripts/mutation-summary.mjs mutation/mutants.jsonl "$BASE" > mutation/summary.md
+          head -c 1000000 mutation/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Find unfinished shares and checkpoint the merged verdicts
+        run: |
+          merged=$(cat merged.txt)
+          bash scripts/mutation-plan.sh remaining "$merged"
+          cp mutation-state/{shards,plan}.json mutation/
+          echo "Remaining shares of $WIDTH — $(cat mutation/shards.json)" >> "$GITHUB_STEP_SUMMARY"
+          npx -y "$SUPERCOV" runs pack "$merged" --for merge --output merged.tgz
+          mv merged.tgz mutation-state/run.tgz
+          # Never restore this file as evidence. Only matching IDs contribute costs.
+          jq '{schemaVersion, run, mutantSet, mutants: (.mutants | map_values({status, durationMs}))}' \
+            ".supercov/runs/$merged/strong-mutation.json" > mutation-costs.json
+      - name: Save the verdicts and plan for another round
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: .supercov/runs
-          key: mutation-${{ env.SUPERCOV }}-${{ github.sha }}-${{ inputs.base }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: mutation-state
+          key: ${{ needs.baseline.outputs.key }}${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Save costs for future plans
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: mutation-costs.json
+          key: mutation-costs-${{ env.SUPERCOV }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Keep the verdicts
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mutation-report

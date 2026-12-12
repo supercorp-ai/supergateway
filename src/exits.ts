@@ -17,7 +17,6 @@ export function orExit<T extends object>(
 }
 
 // `--printConfig`'s output, after which the gateway exits.
-export function printAndExit(value: unknown): never {
+export function printAndExit(value: unknown): undefined {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`)
-  process.exit(0)
 }

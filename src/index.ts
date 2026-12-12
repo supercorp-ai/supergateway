@@ -76,6 +76,9 @@ async function main() {
   // Warned, never refused: a refusal would stop deployments that start today.
   for (const warning of unknownArguments(args, cli)) cliLogger.error(warning)
   const run = invocation(args, cli, cliLogger)
+  // Let Node drain both pipes after --printConfig or --checkConfig.
+  // An immediate process.exit can leave the reader with a partial report.
+  if (!run) return
   // The gateway-wide settings, which every entry's command line carries alike.
   const argv = 'argv' in run ? run.argv : run.servers[0].argv
   // No log line goes to stdout while it carries an entry's MCP messages.

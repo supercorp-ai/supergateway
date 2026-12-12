@@ -701,7 +701,10 @@ test('an authorization server configured that the resource does not name is warn
     as: {
       prmChange: (prm) => ({
         ...prm,
-        authorization_servers: ['https://other.example'],
+        authorization_servers: [
+          'https://other.example',
+          'https://second.example',
+        ],
       }),
     },
   })
@@ -738,7 +741,7 @@ test('an authorization server configured that the resource does not name is warn
   assert.equal((await auth.wrap(send)(setup.as.resource)).status, 200)
   assert.match(
     setup.logs.join('\n'),
-    /the authorization server configured, http.*, is not one http.*\/mcp names \(https:\/\/other\.example\)/,
+    /the authorization server configured, http.*, is not one http.*\/mcp names \(https:\/\/other\.example, https:\/\/second\.example\)/,
   )
   // The configured headers went to the MCP server's own origin, for its
   // metadata; never Authorization.

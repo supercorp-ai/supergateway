@@ -916,6 +916,11 @@
     "reason": "With no clientId configured, the settings differ from {} only by the client document URL, and a grant of that document is found as an unregistered public client either way."
   },
   {
+    "id": "src/lib/upstreamAuth.ts:1416:7-1416:38:ConditionalExpression:true",
+    "anchor": "5d775420dea1119e",
+    "reason": "The configuration error set contains only strings, so its membership test also rejects undefined."
+  },
+  {
     "id": "src/lib/upstreamAuth.ts:1431:45-1431:59:ObjectLiteral:{}",
     "reason": "The listener only runs when the signal aborts, and an aborted signal never fires again, so leaving it on changes nothing."
   },

@@ -92,8 +92,15 @@ export const intended: Record<
         now: { clientId: 'client', clientSecret: '<redacted>' },
         why: '#434 reads the shared oauth block and prints it with secrets hidden.',
       },
+      clientValue: {
+        was: undefined,
+        now: '<redacted>',
+        why: '#434 recognizes oauth. A client-owned value of unknown shape stays private.',
+      },
       warning: {
-        was: '[supergateway] Warning: Ignored mcpServers.remote.oauth: it is a setting for the client app, not the gateway\n',
+        was:
+          '[supergateway] Warning: Ignored oauth: it is a setting for the client app, not the gateway\n' +
+          '[supergateway] Warning: Ignored mcpServers.remote.oauth: it is a setting for the client app, not the gateway\n',
         now: '',
         why: '#434 uses the settings for upstream sign-in, so the warning no longer applies.',
       },

@@ -75,7 +75,10 @@ export async function workingConfigs(
   for (const sample of [
     {
       label: 'client-owned settings on a public server',
-      server: { ...remote, oauth: { client_id: 'client', extra: true } },
+      server: {
+        ...remote,
+        oauth: { client_id: 'client', extra: true, valueOf: 'client' },
+      },
     },
     {
       label: 'fields the gateway does not understand',
@@ -326,6 +329,7 @@ export async function sharedReports(
   writeFileSync(
     file,
     JSON.stringify({
+      oauth: 'private-secret',
       mcpServers: {
         remote: {
           url: 'http://127.0.0.1:1/mcp',
@@ -347,10 +351,16 @@ export async function sharedReports(
       /private-secret/,
     )
     assert.equal(checked.stderr, printed.stderr)
-    const config = JSON.parse(printed.stdout)
+    const { oauth: clientValue, ...config } = JSON.parse(printed.stdout)
     const { oauth, ...remote } = config.mcpServers.remote
     config.mcpServers.remote = remote
-    return { checked: checked.stdout, config, oauth, warning: printed.stderr }
+    return {
+      checked: checked.stdout,
+      config,
+      oauth,
+      clientValue,
+      warning: printed.stderr,
+    }
   }
   return [await observe(baseline), await observe(candidate)] as const
 }

@@ -760,3 +760,12 @@ test('--printConfig shows oauth as written, its secrets hidden', () => {
   })
   assert.equal(loaded({ mcpServers: { a: remote } }).config.oauth, undefined)
 })
+
+test('client-owned OAuth fields named like object methods are ordinary unknown fields', () => {
+  const { block, warnings } = read({ valueOf: 'client', constructor: 'legacy' })
+  assert.deepEqual(block, { settings: {}, problems: [] })
+  assert.deepEqual(warnings, [
+    'Ignored oauth.valueOf: it is not a supergateway setting',
+    'Ignored oauth.constructor: it is not a supergateway setting',
+  ])
+})

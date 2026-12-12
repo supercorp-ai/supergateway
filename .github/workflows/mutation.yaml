@@ -40,7 +40,7 @@ permissions:
   contents: read
 
 env:
-  SUPERCOV: supercov@5.0.3
+  SUPERCOV: supercov@5.1.0
   # One command, measured by the baseline and run by the shards. Keep it
   # literal, with no `$` and no --test-shard: Supercov narrows each run to
   # the one test file it needs by rewriting this command, and gives up on a

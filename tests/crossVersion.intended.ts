@@ -86,6 +86,37 @@ export const intended: Record<
   Record<string, Record<string, Intended>>
 > = {
   '4.4.0': {
+    mixed: {
+      port: {
+        was: 'zero',
+        now: 'bound',
+        why: '#410 reports the port the OS assigned for --port 0.',
+      },
+      event: {
+        was: undefined,
+        now: 'listening',
+        why: '#421 exposes the listener address and routes in JSON logs.',
+      },
+    },
+    denials: {
+      warnings: {
+        was: 0,
+        now: 1,
+        why: '#434 suggests how to sign in once for a server requesting a token.',
+      },
+    },
+    'new flags': {
+      oauth: {
+        was: undefined,
+        now: { clientId: 'wrapper', loginMethod: 'device' },
+        why: '#441 recognizes OAuth flags for a remote server.',
+      },
+      warning: {
+        was: '[supergateway] Ignored unknown option --oauth-client-id (see --help)\n[supergateway] Ignored unknown option --oauth-login-method (see --help)\n',
+        now: '',
+        why: '#441 recognizes the previously unknown flags.',
+      },
+    },
     'shared OAuth settings': {
       oauth: {
         was: undefined,

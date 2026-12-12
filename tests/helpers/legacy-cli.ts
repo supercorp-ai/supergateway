@@ -14,13 +14,13 @@ import { startOAuthServer } from './oauth-server.js'
 
 const execute = promisify(execFile)
 
-function workspace(t: TestContext) {
+export function workspace(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'legacy-cli-'))
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10 }))
   return { file: join(dir, 'shared config.jsonc'), store: join(dir, 'tokens') }
 }
 
-async function through(
+export async function through(
   entry: string,
   args: string[],
   store: string,

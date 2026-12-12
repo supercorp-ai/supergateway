@@ -29,14 +29,16 @@ npm run build && node --import tsx --test --experimental-test-module-mocks tests
 
 End-to-end tests start the built gateway from `dist/`, so rebuild after changing `src/`. `tests/helpers/mock-mcp-server.js` is a local MCP server, so the suite runs without network access.
 
-Two more checks compare your build with the last release and need the network. CI runs both on every pull request:
+Two more checks compare the build with published releases and need the network. Pull requests run lint and the coverage suite. The full workflow runs both release comparisons on the combined main commit.
 
 ```bash
 npm run test:versions   # the same client against the release and this build, side by side
 npm run test:released   # the release's own end-to-end tests, run against this build
 ```
 
-A difference that is meant is written down with its reason in `tests/crossVersion.intended.ts` or `tests/releasedTests.intended.json`; any other fails.
+The Linux Node 24 package job runs the 4.4.0 comparison against the same fresh `npx` installation it already tested. For changes to flags, shared configuration or authentication, add a scenario to `tests/crossVersion.test.ts` that runs both CLIs and checks what the client and server observe. The stored-login check also uses a published OAuth-capable CLI to verify upgrades and rollback.
+
+Record intended changes and their reasons in `tests/crossVersion.intended.ts` or `tests/releasedTests.intended.json`. An unlisted difference fails the check.
 
 ## Pull requests
 

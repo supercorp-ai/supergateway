@@ -15,6 +15,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import {
+  boundPort,
   gatewayTimeout,
   initialize,
   launchGateway,
@@ -553,25 +554,47 @@ test(
       Object.keys(process.env).find((key) => key.toUpperCase() === 'PATH') ??
       'PATH'
     const argv = ['a b', '"quoted"', '100%', 'x&y|z', '^caret', '$HOME', '*']
-    const { port } = await serve(
+    const file = writeConfig(
       t,
       {
+        port: 0,
+        host: '127.0.0.1',
         mcpServers: {
           peer: {
             command: 'envpeer',
-            args: argv,
+            args: [
+              ...argv,
+              '${env:UPGRADE_ARG}',
+              '${UPGRADE_EMPTY:-two words}',
+              'end with slash\\',
+            ],
+            env: { ENV_PEER_VALUE: '${UPGRADE_ARG} / $$HOME' },
             outputTransport: 'streamableHttp',
           },
         },
       },
-      [],
-      { [pathKey]: `${bin}${delimiter}${process.env[pathKey]}` },
+      'shared config.jsonc',
     )
+    const gw = launchGateway(t, ['--config', file], {
+      [pathKey]: `${bin}${delimiter}${process.env[pathKey]}`,
+      UPGRADE_ARG: 'folder with spaces & more',
+      UPGRADE_EMPTY: '',
+      ENV_PEER_INHERITED: 'from wrapper',
+    })
+    await gw.ready()
     const { messages } = await rpc(
-      `http://127.0.0.1:${port}/peer/mcp`,
+      `http://127.0.0.1:${boundPort(gw)}/peer/mcp`,
       initialize(),
     )
-    assert.deepEqual(instructions(messages[0]).argv, argv)
+    const got = instructions(messages[0])
+    assert.deepEqual(got.argv, [
+      ...argv,
+      'folder with spaces & more',
+      'two words',
+      'end with slash\\',
+    ])
+    assert.equal(got.value, 'folder with spaces & more / $HOME')
+    assert.equal(got.inherited, 'from wrapper')
   },
 )
 

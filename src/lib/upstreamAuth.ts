@@ -160,6 +160,7 @@ export interface LoggedOut {
  * connect page: the user starts it there, once they proved who they are.
  */
 export class UpstreamAuth {
+  private readonly fixedAuthorization: boolean
   private readonly storage: OAuthStorage
   private readonly problems: string[]
   // Only a running gateway has nowhere to paste into.
@@ -211,11 +212,10 @@ export class UpstreamAuth {
     const major = Number((options.node ?? process.versions.node).split('.')[0])
     if (major < 20)
       this.problems.push('Signing in to a server needs Node 20 or later')
-    if (
-      Object.keys(headers).some(
-        (name) => name.toLowerCase() === 'authorization',
-      )
+    this.fixedAuthorization = Object.keys(headers).some(
+      (name) => name.toLowerCase() === 'authorization',
     )
+    if (this.fixedAuthorization)
       this.problems.push(
         `"oauth" and an Authorization header (or oauth2Bearer) are both set for ${oauth.server}: keep one`,
       )
@@ -232,6 +232,10 @@ export class UpstreamAuth {
 
   /** `send`, with a token wherever the server wants one. */
   wrap(send: Fetch): Fetch {
+    // Shared files may contain another client's oauth settings. A fixed
+    // credential already owns the request, including the server's refusal.
+    // An explicit oauth login still diagnoses the conflicting settings.
+    if (this.fixedAuthorization) return send
     return async (input, init = {}) => {
       // Before the first 401, nothing is known, and nothing is sent.
       let sent = this.found ? await this.token() : undefined

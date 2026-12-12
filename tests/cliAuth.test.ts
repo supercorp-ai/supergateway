@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { givenOptions, parseCli, unknownArguments } from '../src/cli.js'
+import { declaredFlags } from '../src/flags.js'
 import { authFromCli, flagProblems } from '../src/config/cliAuth.js'
 import { printableConfig } from '../src/config/cliConfig.js'
 import { loadConfig } from '../src/config/configFile.js'
@@ -510,5 +511,21 @@ test('a --toolName that cannot be read is refused, with nothing else said', () =
     warnings: [],
     error:
       'Error: --toolName "nope" needs the tool\'s own name, "=", and its new name, e.g. --toolName search=github_search',
+  })
+})
+
+test('wrapper arguments after -- never enable gateway options', () => {
+  // Cover new flags automatically, including both spellings yargs accepts.
+  const tail = [...declaredFlags().keys()].flatMap((name) => [
+    '--' + name,
+    '--' +
+      name.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()) +
+      '=old-wrapper',
+  ])
+  const args = [...listening, '--', ...tail]
+  assert.deepEqual([...givenOptions(args)], [...givenOptions(listening)])
+  assert.ok('run' in resolve(args))
+  assert.deepEqual(read([...remote, '--', '--oauth-client-id=client']), {
+    warnings: [],
   })
 })

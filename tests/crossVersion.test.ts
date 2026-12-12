@@ -119,17 +119,6 @@ const failure = (error: unknown) =>
 
 // --- Launching a version. ---
 
-function launch(t: TestContext, entry: string, args: string[]) {
-  const previous = process.env.SUPERGATEWAY_TEST_ENTRY
-  process.env.SUPERGATEWAY_TEST_ENTRY = entry
-  try {
-    return launchGateway(t, args)
-  } finally {
-    if (previous === undefined) delete process.env.SUPERGATEWAY_TEST_ENTRY
-    else process.env.SUPERGATEWAY_TEST_ENTRY = previous
-  }
-}
-
 const TRANSPORTS = {
   sse: ['--outputTransport', 'sse'],
   ws: ['--outputTransport', 'ws'],
@@ -146,14 +135,20 @@ async function gateway(
   server = peer,
 ) {
   const port = await unusedPort()
-  const process_ = launch(t, entry, [
-    '--stdio',
-    server,
-    '--port',
-    String(port),
-    ...TRANSPORTS[transport],
-    ...extra,
-  ])
+  const process_ = launchGateway(
+    t,
+    [
+      '--stdio',
+      server,
+      '--port',
+      String(port),
+      ...TRANSPORTS[transport],
+      ...extra,
+    ],
+    undefined,
+    [],
+    entry,
+  )
   await process_.ready()
   return { port, process: process_, base: `http://127.0.0.1:${port}` }
 }
@@ -939,7 +934,7 @@ for (const version of older) {
 
 // Freeze the last baseline before the gateway interpreted a client app's
 // OAuth settings. Run only in its existing side-by-side job.
-if (versions.includes('4.4.0')) {
+if (chosen('4.4.0')) {
   test(
     'legacy CLI 4.4.0: reports for shared OAuth settings',
     { ...options, skip },
@@ -959,4 +954,69 @@ if (versions.includes('4.4.0')) {
       const checks = await import('./helpers/legacy-cli.js')
       await checks[check](t, entryOf('4.4.0'), candidate)
     })
+
+  // The same comparison also installs an OAuth-capable writer to check
+  // upgrades and rollback.
+  const prior = () => entryOf('4.4.0')
+  for (const group of ['denials', 'fixedDenials', 'reconnect'] as const)
+    test('CLI upgrade: ' + group, { ...options, skip }, async (t) => {
+      const { exercise } = await import('./helpers/upgrade-bridge.js')
+      compare(
+        group,
+        '4.4.0',
+        await exercise(t, prior(), group),
+        await exercise(t, candidate, group),
+      )
+    })
+  test(
+    'CLI upgrade: service login on a single private tool',
+    { ...options, skip },
+    async (t) => {
+      const { exercise } = await import('./helpers/upgrade-bridge.js')
+      await exercise(t, candidate, 'service')
+    },
+  )
+  test(
+    'CLI upgrade: wrappers and separate output streams',
+    { ...options, skip },
+    async (t) => {
+      const { wrappers } = await import('./helpers/upgrade-cli.js')
+      await wrappers(t, prior(), candidate)
+    },
+  )
+  test(
+    'CLI upgrade: mixed config, credentials and port zero',
+    { ...options, skip },
+    async (t) => {
+      const { mixed } = await import('./helpers/upgrade-cli.js')
+      const [was, now] = await mixed(t, prior(), candidate)
+      compare('mixed', '4.4.0', was, now)
+    },
+  )
+  test(
+    'CLI upgrade: previously ignored flags',
+    { ...options, skip },
+    async () => {
+      const { newFlags } = await import('./helpers/upgrade-cli.js')
+      compare(
+        'new flags',
+        '4.4.0',
+        await newFlags(prior()),
+        await newFlags(candidate),
+      )
+    },
+  )
+  test(
+    'CLI upgrade: stored grant across upgrade and rollback',
+    { ...options, skip },
+    async (t) => {
+      const { storedLogin } = await import('./helpers/upgrade-bridge.js')
+      const writer =
+        latest === '4.4.0'
+          ? JSON.parse(readFileSync('tests/oauthStore.baseline.json', 'utf8'))
+              .version
+          : latest
+      await storedLogin(t, entryOf(writer), candidate)
+    },
+  )
 }

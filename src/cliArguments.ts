@@ -23,8 +23,11 @@ const declaredOptions = () => {
 // short options, `--no-x` is `x` negated, and `--x=1` carries its own value.
 // Only spells what yargs parsed: which options are unknown comes from the
 // parse, so the `--foo` inside a quoted `--stdio "node x --foo"` never warns.
-const typedOptions = (args: string[]) =>
-  args.flatMap((arg) => {
+const typedOptions = (args: string[]) => {
+  // yargs treats everything after -- as positional. A wrapper passing
+  // through a name that later becomes a flag must not enable that flag.
+  const end = args.indexOf('--')
+  return (end < 0 ? args : args.slice(0, end)).flatMap((arg) => {
     const long = /^--([^=]+)/.exec(arg)
     if (long)
       return [long[1], long[1].replace(/^no-/, '')].map((name) => ({
@@ -35,6 +38,7 @@ const typedOptions = (args: string[]) =>
       ? [...arg.slice(1)].map((name) => ({ name, spelling: `-${name}` }))
       : []
   })
+}
 
 /** The declared options the command line actually gives, as yargs files them. */
 export function givenOptions(args: string[]): Set<string> {

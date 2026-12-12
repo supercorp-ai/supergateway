@@ -497,7 +497,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        release: ['2.8.3', '3.4.3', '4.0.0', '4.1.0', '4.2.0', '4.2.1', '4.2.2', '4.2.3', '4.2.4', '4.3.0', '4.3.1', '4.4.0']
+        # 4.4.0 runs once in the Linux Node 24 package job below. It uses
+        # the same fresh npx install as the package checks.
+        release: ['2.8.3', '3.4.3', '4.0.0', '4.1.0', '4.2.0', '4.2.1', '4.2.2', '4.2.3', '4.2.4', '4.3.0', '4.3.1']
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -663,8 +665,26 @@ jobs:
       - name: Verify fresh npx installation and protocol/lifecycle behavior
         run: npm run test:package
         env:
+          SUPERGATEWAY_KEEP_PACKAGE: ${{ runner.os == 'Linux' && matrix.node == '24' && '1' || '' }}
+          SUPERGATEWAY_INSTALLED_ENTRY_FILE: ${{ runner.os == 'Linux' && matrix.node == '24' && format('{0}/candidate-entry', runner.temp) || '' }}
           npm_config_loglevel: ${{ runner.os == 'Windows' && 'http' || 'notice' }}
           npm_config_timing: ${{ runner.os == 'Windows' && 'true' || 'false' }}
+      - name: Side by side with 4.4.0 using the actual npx installation
+        if: runner.os == 'Linux' && matrix.node == '24'
+        timeout-minutes: 10
+        shell: bash
+        env:
+          SUPERGATEWAY_BASELINES: .baselines
+          SUPERGATEWAY_RELEASE: '4.4.0'
+        run: |
+          set -euo pipefail
+          SUPERGATEWAY_TEST_ENTRY=$(cat "$RUNNER_TEMP/candidate-entry")
+          test -f "$SUPERGATEWAY_TEST_ENTRY"
+          export SUPERGATEWAY_TEST_ENTRY
+          node scripts/install-baselines.mjs
+          node --import tsx --test --test-reporter=tap --test-concurrency=1 tests/crossVersion.test.ts | tee "$RUNNER_TEMP/paired.tap"
+          grep -q '^ok .*CLI upgrade: stored grant' "$RUNNER_TEMP/paired.tap"
+          grep -qx '# skipped 0' "$RUNNER_TEMP/paired.tap"
       - name: Stop the rest of the run (this job failed)
         if: failure()
         continue-on-error: true

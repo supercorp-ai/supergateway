@@ -25,8 +25,19 @@ const wanted = (version) =>
   !process.env.SUPERGATEWAY_RELEASE ||
   [process.env.SUPERGATEWAY_RELEASE, latest].includes(version)
 
-for (const [version, { sha256 }] of Object.entries(baselines)) {
-  if (!wanted(version)) continue
+// 4.4.0 had no grant store. Run a published writer beside that
+// comparison until the latest stable can supply a writer of its own.
+const installs = Object.entries(baselines).filter(([version]) =>
+  wanted(version),
+)
+const selected = process.env.SUPERGATEWAY_RELEASE
+if ((!selected || selected === '4.4.0') && latest === '4.4.0') {
+  const writer = JSON.parse(
+    readFileSync('tests/oauthStore.baseline.json', 'utf8'),
+  )
+  installs.push([writer.version, writer])
+}
+for (const [version, { sha256 }] of installs) {
   const directory = resolve(root, version)
   const entry = resolve(directory, 'node_modules/supergateway/dist/index.js')
   if (existsSync(entry)) {

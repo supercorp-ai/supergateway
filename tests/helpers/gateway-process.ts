@@ -43,7 +43,11 @@ const controlBudget = 2000
  * tests check the executable a release ships. An executable has no command
  * line for Node, so Node flags reach it through NODE_OPTIONS, which it honours.
  */
-export function gatewayCommand(args: string[], nodeArgs: string[] = []) {
+export function gatewayCommand(
+  args: string[],
+  nodeArgs: string[] = [],
+  entry = process.env.SUPERGATEWAY_TEST_ENTRY ?? 'dist/index.js',
+) {
   const binary = process.env.SUPERGATEWAY_TEST_BINARY
   if (binary)
     return {
@@ -55,11 +59,7 @@ export function gatewayCommand(args: string[], nodeArgs: string[] = []) {
     }
   return {
     command: process.env.SUPERGATEWAY_TEST_NODE ?? process.execPath,
-    argv: [
-      ...nodeArgs,
-      process.env.SUPERGATEWAY_TEST_ENTRY ?? 'dist/index.js',
-      ...args,
-    ],
+    argv: [...nodeArgs, entry, ...args],
     nodeOptions: '',
   }
 }
@@ -106,13 +106,15 @@ export function launchGateway(
   args: string[],
   env?: Record<string, string>,
   nodeArgs: string[] = [],
+  entry?: string,
 ) {
   const grouped = process.platform !== 'win32'
   const windows = process.platform === 'win32'
-  const { command, argv, nodeOptions } = gatewayCommand(args, [
-    ...nodeArgs,
-    ...signalledGateway.nodeArgs,
-  ])
+  const { command, argv, nodeOptions } = gatewayCommand(
+    args,
+    [...nodeArgs, ...signalledGateway.nodeArgs],
+    entry,
+  )
   const child = spawn(command, argv, {
     stdio: signalledGateway.stdio,
     detached: signalledGateway.detached,

@@ -14,11 +14,11 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import {
+  boundPort,
   interruptGateway,
   nodeServer,
   requestTimeout,
   signalledGateway,
-  unusedPort,
 } from '../tests/helpers/gateway-process.js'
 import { fullGatewayLog } from '../tests/helpers/full-gateway-log.js'
 import type { TestContext } from 'node:test'
@@ -113,7 +113,7 @@ function launchGateway(
     spawnedAt,
     ready: async () => {
       const deadline = Date.now() + 15000
-      while (!/Listening on port/.test(tail)) {
+      while (!/Listening on port \d+\r?\n/.test(tail)) {
         assert.ok(
           child.exitCode === null &&
             child.signalCode === null &&
@@ -122,6 +122,7 @@ function launchGateway(
         )
         await delay(25)
       }
+      return boundPort({ output: () => tail, errors: () => '' })
     },
   }
 }
@@ -143,7 +144,6 @@ test(
       'modern',
       'continuation',
     ]) {
-      const port = await unusedPort()
       const gateway = launchGateway(
         t,
         [
@@ -156,12 +156,12 @@ test(
           '--outputTransport',
           mode === 'sse' || mode === 'ws' ? mode : 'streamableHttp',
           '--port',
-          String(port),
+          '0',
           ...(mode === 'stateful' ? ['--stateful'] : []),
         ],
         mode === 'modern' ? { MODERN_WIRE: '1' } : {},
       )
-      await gateway.ready()
+      const port = await gateway.ready()
       gateways.push({
         mode,
         gateway,

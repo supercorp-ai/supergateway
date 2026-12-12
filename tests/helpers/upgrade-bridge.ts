@@ -86,7 +86,13 @@ async function peer(t: TestContext, metadata: string, valid?: Set<string>) {
   }
 }
 
-type Scenario = 'denials' | 'fixedDenials' | 'reconnect' | 'service'
+type Scenario =
+  | 'clientRoot'
+  | 'clientEntry'
+  | 'denials'
+  | 'fixedDenials'
+  | 'reconnect'
+  | 'service'
 
 export async function exercise(
   t: TestContext,
@@ -108,8 +114,12 @@ export async function exercise(
     as.origin + '/.well-known/oauth-protected-resource/mcp',
     as.valid,
   )
-  resource = new URL(upstream.url).origin
+  // An unintended discovery must fail locally before registration or
+  // interactive login, even when testing the previous behavior.
+  resource = service ? new URL(upstream.url).origin : 'https://other.invalid'
+  const client = { client_id: 'desktop', client_secret: 'client-private' }
   const remote = {
+    ...(scenario === 'clientEntry' && { oauth: client }),
     type: 'http',
     url: upstream.url,
     ...(fixed && { oauth2Bearer: 'fixed', oauth: { loginMethod: 'device' } }),
@@ -122,7 +132,13 @@ export async function exercise(
       },
     }),
   }
-  writeFileSync(file, JSON.stringify({ mcpServers: { remote } }))
+  writeFileSync(
+    file,
+    JSON.stringify({
+      ...(scenario === 'clientRoot' && { oauth: client }),
+      mcpServers: { remote },
+    }),
+  )
   const gw = launchGateway(
     t,
     ['--config', file],
@@ -207,6 +223,11 @@ export async function exercise(
     assert.equal(existsSync(store), false)
   }
   assert.doesNotMatch(gw.output(), /\[supergateway\]/)
+  assert.doesNotMatch(gw.output() + gw.errors(), /client-private/)
+  if (scenario === 'clientRoot' || scenario === 'clientEntry') {
+    assert.match((errors.private as Error).message, /HTTP 401/)
+    assert.match((errors.scope as Error).message, /HTTP 403/)
+  }
   const warnings =
     gw.errors().split('answered 401 Unauthorized: it needs a login').length - 1
   return { ...errors, warnings }

@@ -129,10 +129,8 @@ function readConfig(
   const raw = expand(getNodeValue(root), [], env, fail)
   // Defaults for every remote server's sign-in; read before the keys are
   // checked, which would set it aside as a client app's.
-  const topOAuth =
-    'oauth' in raw ? readOAuth(raw.oauth, ['oauth'], warnings) : undefined
   const written = asWritten(raw)
-  delete raw.oauth
+  const topOAuth = ownOAuth(raw, [], warnings)
   checkKeys(raw, [], TOP_KEYS, fail, warnings)
   const gateway = readSettings(raw, [], GATEWAY_READERS, fail)
   // At the top level, `healthEndpoint` is the gateway's own, read above.
@@ -361,9 +359,19 @@ function ownOAuth(
   warnings: string[],
 ) {
   if (!('oauth' in raw)) return undefined
-  const own = readOAuth(raw.oauth, [...path, 'oauth'], warnings)
+  const value = raw.oauth
   delete raw.oauth
-  return own
+  // A shared file can hold another client's credentials. Only an explicit
+  // opt-in or a gateway setting may start sign-in on an optional tool's 401.
+  const own = readOAuth(value, [...path, 'oauth'], warnings)
+  if (!own || value === true) return own
+  if (value === null || typeof value !== 'object' || Array.isArray(value))
+    return undefined
+  return Object.keys(value).length === 0 ||
+    Object.keys(own.settings).length ||
+    own.problems.length
+    ? own
+    : undefined
 }
 
 // An entry's own "mcpServers", combined on its URL.

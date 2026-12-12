@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { request } from 'node:http'
 import { once } from 'node:events'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -88,7 +89,29 @@ export async function wrappers(
     assert.equal(config.stateful, true)
     assert.equal(config.outputTransport, 'streamableHttp')
     assert.match(flags.stderr, /Ignored unexpected argument --jwtAudience/)
-    results.push({ bad, check, flags })
+    // A wrapper used this spelling before it became a gateway flag.
+    // Even an unfamiliar value must leave its fixed credential intact.
+    const extra = await run(
+      entry,
+      [
+        '--streamableHttp=http://127.0.0.1:1/mcp',
+        '--oauth-login-method=legacy',
+        '--oauth2Bearer',
+        'fixed',
+        '--printConfig',
+        '--',
+        '--jwtAudience=other',
+      ],
+      0,
+    )
+    const { oauth, ...remote } = JSON.parse(extra.stdout).mcpServers.default
+    assert.equal(remote.oauth2Bearer, '<redacted>')
+    assert.deepEqual(
+      oauth,
+      entry === candidate ? { loginMethod: 'legacy' } : undefined,
+    )
+    assert.doesNotMatch(extra.stdout + extra.stderr, /fixed/)
+    results.push({ bad, check, flags, remote })
   }
   assert.deepEqual(results[1], results[0])
 }
@@ -118,6 +141,35 @@ export async function newFlags(entry: string) {
   return { config, oauth, warning: result.stderr }
 }
 
+// Send the same HTTP headers a local reverse proxy forwards, including
+// the external Host. fetch may replace Host with the loopback address.
+function proxy(port: number, host: string) {
+  return new Promise<number>((resolve, reject) => {
+    const req = request(
+      {
+        host: '127.0.0.1',
+        port,
+        path: '/here/mcp',
+        method: 'POST',
+        signal: AbortSignal.timeout(requestTimeout(10000)),
+        headers: {
+          host,
+          origin: 'null',
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+      },
+      (res) => {
+        res.resume()
+        res.on('end', () => resolve(res.statusCode!))
+        res.on('error', reject)
+      },
+    )
+    req.on('error', reject)
+    req.end(JSON.stringify(initialize()))
+  })
+}
+
 export async function mixed(
   t: TestContext,
   baseline: string,
@@ -143,7 +195,7 @@ export async function mixed(
     oauth2Bearer: '${UPGRADE_TOKEN}',
     headers: { 'X-Team': '${env:UPGRADE_TEAM}', 'X-Upstream-Token': 'private' },
     mcpServers: {
-      local: { ...local, path: '/here' },
+      local: { ...local, path: '/here', cors: ['https://proxy.example'] },
       remote: { ...remote, oauth: { client_id: 'desktop' } },
       combined: {
         mcpServers: {
@@ -255,11 +307,14 @@ export async function mixed(
       ).status,
       404,
     )
+    assert.equal(await proxy(port, 'proxy.example'), 200)
+    const unlistedProxy = await proxy(port, 'other.example')
     assert.equal(mcp.refused, 0)
     gw.interrupt('SIGTERM')
     assert.deepEqual(await gw.exited, { code: 0, signal: null })
     results.push({
       calls,
+      unlistedProxy,
       port: listening[0].msg === 'Listening on port ' + port ? 'bound' : 'zero',
       event: listening[0].event,
     })

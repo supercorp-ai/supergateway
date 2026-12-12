@@ -81,6 +81,21 @@ const upstreamOf = (logger: ReturnType<typeof logs>['logger']) => {
   return { upstream, exits }
 }
 
+test('the bridge reports an upstream error while it is running', async (t) => {
+  remote(t)
+  const { logger, errors } = logs()
+  const { upstream } = upstreamOf(logger)
+  await upstream.request(
+    initialize('stdio-client'),
+    new AbortController().signal,
+    {},
+  )
+  const problem = new Error('interrupted')
+  upstream.connection!.transport.onerror!(problem)
+  await upstream.close()
+  assert.ok(errors.some((args) => args.includes(problem)))
+})
+
 test('stopped by the library, the bridge reports no lost connection', async (t) => {
   remote(t)
   const { logger, errors } = logs()

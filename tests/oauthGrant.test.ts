@@ -1302,16 +1302,30 @@ test('many callers in one process ask for one client token', async (t) => {
   assert.equal(locks, 1)
 })
 
+const adapter = (store: FileOAuthStorage): OAuthStorage => ({
+  read: store.read.bind(store),
+  write: store.write.bind(store),
+  remove: store.remove.bind(store),
+  discard: store.discard.bind(store),
+  list: store.list.bind(store),
+  lock: store.lock.bind(store),
+})
+
+test('concurrent callers of one storage adapter share the client token request', async (t) => {
+  const { as, context, storage } = await clientSetUp(t)
+  const shared = { ...context, storage: adapter(storage) }
+  const lock = t.mock.method(shared.storage, 'lock')
+  const [first, second] = await Promise.all([
+    clientToken(shared),
+    clientToken(shared),
+  ])
+  assert.equal(first, second)
+  assert.equal(as.grants.client_credentials, 1)
+  assert.equal(lock.mock.callCount(), 1)
+})
+
 test('asking for a client token isolates distinct OAuth storage instances', async (t) => {
   const { as, context, storage, dir } = await clientSetUp(t)
-  const adapter = (store: FileOAuthStorage): OAuthStorage => ({
-    read: store.read.bind(store),
-    write: store.write.bind(store),
-    remove: store.remove.bind(store),
-    discard: store.discard.bind(store),
-    list: store.list.bind(store),
-    lock: store.lock.bind(store),
-  })
   const first = { ...context, storage: adapter(storage) }
   const second = {
     ...context,

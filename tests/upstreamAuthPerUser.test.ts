@@ -1072,21 +1072,25 @@ test('what fails a user’s login for every user: the gateway’s own client ref
     /signing in fails for every user, as the gateway is configured: .*invalid_client/,
   )
   assert.equal(lasting.url, undefined)
-  // A response type refused by the token endpoint also applies to every user.
-  const unsupported = await setUp(t)
-  unsupported.as.options.tokenFailures = [
-    { status: 400, body: { error: 'unsupported_response_type' } },
-  ]
-  const first = unsupported.userOf('first')
-  const start = (await denialOf(first.fetch(BASE))).url!
-  assert.equal(
-    (await unsupported.browser('first').connect(start)).response.status,
-    502,
-  )
-  const denied = await denialOf(first.fetch(BASE))
-  assert.equal(denied.reason, 'loginFailed')
-  assert.equal(denied.url, undefined)
-  assert.match(denied.message, /unsupported_response_type/)
+  // The token endpoint can also refuse the gateway's requested settings.
+  for (const error of [
+    'unsupported_response_type',
+    'unsupported_grant_type',
+    'invalid_scope',
+  ]) {
+    const unsupported = await setUp(t)
+    unsupported.as.options.tokenFailures = [{ status: 400, body: { error } }]
+    const first = unsupported.userOf('first')
+    const start = (await denialOf(first.fetch(BASE))).url!
+    assert.equal(
+      (await unsupported.browser('first').connect(start)).response.status,
+      502,
+    )
+    const denied = await denialOf(first.fetch(BASE))
+    assert.equal(denied.reason, 'loginFailed')
+    assert.equal(denied.url, undefined)
+    assert.match(denied.message, new RegExp(error))
+  }
   // An answer with no error of the server's: this sign-in's alone.
   const once = await setUp(t)
   const bob = once.userOf('bob')
@@ -1248,4 +1252,16 @@ test('a user sent their link still needs to sign in while another request of the
   })
   go()
   assert.equal((await asked).reason, 'loginRequired')
+})
+
+test('a request checks once when no other login is under way', async (t) => {
+  const setup = await setUp(t)
+  const alice = setup.userOf('alice')
+  let checks = 0
+  underWayElsewhere(setup, alice, () => {
+    checks++
+    return undefined
+  })
+  assert.equal((await denialOf(alice.fetch(BASE))).reason, 'loginRequired')
+  assert.equal(checks, 1)
 })

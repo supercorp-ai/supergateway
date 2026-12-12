@@ -1,6 +1,20 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { isLoginCommand, isOAuthCommand } from '../src/loginArguments.js'
+import {
+  isLoginCommand,
+  isOAuthCommand,
+  parseLoginArguments,
+  LOGIN_OPTIONS,
+} from '../src/loginArguments.js'
+
+test('login reads the callback port only as a number', () => {
+  assert.equal(
+    parseLoginArguments(['--oauthCallbackPort', '08765']).oauthCallbackPort,
+    8765,
+  )
+  assert.ok(LOGIN_OPTIONS.number.includes('oauthCallbackPort'))
+  assert.ok(!LOGIN_OPTIONS.string.includes('oauthCallbackPort'))
+})
 
 test('after oauth, login or logout is the command only first, and with nothing after it the command does not take', () => {
   const command = [

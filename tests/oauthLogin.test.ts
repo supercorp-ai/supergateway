@@ -162,6 +162,12 @@ const rejects =
 
 test('a browser login asks for a code with PKCE, state and the resource, and keeps the grant it brings back', async (t) => {
   const setup = await setUp(t, { iss: true })
+  setup.context.request = {
+    originHeaders: {
+      origin: setup.as.origin,
+      headers: { 'x-login-test': 'exchange' },
+    },
+  }
   const result = await login(setup.context)
   // Told so only once the code was exchanged.
   assert.match(await shown, /Signed in\./)
@@ -204,6 +210,7 @@ test('a browser login asks for a code with PKCE, state and the resource, and kee
   const exchange = setup.as.requests.find((one) =>
     one.body.includes('grant_type=authorization_code'),
   )!
+  assert.equal(exchange.headers['x-login-test'], 'exchange')
   const form = new URLSearchParams(exchange.body)
   assert.equal(form.get('redirect_uri'), q.get('redirect_uri'))
   assert.match(form.get('code_verifier')!, /^[\w-]{43}$/)
@@ -300,7 +307,8 @@ test('a kept redirect’s port in use is passed over for a free one', async (t) 
 })
 
 test('a completed sign-in releases the listener on its storage lock', async (t) => {
-  const setup = await setUp(t)
+  const caller = new AbortController().signal
+  const setup = await setUp(t, {}, { signal: caller })
   const signal = new AbortController().signal
   const storage = setup.storage
   setup.context.storage = {
@@ -313,6 +321,7 @@ test('a completed sign-in releases the listener on its storage lock', async (t) 
   }
   await login(setup.context)
   assert.equal(getEventListeners(signal, 'abort').length, 0)
+  assert.equal(getEventListeners(caller, 'abort').length, 0)
 })
 
 test('a configured port is the only one tried', async (t) => {
@@ -762,12 +771,16 @@ test('a client that cannot be had for a new login stops it, and listens no more'
 
 test('a login stopped by its caller is cancelled, one whose lock was taken over is superseded, and both are kept', async (t) => {
   const controller = new AbortController()
+  let remaining = -1
   const setup = await setUp(
     t,
     {},
     {
       signal: controller.signal,
-      onPrompt: () => controller.abort(),
+      onPrompt: () => {
+        controller.abort()
+        remaining = getEventListeners(controller.signal, 'abort').length
+      },
       // Nobody signs in: only the stop can end it.
       openBrowser: async () => false,
     },
@@ -776,6 +789,7 @@ test('a login stopped by its caller is cancelled, one whose lock was taken over 
     login(setup.context),
     rejects('cancelled', /^The sign-in was cancelled$/),
   )
+  assert.equal(remaining, 0)
   assert.ok(await pendingOf(setup))
   // A caller's signal already aborted stops it at once.
   const early = await setUp(
@@ -946,6 +960,7 @@ test('pasting needs somewhere to paste into', async (t) => {
 
 test('when pasting, a browser on this machine coming back still completes the login', async (t) => {
   let answered = false
+  let pasteSignal!: AbortSignal
   const setup = await setUp(
     t,
     {},
@@ -953,12 +968,17 @@ test('when pasting, a browser on this machine coming back still completes the lo
       method: 'paste',
       onPrompt: (prompt) => void browse(prompt.url).catch(() => {}),
       readAnswer: (signal) =>
-        new Promise((_, reject) =>
-          signal.addEventListener('abort', () => {
-            answered = true
-            reject(new Error('stopped'))
-          }),
-        ),
+        new Promise((_, reject) => {
+          pasteSignal = signal
+          signal.addEventListener(
+            'abort',
+            () => {
+              answered = true
+              reject(new Error('stopped'))
+            },
+            { once: true },
+          )
+        }),
     },
   )
   await login(setup.context)
@@ -966,6 +986,7 @@ test('when pasting, a browser on this machine coming back still completes the lo
   // The paste was let go once the browser came back.
   await new Promise((resolve) => setTimeout(resolve, 10))
   assert.equal(answered, true)
+  assert.equal(getEventListeners(pasteSignal, 'abort').length, 0)
 })
 
 test('a redirect elsewhere than this machine is pasted back, and without somewhere to paste it is refused at once', async (t) => {
@@ -1006,6 +1027,11 @@ test('a redirect elsewhere than this machine is pasted back, and without somewhe
     rejects('unsupported', /not on this machine/),
   )
   assert.equal(none.prompts.length, 0)
+  const https = await setUp(t, {}, { redirectUrl: 'https://localhost/back' })
+  await assert.rejects(
+    login(https.context),
+    rejects('unsupported', /not on this machine/),
+  )
   const bad = await setUp(t, {}, { redirectUrl: 'http://app.example/back' })
   await assert.rejects(
     login(bad.context),

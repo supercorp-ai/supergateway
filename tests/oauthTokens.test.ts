@@ -186,6 +186,7 @@ test('the tokens are taken as granted, however a server spells them', async (t) 
     ],
     [{ access_token: 'a', expires_in: '' }, { lifetime: undefined }],
     [{ access_token: 'a', expires_in: 'soon' }, { lifetime: undefined }],
+    [{ access_token: 'a', expires_in: [60] }, { lifetime: undefined }],
     // Only digits, and all of them: no fraction, sign or space in text.
     [{ access_token: 'a', expires_in: '1.5' }, { lifetime: undefined }],
     [{ access_token: 'a', expires_in: ' 60' }, { lifetime: undefined }],
@@ -268,6 +269,12 @@ test('each refusal says what it means for the grant', async (t) => {
       'invalidGrant',
       'invalid_grant',
     ],
+    [
+      { status: 400, body: { error: 'server_error' } },
+      'transient',
+      'server_error',
+    ],
+    [{ status: 401, body: { error: 123 } }, 'invalidClient', undefined],
     // GitHub sends its errors with status 200.
     [
       { status: 200, body: { error: 'invalid_grant' } },
@@ -434,7 +441,8 @@ test('a request refused before it was sent spends nothing; one lost after may ha
   const { as } = await endpoint(t, [{ hang: true }])
   const lost = await failure(requestTokens(as, pub, refresh, { timeout: 200 }))
   assert.equal(lost.failure, 'unknown')
-  assert.match(lost.message, /did not answer within 200 ms/)
+  assert.match(lost.message, /token endpoint.*did not answer within 200 ms/)
+  assert.ok(lost.cause instanceof Error)
 })
 
 test('a device login starts with what the user must type, and where', async (t) => {

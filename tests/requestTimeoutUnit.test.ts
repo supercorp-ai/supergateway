@@ -90,7 +90,7 @@ test('a legacy request past its time is cancelled and answered with an error; it
     [1],
   )
   const timedOut = client.received.find((m) => m.id === 1)!
-  assert.equal(timedOut.error.code, TIMED_OUT)
+  assert.equal(timedOut.error.code, -32001)
   assert.match(timedOut.error.message, /after 20 ms \(requestTimeout\)/)
   // The late answer is dropped; others pass.
   server.say({ jsonrpc: '2.0', id: 1, result: { late: true } })
@@ -240,6 +240,8 @@ test('a 2026-07-28 request closed, by the server or the gateway, before its time
   byGateway.onmessage = (message) => fromGateway.push(message)
   await byGateway.send(call(2) as never)
   await byGateway.close()
+  assert.equal(byGateway['clock']['timers'].size, 0)
+  assert.equal(byServer['clock']['timers'].size, 0)
   t.mock.timers.tick(20)
   assert.deepEqual(fromServer, [])
   assert.deepEqual(fromGateway, [])

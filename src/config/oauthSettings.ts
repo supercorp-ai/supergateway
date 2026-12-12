@@ -388,9 +388,14 @@ export const PLAIN_SETTINGS = new Set(
   ),
 )
 
-// A client app may use even a familiar name for a different kind of value.
-export const plainOAuthValue = (key: string, value: unknown) =>
-  PLAIN_SETTINGS.has(key) && READERS[key](value) !== undefined
+// Keep even a mistyped flag value (for example an invalid login method)
+// so that the printed file gives the same diagnostic. A nested object or
+// list from a client app is only safe to show in a shape we recognize.
+export function plainOAuthValue(key: string, value: unknown) {
+  if (!PLAIN_SETTINGS.has(key)) return false
+  if (typeof value !== 'object') return true
+  return READERS[key](value) !== undefined
+}
 
 const WANTED: Record<string, string> = {
   clientId: 'a string',

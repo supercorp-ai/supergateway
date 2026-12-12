@@ -2,7 +2,7 @@ import type { Config, EndpointOptions, InnerServer } from './configFile.js'
 import { redactQuery } from '../lib/urlCredentials.js'
 import { isSensitiveHeader } from '../lib/headers.js'
 import { PROCESS_KEYS } from './configKeys.js'
-import { PLAIN_SETTINGS } from './oauthSettings.js'
+import { plainOAuthValue } from './oauthSettings.js'
 
 /**
  * The config as a file would write it, secrets redacted unless `redact` is
@@ -17,16 +17,19 @@ export function printableConfig(config: Config, redact = true): unknown {
         isSensitiveHeader(name) ? hidden(value) : value,
       ]),
     )
-  // An `oauth` as the file wrote it: a field that may be a secret redacted.
-  const oauth = (written: unknown) =>
-    written !== null && typeof written === 'object' && !Array.isArray(written)
-      ? Object.fromEntries(
-          Object.entries(written).map(([key, value]) => [
-            key,
-            PLAIN_SETTINGS.has(key) || !redact ? value : '<redacted>',
-          ]),
-        )
-      : written
+  // The file may also be used by a client with its own oauth format.
+  const oauth = (written: unknown) => {
+    if (!redact || written === null || typeof written === 'boolean')
+      return written
+    if (typeof written !== 'object' || Array.isArray(written))
+      return '<redacted>'
+    return Object.fromEntries(
+      Object.entries(written).map(([key, value]) => [
+        key,
+        plainOAuthValue(key, value) ? value : '<redacted>',
+      ]),
+    )
+  }
   const options = (o: EndpointOptions) => {
     const out: Record<string, unknown> = { ...o }
     if (o.apiKey) out.apiKey = o.apiKey.map(hidden)

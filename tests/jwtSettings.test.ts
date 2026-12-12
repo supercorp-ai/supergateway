@@ -764,9 +764,11 @@ test('--printConfig prints each "oauth" as written: the top level’s not merged
       inherits: { ...remote },
       off: { ...remote, oauth: false },
       on: { ...remote, oauth: true },
-      // Not what an oauth is (a problem when signing in), but as written.
+      // A client may keep its own credentials in an unfamiliar shape.
       nothing: { ...remote, oauth: null },
-      list: { ...remote, oauth: ['clientSecret'] },
+      list: { ...remote, oauth: ['legacy-secret'] },
+      scalar: { ...remote, oauth: 'legacy-secret' },
+      nested: { ...remote, oauth: { clientId: { key: 'legacy-secret' } } },
       // A field this version does not know may be a secret: redacted.
       unknown: {
         ...remote,
@@ -793,7 +795,10 @@ test('--printConfig prints each "oauth" as written: the top level’s not merged
   assert.equal(printed.mcpServers.off.oauth, false)
   assert.equal(printed.mcpServers.on.oauth, true)
   assert.equal(printed.mcpServers.nothing.oauth, null)
-  assert.deepEqual(printed.mcpServers.list.oauth, ['clientSecret'])
+  assert.equal(printed.mcpServers.list.oauth, '<redacted>')
+  assert.equal(printed.mcpServers.scalar.oauth, '<redacted>')
+  assert.deepEqual(printed.mcpServers.nested.oauth, { clientId: '<redacted>' })
+  assert.doesNotMatch(JSON.stringify(printed), /legacy-secret/)
   assert.deepEqual(printed.mcpServers.unknown.oauth, {
     client_secret: '<redacted>',
     registrationToken: '<redacted>',

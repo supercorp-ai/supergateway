@@ -537,7 +537,7 @@ function run(entry: string, args: string[]) {
     child.stdout.on('data', (chunk) => (output += chunk))
     child.stderr.on('data', (chunk) => (output += chunk))
     const timer = setTimeout(() => child.kill('SIGKILL'), requestTimeout(10000))
-    child.on('exit', (code) => {
+    child.on('close', (code) => {
       clearTimeout(timer)
       done({ code, output })
     })
@@ -935,4 +935,28 @@ for (const version of older) {
         )
       },
     )
+}
+
+// Freeze the last baseline before the gateway interpreted a client app's
+// OAuth settings. Run only in its existing side-by-side job.
+if (versions.includes('4.4.0')) {
+  test(
+    'legacy CLI 4.4.0: reports for shared OAuth settings',
+    { ...options, skip },
+    async (t) => {
+      const { sharedReports } = await import('./helpers/legacy-cli.js')
+      const [was, now] = await sharedReports(t, entryOf('4.4.0'), candidate)
+      compare('shared OAuth settings', '4.4.0', was, now)
+    },
+  )
+  for (const [label, check] of [
+    ['fixed credentials on the command line', 'fixedFlags'],
+    ['working shared configs', 'workingConfigs'],
+    ['sign in only after a challenge', 'challenged'],
+    ['flag values and config overrides', 'printed'],
+  ] as const)
+    test('legacy CLI 4.4.0: ' + label, { ...options, skip }, async (t) => {
+      const checks = await import('./helpers/legacy-cli.js')
+      await checks[check](t, entryOf('4.4.0'), candidate)
+    })
 }

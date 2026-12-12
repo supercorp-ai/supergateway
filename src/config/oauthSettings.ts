@@ -169,19 +169,18 @@ export function readOAuth(
   const problem = (key: string, wanted: string) =>
     problems.push(`${at(key)} must be ${wanted}`)
   for (const [key, raw] of Object.entries(value)) {
-    const read = READERS[key]
-    if (read) {
-      const got = read(raw)
+    if (Object.hasOwn(READERS, key)) {
+      const got = READERS[key](raw)
       if (got === undefined) problem(key, WANTED[key])
       else settings[key] = got
-    } else if (key in RESERVED)
+    } else if (Object.hasOwn(RESERVED, key))
       problems.push(
         `${at(key)} (${RESERVED[key]}) is not supported in this version`,
       )
     else
       warnings.push(
         `Ignored ${at(key)}: it is not a supergateway setting${
-          key in HINTS ? `. Did you mean ${HINTS[key]}?` : ''
+          Object.hasOwn(HINTS, key) ? `. Did you mean ${HINTS[key]}?` : ''
         }`,
       )
   }
@@ -388,6 +387,15 @@ export const PLAIN_SETTINGS = new Set(
     (key) => key !== 'clientSecret' && key !== 'clientPrivateKey',
   ),
 )
+
+// Keep even a mistyped flag value (for example an invalid login method)
+// so that the printed file gives the same diagnostic. A nested object or
+// list from a client app is only safe to show in a shape we recognize.
+export function plainOAuthValue(key: string, value: unknown) {
+  if (!PLAIN_SETTINGS.has(key)) return false
+  if (typeof value !== 'object') return true
+  return READERS[key](value) !== undefined
+}
 
 const WANTED: Record<string, string> = {
   clientId: 'a string',

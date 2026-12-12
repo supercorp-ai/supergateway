@@ -204,7 +204,7 @@ export function servedEntries(
 }
 
 // `--checkConfig`'s report: each entry with its path and output transport.
-function reportValid(file: string, config: Config): never {
+function reportValid(file: string, config: Config): undefined {
   const count = config.entries.length
   process.stdout.write(
     `${file} is valid: ${count} ${count === 1 ? 'server' : 'servers'}\n` +
@@ -215,7 +215,6 @@ function reportValid(file: string, config: Config): never {
         )
         .join(''),
   )
-  process.exit(0)
 }
 
 // Why several entries can't share the port as configured, if they can't.
@@ -303,16 +302,16 @@ export function invocation(
   args: string[],
   cli: Cli,
   logger: Logger,
-): Invocation {
+): Invocation | undefined {
   const resolved = resolveInvocation(args, cli, fileSources)
   // A library's flags are in no process list.
   if (givenOptions(args).has('oauthClientSecret'))
     resolved.warnings.unshift(VISIBLE_SECRET)
   for (const warning of resolved.warnings) logger.error(`Warning: ${warning}`)
   if ('error' in resolved) exitWithError(logger, resolved.error)
-  if ('print' in resolved) printAndExit(printableConfig(resolved.print))
+  if ('print' in resolved) return printAndExit(printableConfig(resolved.print))
   if ('check' in resolved)
-    reportValid(resolved.check.file, resolved.check.config)
+    return reportValid(resolved.check.file, resolved.check.config)
   return resolved.run
 }
 

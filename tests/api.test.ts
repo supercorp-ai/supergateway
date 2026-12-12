@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { createServer, connect } from 'node:net'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
+import { createInterface } from 'node:readline'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,7 +20,8 @@ import {
   type SupergatewayFlags,
   type Logger,
 } from 'supergateway'
-import { initialize, rpc } from './helpers/gateway-process.js'
+import { gatewayTimeout, initialize, rpc } from './helpers/gateway-process.js'
+import { readyTimeout } from './helpers/slow-host.js'
 import { declaredFlags, LIBRARY_FLAGS, CLI_ONLY } from '../src/flags.js'
 
 const mock = {
@@ -990,7 +992,7 @@ const onStdio = (
   child.stdout.on('data', (chunk) => (stdout += chunk))
   const exited = new Promise<{ code: number | null; signal: string | null }>(
     (resolve) =>
-      child.once('exit', (code, signal) => resolve({ code, signal })),
+      child.once('close', (code, signal) => resolve({ code, signal })),
   )
   const answer = async (id: number) => {
     for (let i = 0; i < 200; i++) {
@@ -1095,16 +1097,27 @@ test(
 
 test(
   'servers combined on stdio closed by their caller leave stdin flowing for a caller that still reads it',
-  options,
+  { timeout: gatewayTimeout(30000) },
   async (t) => {
     const gateway = onStdio(combined, { CLOSE: '1', READER: '1' })
     t.after(() => gateway.child.kill())
+    // The child imports the whole library before its first line. Give it
+    // the same startup budget as the CLI, including on loaded soak hosts.
+    const output = createInterface({
+      input: gateway.child.stderr,
+      signal: AbortSignal.timeout(readyTimeout()),
+    })
+    t.after(() => output.close())
+    const lines = output[Symbol.asyncIterator]()
     const said = async (line: string) => {
-      for (let i = 0; i < 200; i++) {
-        if (gateway.stderr().split('\n').includes(line)) return
-        await delay(25)
+      for (;;) {
+        const next = await lines.next()
+        if (next.done)
+          assert.fail(
+            `never said ${line} (exit ${gateway.child.exitCode}, signal ${gateway.child.signalCode}): ${gateway.stderr()}`,
+          )
+        if (next.value === line) return
       }
-      assert.fail(`never said ${line}: ${gateway.stderr()}`)
     }
     await said('closed')
     // Closed, and the caller's reader still gets what comes.

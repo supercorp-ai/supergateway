@@ -35,9 +35,9 @@ import {
   ProgressNotificationSchema,
 } from '@modelcontextprotocol/sdk/types.js'
 import {
+  boundPort,
   interruptGateway,
   signalledGateway,
-  unusedPort,
 } from '../tests/helpers/gateway-process.js'
 import { fullGatewayLog } from '../tests/helpers/full-gateway-log.js'
 import {
@@ -68,8 +68,10 @@ const PEER = 'node tests/helpers/soak-peer.mjs'
 const BIG = 4 * 1024 * 1024
 const CALL = { timeout: 30000 }
 
-// A gateway process on a fixed port, restartable, with a bounded log tail.
-function gateway(t: TestContext, port: number, output: string[]) {
+// Let the OS choose the first port. Restarts keep it so the original
+// clients have to reconnect at the address they were given.
+function gateway(t: TestContext, output: string[]) {
+  let port = 0
   let child: ReturnType<typeof spawn>
   let spawnedAt = 0
   let tail = ''
@@ -102,11 +104,14 @@ function gateway(t: TestContext, port: number, output: string[]) {
             errors = [...errors, line.slice(0, 500)].slice(-50)
       })
     const deadline = Date.now() + 15000
-    while (!/Listening on port/.test(tail)) {
+    while (!/Listening on port \d+\r?\n/.test(tail)) {
       assert.ok(child.exitCode === null && Date.now() < deadline, tail)
       await delay(25)
     }
-    emit({ phase: 'gateway-start', pid: child.pid, output })
+    const actual = boundPort({ output: () => tail, errors: () => '' })
+    if (port) assert.equal(actual, port)
+    port = actual
+    emit({ phase: 'gateway-start', pid: child.pid, output, port })
   }
   const stop = async () => {
     if (child.exitCode !== null || child.signalCode !== null) return
@@ -129,6 +134,7 @@ function gateway(t: TestContext, port: number, output: string[]) {
   return {
     start,
     stop,
+    port: () => port,
     restart: async () => {
       await stop()
       await start()
@@ -268,31 +274,22 @@ test(
   { timeout: (seconds + 300) * 1000 },
   async (t) => {
     assert.ok(entry, 'Select the installed artifact explicitly')
-    const ports = {
-      sse: await unusedPort(),
-      stateful: await unusedPort(),
-      stateless: await unusedPort(),
-      ws: await unusedPort(),
-    }
     const gateways = {
-      sse: gateway(t, ports.sse, ['--outputTransport', 'sse']),
-      stateful: gateway(t, ports.stateful, [
+      sse: gateway(t, ['--outputTransport', 'sse']),
+      stateful: gateway(t, [
         '--outputTransport',
         'streamableHttp',
         '--stateful',
       ]),
-      stateless: gateway(t, ports.stateless, [
-        '--outputTransport',
-        'streamableHttp',
-      ]),
-      ws: gateway(t, ports.ws, ['--outputTransport', 'ws']),
+      stateless: gateway(t, ['--outputTransport', 'streamableHttp']),
+      ws: gateway(t, ['--outputTransport', 'ws']),
     }
     for (const g of Object.values(gateways)) await g.start()
     const url = {
-      sse: `http://127.0.0.1:${ports.sse}/sse`,
-      stateful: `http://127.0.0.1:${ports.stateful}/mcp`,
-      stateless: `http://127.0.0.1:${ports.stateless}/mcp`,
-      ws: `ws://127.0.0.1:${ports.ws}/message`,
+      sse: `http://127.0.0.1:${gateways.sse.port()}/sse`,
+      stateful: `http://127.0.0.1:${gateways.stateful.port()}/mcp`,
+      stateless: `http://127.0.0.1:${gateways.stateless.port()}/mcp`,
+      ws: `ws://127.0.0.1:${gateways.ws.port()}/message`,
     }
 
     // The two bridges stay connected for the whole run, with their heap capped

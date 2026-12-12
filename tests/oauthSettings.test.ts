@@ -769,3 +769,48 @@ test('client-owned OAuth fields named like object methods are ordinary unknown f
     'Ignored oauth.constructor: it is not a supergateway setting',
   ])
 })
+
+test('client-only values never enable sign-in on a shared file', () => {
+  for (const oauth of [
+    null,
+    'secret',
+    ['client'],
+    1,
+    { client_id: 'other' },
+    { constructor: 'desktop' },
+  ]) {
+    const { config } = loaded({
+      outputTransport: 'streamableHttp',
+      oauth,
+      mcpServers: { a: remote, b: { ...remote, oauth } },
+    })
+    assert.equal(config.oauth, undefined)
+    for (const entry of config.entries) {
+      assert.equal(entry.oauth, undefined)
+      assert.equal(cliForEntry(config, entry, [], []).oauth, undefined)
+    }
+  }
+  const { config } = loaded({
+    outputTransport: 'streamableHttp',
+    mcpServers: {
+      empty: { ...remote, oauth: {} },
+      on: { ...remote, oauth: true },
+      mixed: { ...remote, oauth: { client_id: 'old', scopes: 'read' } },
+      invalid: { ...remote, oauth: { loginMethod: 'bad' } },
+      reserved: { ...remote, oauth: { dpop: true } },
+    },
+  })
+  const [empty, on, mixed, invalid, reserved] = config.entries
+  assert.deepEqual(empty.oauth, { settings: {}, problems: [] })
+  assert.deepEqual(on.oauth, empty.oauth)
+  assert.deepEqual(mixed.oauth?.settings, { scopes: 'read' })
+  assert.match(invalid.oauth!.problems[0], /loginMethod/)
+  assert.match(reserved.oauth!.problems[0], /dpop/)
+  const inherited = loaded({
+    oauth: { scopes: 'top' },
+    mcpServers: { a: { ...remote, oauth: { client_id: 'other' } } },
+  })
+  assert.deepEqual(inherited.config.entries[0].oauth?.settings, {
+    scopes: 'top',
+  })
+})

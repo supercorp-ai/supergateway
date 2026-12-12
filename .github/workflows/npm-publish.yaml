@@ -75,8 +75,17 @@ jobs:
           cp .release/manifest.json "$RUNNER_TEMP/local-manifest.json"
           npm view supergateway dist-tags --json > "$RUNNER_TEMP/tags-before.json"
 
+      - name: Compare stable with the published candidate
+        if: inputs.channel == 'latest'
+        run: |
+          rc=$(jq -er '.next' "$RUNNER_TEMP/tags-before.json")
+          [[ "$rc" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]
+          dir=$(mktemp -d)
+          npm pack "supergateway@$rc" --ignore-scripts --prefer-online --pack-destination "$dir"
+          node scripts/compare-candidate.mjs "$dir/supergateway-$rc.tgz" .release/supergateway.tgz "$dir"
+
       - name: Publish through npm trusted publishing
-        run: npm publish --tag "$CHANNEL"
+        run: npm publish .release/supergateway.tgz --tag "$CHANNEL"
 
       - name: Wait for npm registry processing and verify the download
         run: node scripts/wait-for-npm-publication.mjs

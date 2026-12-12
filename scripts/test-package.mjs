@@ -194,6 +194,28 @@ try {
     .find(existsSync)
   assert.ok(entry, 'npx installed the candidate CLI')
   const installedRoot = resolve(entry, '../..')
+  // Capture the actual consumer tree, including nested versions. Only names
+  // and versions go into the job log, never registry URLs or local paths.
+  const versions = {}
+  function record(directory, prefix = '') {
+    for (const name of readdirSync(directory).sort()) {
+      if (name.startsWith('.')) continue
+      const root = join(directory, name)
+      const key = prefix + name
+      if (name.startsWith('@')) {
+        record(root, key + '/')
+        continue
+      }
+      versions[key] = JSON.parse(
+        readFileSync(join(root, 'package.json'), 'utf8'),
+      ).version
+      const nested = join(root, 'node_modules')
+      if (existsSync(nested)) record(nested, key + '/node_modules/')
+    }
+  }
+  record(dirname(installedRoot))
+  assert.equal(versions.supergateway, pkg.version)
+  console.log('Fresh npx dependency versions', JSON.stringify(versions))
   for (const name of [
     'typescript',
     'ts-node',

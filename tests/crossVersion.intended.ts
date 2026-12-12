@@ -81,12 +81,25 @@ const emptyAnswers: Record<string, Intended> = {
   'stateful: DELETE the session': emptyAnswer(200, stateful),
 }
 
+const anonymousWarning = {
+  warnings: {
+    was: 0,
+    now: 1,
+    why: '#434 suggests how to sign in once for a server requesting a token.',
+  },
+}
+
 export const intended: Record<
   string,
   Record<string, Record<string, Intended>>
 > = {
   '4.4.0': {
     mixed: {
+      unlistedProxy: {
+        was: 200,
+        now: 403,
+        why: '#408 checks opaque origins on loopback. A proxy listed in cors continues to work.',
+      },
       port: {
         was: 'zero',
         now: 'bound',
@@ -98,13 +111,9 @@ export const intended: Record<
         why: '#421 exposes the listener address and routes in JSON logs.',
       },
     },
-    denials: {
-      warnings: {
-        was: 0,
-        now: 1,
-        why: '#434 suggests how to sign in once for a server requesting a token.',
-      },
-    },
+    denials: anonymousWarning,
+    clientRoot: anonymousWarning,
+    clientEntry: anonymousWarning,
     'new flags': {
       oauth: {
         was: undefined,

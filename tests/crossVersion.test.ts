@@ -958,7 +958,13 @@ if (chosen('4.4.0')) {
   // The same comparison also installs an OAuth-capable writer to check
   // upgrades and rollback.
   const prior = () => entryOf('4.4.0')
-  for (const group of ['denials', 'fixedDenials', 'reconnect'] as const)
+  for (const group of [
+    'denials',
+    'clientRoot',
+    'clientEntry',
+    'fixedDenials',
+    'reconnect',
+  ] as const)
     test('CLI upgrade: ' + group, { ...options, skip }, async (t) => {
       const { exercise } = await import('./helpers/upgrade-bridge.js')
       compare(

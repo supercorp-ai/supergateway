@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.5.0-rc.3
+
+Upgrading from rc.2. Existing CLI defaults stay the same.
+
+- **Shared config files.** An `oauth` value containing only unfamiliar client fields no longer starts a login when an optional tool requires a token. Public calls can continue. An empty object, `true` or gateway settings still enable sign-in. A fixed Authorization header or `oauth2Bearer` keeps the server's original response on a denial. Unrecognized credential shapes stay hidden in `--printConfig` (#452, #453).
+- **Wrappers and pipes.** Option names after `--` stay positional. Piped `--printConfig` and `--checkConfig` reports finish writing before the CLI exits (#452, #453).
+
 ## 4.5.0-rc.2
 
 Upgrading from 4.5.0-rc.1: signing in to remote servers with OAuth, and requiring a sign-in from clients. Nothing changes unless a config file has `oauth` or `jwt`, or a new flag is given, except one stderr line when a remote server answers `401`. No defaults change.

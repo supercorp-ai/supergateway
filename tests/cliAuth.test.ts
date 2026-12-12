@@ -429,7 +429,7 @@ test('the command line warns that --oauthClientSecret is in the process list; a 
         let stdout = ''
         child.stderr.on('data', (chunk) => (stderr += chunk))
         child.stdout.on('data', (chunk) => (stdout += chunk))
-        child.on('exit', (code) => resolve({ code, stderr, stdout }))
+        child.on('close', (code) => resolve({ code, stderr, stdout }))
       },
     )
   const flag = await run([

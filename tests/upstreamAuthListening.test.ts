@@ -290,6 +290,10 @@ for (const stateful of [false, true])
       )
       assert.equal(now.state, 'authorized')
       assert.ok(Date.parse(now.expiresAt!) > Date.now())
+      // A 202 acknowledges the client's notification before the upstream
+      // receives it. An echo can overtake it. Revoking the token early can
+      // make initialized a third denied message.
+      if (stateful) await setup.mcp.initialized
       // The server stops taking the token, and refreshing fails for now: a
       // call is told, in the same session, and (stateful: a stateless
       // gateway keeps clients' notifications) a notification is not sent.
@@ -297,13 +301,23 @@ for (const stateful of [false, true])
       setup.as.options.tokenFailures = [
         { status: 500, body: { error: 'server_error' } },
       ]
+      const dropped = () =>
+        setup.lines.filter((line) => line.includes('not sent to the upstream:'))
+      const expectDrops = async (count: number) => {
+        for (let i = 0; i < 500 && dropped().length < count; i++)
+          await delay(10)
+        assert.equal(dropped().length, count, dropped().join('\n'))
+      }
+      if (stateful) assert.deepEqual(dropped(), [])
       await rpc(
         url,
         { jsonrpc: '2.0', method: 'notifications/roots/list_changed' },
         session,
       )
+      if (stateful) await expectDrops(1)
       // An answer to a server's request is dropped the same way.
       await rpc(url, { jsonrpc: '2.0', id: 'asked', result: {} }, session)
+      if (stateful) await expectDrops(2)
       const after = await rpc(
         url,
         {
@@ -319,11 +333,7 @@ for (const stateful of [false, true])
         errorOf(after.messages[0]).data.supergateway.reason,
         'loginFailed',
       )
-      if (stateful)
-        assert.equal(
-          setup.lines.join('\n').match(/not sent to the upstream:/g)?.length,
-          2,
-        )
+      if (stateful) assert.equal(dropped().length, 2)
     },
   )
 

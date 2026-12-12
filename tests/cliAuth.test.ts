@@ -522,6 +522,7 @@ test('wrapper arguments after -- never enable gateway options', () => {
       name.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()) +
       '=old-wrapper',
   ])
+  assert.deepEqual([...givenOptions(['--', ...tail])], [])
   const args = [...listening, '--', ...tail]
   assert.deepEqual([...givenOptions(args)], [...givenOptions(listening)])
   assert.ok('run' in resolve(args))

@@ -780,6 +780,7 @@ test('client-only values never enable sign-in on a shared file', () => {
     { constructor: 'desktop' },
   ]) {
     const { config } = loaded({
+      outputTransport: 'streamableHttp',
       oauth,
       mcpServers: { a: remote, b: { ...remote, oauth } },
     })
@@ -790,6 +791,7 @@ test('client-only values never enable sign-in on a shared file', () => {
     }
   }
   const { config } = loaded({
+    outputTransport: 'streamableHttp',
     mcpServers: {
       empty: { ...remote, oauth: {} },
       on: { ...remote, oauth: true },

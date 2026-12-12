@@ -320,19 +320,23 @@ test('a request told before the address is known says where to look', async (t) 
 test('a fixed header keeps a tool refusal intact even with client-owned oauth settings', async (t) => {
   const headers = { aUtHoRiZaTiOn: 'Bearer kept' }
   const setup = await setUp(t, { headers, signIn: false })
+  // Check explicit login first. A missing conflict check must fail here
+  // without starting a device flow and waiting for a user.
+  await assert.rejects(
+    setup.auth.loginNow({
+      method: 'device',
+      onPrompt: () => {},
+      send: async () => {
+        throw new Error('unexpected discovery with fixed credentials')
+      },
+    }),
+    /"oauth" and an Authorization header .* both set for remote/,
+  )
   const refusal = await setup.fetch(setup.as.resource, { headers })
   assert.equal(refusal.status, 401)
   assert.equal(await refusal.text(), 'no')
   assert.deepEqual(setup.seen, ['Bearer kept'])
   assert.deepEqual(setup.opened, [])
-  await assert.rejects(
-    setup.auth.loginNow({
-      method: 'device',
-      onPrompt: () => {},
-      send: setup.fetch,
-    }),
-    /"oauth" and an Authorization header .* both set for remote/,
-  )
   assert.equal(setup.as.requests.length, 0)
 })
 

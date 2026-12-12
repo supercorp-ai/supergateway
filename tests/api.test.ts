@@ -2,7 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createServer, connect } from 'node:net'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import { promisify } from 'node:util'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -482,7 +483,7 @@ test('without a logger, nothing is logged anywhere', options, async () => {
   let written = ''
   child.stdout.on('data', (chunk) => (written += chunk))
   child.stderr.on('data', (chunk) => (written += chunk))
-  const code = await new Promise((resolve) => child.once('exit', resolve))
+  const code = await new Promise((resolve) => child.once('close', resolve))
   assert.equal(code, 0)
   assert.equal(written, '')
 })
@@ -581,19 +582,22 @@ test('--jwtIssuer and --jwtAudience take a list, as the command line takes them 
     audience: ['x', 'y'],
   })
   // The command line, each repeated: the same config.
-  const printed = spawn(
+  // The process may exit before the last bytes reach the reader. execFile
+  // waits for both pipes and reports a nonzero exit with its diagnostics.
+  const { stdout } = await promisify(execFile)(
     process.execPath,
     [
-      'dist/index.js',
+      process.env.SUPERGATEWAY_TEST_ENTRY ?? 'dist/index.js',
       ...Object.entries(base).flatMap(([name, value]) => [`--${name}`, value]),
       ...issuers.flatMap((issuer) => ['--jwtIssuer', issuer]),
-      ...['--jwtAudience', 'x', '--jwtAudience', 'y', '--printConfig'],
+      '--jwtAudience',
+      'x',
+      '--jwtAudience',
+      'y',
+      '--printConfig',
     ],
-    { stdio: ['ignore', 'pipe', 'pipe'] },
+    { timeout: 30000 },
   )
-  let stdout = ''
-  printed.stdout.on('data', (chunk) => (stdout += chunk))
-  await new Promise((resolve) => printed.on('exit', resolve))
   assert.deepEqual(JSON.parse(stdout), listed)
   // A list of one is that one value, as one given once is.
   const one = { issuer: issuers[0], audience: 'x' }
@@ -1332,7 +1336,7 @@ test('the deep imports dependents use stay where they are', async () => {
       ])
       let out = ''
       cli.stdout.on('data', (chunk) => (out += chunk))
-      cli.once('error', reject).once('exit', () => resolve({ stdout: out }))
+      cli.once('error', reject).once('close', () => resolve({ stdout: out }))
     },
   )
   assert.match(stdout, /^\d+\.\d+\.\d+/)

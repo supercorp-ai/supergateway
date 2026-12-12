@@ -85,6 +85,20 @@ export const intended: Record<
   string,
   Record<string, Record<string, Intended>>
 > = {
+  '4.4.0': {
+    'shared OAuth settings': {
+      oauth: {
+        was: undefined,
+        now: { clientId: 'client', clientSecret: '<redacted>' },
+        why: '#434 reads the shared oauth block and prints it with secrets hidden.',
+      },
+      warning: {
+        was: '[supergateway] Warning: Ignored mcpServers.remote.oauth: it is a setting for the client app, not the gateway\n',
+        now: '',
+        why: '#434 uses the settings for upstream sign-in, so the warning no longer applies.',
+      },
+    },
+  },
   '4.1.0': {
     'command line': {
       ...listenerWarnings,

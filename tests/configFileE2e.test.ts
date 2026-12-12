@@ -1156,3 +1156,30 @@ test(
     )
   },
 )
+
+for (const flag of ['--printConfig', '--checkConfig']) {
+  test(
+    flag + ' finishes a report larger than a pipe before exiting',
+    options,
+    async (t) => {
+      const path = '/' + 'x'.repeat(512 * 1024)
+      const file = writeConfig(t, {
+        mcpServers: { tools: { command: 'node', path } },
+      })
+      const result = await outcome(launchGateway(t, ['--config', file, flag]))
+      assert.equal(result.code, 0)
+      assert.ok(
+        result.stdout.length > path.length,
+        'incomplete report of ' + result.stdout.length + ' characters',
+      )
+      if (flag === '--printConfig') {
+        assert.equal(JSON.parse(result.stdout).mcpServers.tools.path, path)
+      } else {
+        assert.equal(
+          result.stdout,
+          file + ' is valid: 1 server\n  ' + path + '  tools (sse)\n',
+        )
+      }
+    },
+  )
+}

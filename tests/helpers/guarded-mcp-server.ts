@@ -18,6 +18,8 @@ export interface GuardedMcpServer {
   refused: number
   /** Initialize requests let through, over Streamable HTTP. */
   initializes: number
+  /** The upstream accepted the first initialized notification over HTTP. */
+  initialized: Promise<void>
   /** Who each `server/discover` let through at /modern was from. */
   discovers: string[]
   close(): Promise<void>
@@ -47,7 +49,11 @@ export async function startGuardedMcp(
   whoami: (token: string | undefined) => string | undefined = () => undefined,
 ): Promise<GuardedMcpServer> {
   const sse = new Map<string, SSEServerTransport>()
+  let initialized!: () => void
   const state: GuardedMcpServer = {
+    initialized: new Promise<void>((ready) => {
+      initialized = ready
+    }),
     origin: '',
     refused: 0,
     initializes: 0,
@@ -71,8 +77,9 @@ export async function startGuardedMcp(
         res.on('close', () => void transport.close())
         await tools(whoami(token) ?? 'nobody').connect(transport)
         const body = await bodyOf(req)
-        if ((body as { method?: string } | undefined)?.method === 'initialize')
-          state.initializes++
+        const method = (body as { method?: string } | undefined)?.method
+        if (method === 'initialize') state.initializes++
+        if (method === 'notifications/initialized') initialized()
         return transport.handleRequest(req, res, body)
       }
       if (url.pathname === '/modern') {

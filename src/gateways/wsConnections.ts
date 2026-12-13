@@ -1,5 +1,5 @@
 import { ConnectionChild } from '../lib/connectionChild.js'
-import { forClient } from '../lib/hooks.js'
+import { forClient, ownerOf } from '../lib/hooks.js'
 import type { WebSocketServerTransport } from '../server/websocket.js'
 import { type ServerSource, startServer } from '../lib/serverSource.js'
 import { localSupply, type Admission } from '../lib/processSupply.js'
@@ -109,6 +109,7 @@ export class WsConnections {
       this.handoff,
       this.logger,
       `Client ${clientId}`,
+      ownerOf(request),
     )
     this.connections.set(clientId, connection)
     this.expiries.set(

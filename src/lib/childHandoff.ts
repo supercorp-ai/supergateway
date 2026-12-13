@@ -26,6 +26,14 @@ export const canonical = (value: unknown): string =>
       : inner,
   )
 
+// Where a parked child is found: by the initialize it was sent, and by
+// whom it was sent for (hooks.ts ownerOf). A child holds what was given for
+// its client (with `jwt`, its user's upstream grant), so only a client of
+// the same owner may take it over. Without `jwt` or the serverProcess hook,
+// every client has the same owner, and only the initialize counts.
+const parkedKey = (ownerKey: string, params: unknown) =>
+  canonical([ownerKey, params])
+
 // The owner of a child taken over by another client: the child's answer to the
 // initialize it received carries the new client's request id.
 const renumbered = (
@@ -74,8 +82,8 @@ const unusedOwner = (logger: Logger, label: string): ChildOwner => ({
  * first message is an identical initialize takes it over, and receives the
  * answer as its own. That child has received one message, the same one the new
  * client sent, and the gateway gives a child nothing else from its client (no
- * headers, no environment), so it is indistinguishable from one started for the
- * new client. No child is started that would not have been, and none earlier:
+ * headers, no environment) beyond what every client of the same owner gets,
+ * so it is indistinguishable from one started for the new client. No child is started that would not have been, and none earlier:
  * the only difference is that an abandoned child lives up to the window
  * longer. One that nobody takes is stopped as before.
  */
@@ -95,14 +103,20 @@ export class ChildHandoff {
 
   /**
    * End a client's hold on its child: park it if it can be handed on, stop it
-   * otherwise. `onlyInitialize` says the client sent nothing but initialize.
+   * otherwise. `onlyInitialize` says the client sent nothing but initialize;
+   * `ownerKey` is whom the client is (hooks.ts ownerOf).
    */
-  release(link: ChildLink, onlyInitialize: boolean, label: string) {
+  release(
+    link: ChildLink,
+    onlyInitialize: boolean,
+    label: string,
+    ownerKey = '',
+  ) {
     if (!this.enabled || !onlyInitialize || !link.initializing) {
       void link.stop()
       return
     }
-    const key = canonical(link.initialize!.params)
+    const key = parkedKey(ownerKey, link.initialize!.params)
     const waiting: WaitingChild = new WaitingChild(
       link,
       label,
@@ -118,17 +132,19 @@ export class ChildHandoff {
   }
 
   /**
-   * The waiting child for this initialize, if there is one. The caller becomes
-   * its owner: everything the child said while waiting is replayed to it, and
-   * the answer to the original initialize carries the caller's request id.
+   * The waiting child for this initialize and owner (`ownerKey`, as
+   * `release` was given), if there is one. The caller becomes its owner:
+   * everything the child said while waiting is replayed to it, and the
+   * answer to the original initialize carries the caller's request id.
    */
   adopt(
     message: JSONRPCMessage,
     owner: ChildOwner,
     label: string,
+    ownerKey = '',
   ): ChildLink | undefined {
     if (!isHandshake(message)) return
-    const waiting = this.parked.get(canonical(message.params))?.[0]
+    const waiting = this.parked.get(parkedKey(ownerKey, message.params))?.[0]
     if (!waiting) return
     waiting.settle()
     const { link } = waiting

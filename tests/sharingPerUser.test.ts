@@ -471,14 +471,15 @@ test('all: a client whose version has no process to be had is told why', async (
   assert.match(other.events[0], /every server process is busy/)
   assert.deepEqual(other.events.slice(1), ['exit'])
   assert.deepEqual(other.kinds, ['process'])
-  // It is off the process it was let in to, which still serves the first.
+  // It is off the process it was let in to, which still serves the first:
+  // a call it sends after goes nowhere, and the first's, sent after it to
+  // the same process, is answered.
   other.peer.write({
     jsonrpc: '2.0',
     id: 2,
     method: 'tools/call',
     params: { name: 'ping', arguments: {} },
   })
-  other.peer.end()
   first.peer.write({
     jsonrpc: '2.0',
     id: 2,
@@ -489,7 +490,9 @@ test('all: a client whose version has no process to be had is told why', async (
     (await first.answer(2)).result.content[0].text,
     pidOf(await first.answer(1)),
   )
+  await delay(50)
   assert.equal(other.received.length, 0)
+  other.peer.end()
   await first.peer.stop()
 })
 

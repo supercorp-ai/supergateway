@@ -12,9 +12,7 @@ const NUMBERS = ['oauthCallbackPort']
 export const LOGIN_OPTIONS = {
   string: [
     'config',
-    'oauthDir',
     'user',
-    'principal',
     ...Object.keys(OAUTH_FLAGS).filter((flag) => !NUMBERS.includes(flag)),
   ],
   number: NUMBERS,

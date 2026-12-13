@@ -33,7 +33,7 @@ export class OwnedStdioTransport implements Transport {
     private readonly command: ChildCommand,
     private readonly owner: OwnedChildProcesses,
     private readonly logger: Logger,
-    private readonly processes: ProcessOptions = {},
+    processes: ProcessOptions = {},
   ) {
     const { processStartTimeout } = processes
     this.starting = startWatch(processStartTimeout, () => {
@@ -48,7 +48,7 @@ export class OwnedStdioTransport implements Transport {
   async start(): Promise<void> {
     const child = spawnCommand(spawn, this.command, this.owner.spawnOptions)
     this.child = child
-    this.stop = this.owner.own(child, this.processes.processStopTimeout)
+    this.stop = this.owner.own(child)
     this.watch(child)
     child.stderr.on('data', (chunk: Buffer) => {
       this.logger.error('Child stderr:', chunk.toString('utf8'))

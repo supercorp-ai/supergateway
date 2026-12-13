@@ -652,7 +652,7 @@ test('errors about a secret flag never repeat its value', async () => {
 })
 
 test(
-  'a stateful 2026-07-28 request refused past the cap leaves the caller running',
+  'a stateful 2026-07-28 request given up while it waits past the cap leaves the caller running',
   options,
   async (t) => {
     const uncaught: unknown[] = []
@@ -680,7 +680,6 @@ test(
               outputTransport: 'streamableHttp',
               stateful: true,
               maxProcesses: 1,
-              maxQueuedRequests: 0,
             },
           },
         },
@@ -723,10 +722,17 @@ test(
       i++
     )
       await delay(25)
-    const refused = await modern(2, 'ping')
-    assert.equal(refused.status, 503)
-    await refused.text()
-    // Answered once, and nothing else tried to answer it again.
+    // Another waits for it, and its client leaves while it waits.
+    const leaving = new AbortController()
+    const waiting = modern(2, 'ping', leaving.signal).catch(() => undefined)
+    const queued = () => gateway.status().servers[0].processes.queued
+    for (let i = 0; i < 200 && queued() < 1; i++) await delay(25)
+    assert.equal(queued(), 1)
+    leaving.abort()
+    assert.equal(await waiting, undefined)
+    for (let i = 0; i < 200 && queued() > 0; i++) await delay(25)
+    assert.equal(queued(), 0)
+    // Dropped, and nothing tried to answer it.
     await new Promise((resolve) => setImmediate(resolve))
     assert.deepEqual(uncaught, [])
   },

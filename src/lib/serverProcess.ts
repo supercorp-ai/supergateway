@@ -32,7 +32,7 @@ export class ServerProcess implements PoolProcess {
     this.owner = owner
     const child = spawnCommand(spawn, command, children.spawnOptions)
     this.child = child
-    this.stopIt = children.own(child, processes.processStopTimeout)
+    this.stopIt = children.own(child)
     const { processStartTimeout } = processes
     this.starting = startWatch(processStartTimeout, () => {
       this.owner.failure(
@@ -70,10 +70,6 @@ export class ServerProcess implements PoolProcess {
     child.stderr.on('data', (chunk: Buffer) =>
       this.owner.stderr(chunk.toString('utf8')),
     )
-  }
-
-  get pid() {
-    return this.child.pid
   }
 
   get gone() {

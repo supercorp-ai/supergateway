@@ -43,9 +43,15 @@ const server = (dir: string, extra: object = {}) => ({
   ...extra,
 })
 
-const post = async (url: string, body: unknown, headers = {}) => {
+const post = async (
+  url: string,
+  body: unknown,
+  headers = {},
+  signal?: AbortSignal,
+) => {
   const response = await fetch(url, {
     method: 'POST',
+    signal,
     headers: {
       'content-type': 'application/json',
       accept: 'application/json, text/event-stream',
@@ -56,7 +62,7 @@ const post = async (url: string, body: unknown, headers = {}) => {
   return { response, text: await response.text() }
 }
 
-const modern = (url: string, id: number, name = 'ping') =>
+const modern = (url: string, id: number, name = 'ping', signal?: AbortSignal) =>
   post(
     url,
     {
@@ -78,6 +84,7 @@ const modern = (url: string, id: number, name = 'ping') =>
       'mcp-method': 'tools/call',
       'mcp-name': name,
     },
+    signal,
   )
 
 test(
@@ -133,14 +140,13 @@ test(
 )
 
 test(
-  '2026-07-28: past the cap and the queue, a request is refused with 503',
+  '2026-07-28: past the cap a request waits, and one whose client leaves is dropped',
   options,
   async (t) => {
     const { base, launched } = await gateway(t, {
       s: server(pidDirectory(t), {
         outputTransport: 'streamableHttp',
         maxProcesses: 1,
-        maxQueuedRequests: 0,
       }),
     })
     const abort = new AbortController()
@@ -172,11 +178,15 @@ test(
       }),
     }).catch(() => {})
     await new Promise((r) => setTimeout(r, 500))
-    const { response, text } = await modern(`${base}/s/mcp`, 2)
-    assert.equal(response.status, 503)
-    assert.ok(response.headers.get('retry-after'))
-    assert.match(text, /every server process is busy and 0 requests/)
-    // Refused and nothing more: the gateway goes on, and once the first
+    // Another waits for it, and its client leaves while it waits.
+    const leaving = new AbortController()
+    const waiting = modern(`${base}/s/mcp`, 2, 'ping', leaving.signal).catch(
+      () => undefined,
+    )
+    await new Promise((r) => setTimeout(r, 300))
+    leaving.abort()
+    assert.equal(await waiting, undefined)
+    // Dropped and nothing more: the gateway goes on, and once the first
     // request has left, serves the next.
     abort.abort()
     let next: Awaited<ReturnType<typeof modern>> | undefined

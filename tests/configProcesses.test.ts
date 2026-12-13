@@ -46,18 +46,11 @@ test('each setting is read and checked as its kind', () => {
       'apiKey',
       '"apiKey" is reserved for a later release. Use "none", "sequential" or "all"',
     ],
-    ['processRestart', 'always', 'Expected one of "onFailure", "never"'],
     ['maxProcesses', 0, 'Expected a whole number of at least 1'],
     ['minProcesses', -1, 'Expected a whole number of at least 0'],
     ['processIdleTimeout', 0, 'Expected a whole number of at least 1'],
-    ['processMaxRequests', 1.5, 'Expected a whole number of at least 1'],
-    ['processMaxAge', '1', 'Expected a whole number of at least 1'],
-    ['processMaxMemory', 0, 'Expected a whole number of at least 1'],
     ['processStartTimeout', 0, 'Expected a whole number of at least 1'],
-    ['processStopTimeout', -1, 'Expected a whole number of at least 0'],
     ['maxSessions', 0, 'Expected a whole number of at least 1'],
-    ['maxQueuedRequests', -1, 'Expected a whole number of at least 0'],
-    ['queueTimeout', 0, 'Expected a whole number of at least 1'],
     ['requestTimeout', 0, 'Expected a whole number of at least 1'],
   ] as const)
     assert.equal(
@@ -92,12 +85,7 @@ test('a local server gets its process settings, a remote one has none to get', (
     maxProcesses: 4,
     minProcesses: 1,
     processIdleTimeout: 60000,
-    processMaxRequests: 100,
-    processMaxAge: 3600000,
-    processMaxMemory: 512,
-    processRestart: 'onFailure',
     processStartTimeout: 20000,
-    processStopTimeout: 2000,
   }
   assert.deepEqual(
     run(configOf({ a: { ...http, ...settings } })).processes,
@@ -122,7 +110,7 @@ test("a combined server's settings are its own, then its entry's, then the top l
       a: {
         outputTransport: 'streamableHttp',
         processSharing: 'all',
-        processStopTimeout: 1000,
+        minProcesses: 1,
         mcpServers: {
           own: { ...local, processSharing: 'sequential', maxProcesses: 3 },
           inherits: local,
@@ -136,13 +124,13 @@ test("a combined server's settings are its own, then its entry's, then the top l
   assert.deepEqual(members[0].processes, {
     processSharing: 'sequential',
     maxProcesses: 3,
+    minProcesses: 1,
     processStartTimeout: 9000,
-    processStopTimeout: 1000,
   })
   assert.deepEqual(members[1].processes, {
     processSharing: 'all',
+    minProcesses: 1,
     processStartTimeout: 9000,
-    processStopTimeout: 1000,
   })
   assert.equal('processes' in members[2], false)
   // --printConfig shows a combined server's own settings where they are.
@@ -180,19 +168,14 @@ test("an entry's own process settings are its options, printed after its server"
 test('the URL limits reach the entry, its own or the top level', () => {
   const config = configOf(
     {
-      a: { ...http, stateful: true, maxProcesses: 2, maxQueuedRequests: 5 },
+      a: { ...http, stateful: true, maxProcesses: 2 },
       b: { ...sse, maxSessions: 3 },
     },
-    { requestTimeout: 30000, queueTimeout: 1000 },
+    { requestTimeout: 30000 },
   )
-  assert.deepEqual(run(config).limits, {
-    maxQueuedRequests: 5,
-    queueTimeout: 1000,
-    requestTimeout: 30000,
-  })
+  assert.deepEqual(run(config).limits, { requestTimeout: 30000 })
   assert.deepEqual(run(config, 'b').limits, {
     maxSessions: 3,
-    queueTimeout: 1000,
     requestTimeout: 30000,
   })
 })
@@ -258,7 +241,7 @@ test('keeping processes ready needs processes that are kept', () => {
   )
 })
 
-test('idle, request and age limits apply only where processes outlive a client', () => {
+test('an idle limit applies only where processes outlive a client', () => {
   doesNotApply(
     { a: { ...sse, processSharing: 'all', processIdleTimeout: 5 } },
     'processIdleTimeout',
@@ -267,58 +250,43 @@ test('idle, request and age limits apply only where processes outlive a client',
   configOf({
     a: { ...sse, processSharing: 'sequential', processIdleTimeout: 5 },
   })
-  for (const key of ['processMaxRequests', 'processMaxAge']) {
-    doesNotApply(
-      { a: { ...sse, [key]: 5 } },
-      key,
-      'with "processSharing": "none" a process serves one client and stops; use "sequential" or "all"',
-    )
-    configOf({ a: { ...sse, processSharing: 'all', [key]: 5 } })
-  }
   // These apply in every mode.
-  for (const key of [
-    'maxProcesses',
-    'processMaxMemory',
-    'processStartTimeout',
-    'processStopTimeout',
-  ])
+  for (const key of ['maxProcesses', 'processStartTimeout'])
     configOf({ a: { ...sse, [key]: 5 } })
 })
 
-test('a restart policy needs a process that is kept running', () => {
-  const reason =
-    'only a process that is kept running is restarted: "processSharing": "all", or "sequential" with "minProcesses"'
-  configOf({ a: { ...sse, processSharing: 'all', processRestart: 'never' } })
-  configOf({
-    a: {
-      ...sse,
-      processSharing: 'sequential',
-      minProcesses: 1,
-      processRestart: 'never',
-    },
-  })
-  doesNotApply(
-    { a: { ...sse, processSharing: 'sequential', processRestart: 'never' } },
+test('the process tuning keys of the 4.5.0 release candidates are unknown keys', () => {
+  for (const key of [
+    'processMaxMemory',
     'processRestart',
-    reason,
-  )
-  doesNotApply(
-    {
-      a: {
-        ...sse,
-        processSharing: 'sequential',
-        minProcesses: 0,
-        processRestart: 'never',
-      },
-    },
-    'processRestart',
-    reason,
-  )
-  doesNotApply(
-    { a: { ...sse, processRestart: 'never' } },
-    'processRestart',
-    reason,
-  )
+    'processMaxRequests',
+    'processMaxAge',
+    'maxQueuedRequests',
+    'queueTimeout',
+    'processStopTimeout',
+  ]) {
+    // On an entry, at the top level, and on a combined server, as any key
+    // the gateway does not know.
+    assert.match(
+      errorOf({ a: { ...http, maxProcesses: 1, [key]: 1 } }),
+      new RegExp(`^mcpServers\\.a\\.${key}: Unknown key "${key}"\\.`),
+    )
+    assert.match(
+      errorOf({ a: { ...http, maxProcesses: 1 } }, { [key]: 1 }),
+      new RegExp(`^${key}: Unknown key "${key}"\\.`),
+    )
+    assert.match(
+      errorOf({
+        a: {
+          outputTransport: 'streamableHttp',
+          mcpServers: { m: { ...local, [key]: 1 } },
+        },
+      }),
+      new RegExp(
+        `^mcpServers\\.a\\.mcpServers\\.m\\.${key}: Unknown key "${key}"\\.`,
+      ),
+    )
+  }
 })
 
 test('a session limit needs sessions', () => {
@@ -336,36 +304,8 @@ test('a session limit needs sessions', () => {
   )
 })
 
-test('a queue needs Streamable HTTP and a process limit to wait for', () => {
-  for (const key of ['maxQueuedRequests', 'queueTimeout']) {
-    doesNotApply(
-      { a: { ...sse, maxProcesses: 2, [key]: 1 } },
-      key,
-      'only Streamable HTTP requests wait for a process; a new SSE or WebSocket session past "maxProcesses" is refused',
-    )
-    doesNotApply(
-      { a: { ...http, [key]: 1 } },
-      key,
-      'requests wait only when "maxProcesses" limits the processes',
-    )
-    configOf({ a: { ...http, maxProcesses: 2, [key]: 1 } })
-  }
-  // A combined entry waits for its servers' processes: one with a limit
-  // is enough, and a remote one has none.
-  const combined = (members: unknown) => ({
-    a: {
-      outputTransport: 'streamableHttp',
-      maxQueuedRequests: 1,
-      mcpServers: members,
-    },
-  })
-  configOf(combined({ far: remote, near: { ...local, maxProcesses: 1 } }))
-  doesNotApply(
-    combined({ far: remote, near: local }),
-    'maxQueuedRequests',
-    'requests wait only when "maxProcesses" limits the processes',
-  )
-  // A request timeout applies wherever requests are served.
+test('a request timeout applies wherever requests are served', () => {
+  configOf({ a: { ...http, requestTimeout: 1 } })
   configOf({ a: { ...sse, requestTimeout: 1 } })
   configOf({ a: { ...remote, outputTransport: 'sse', requestTimeout: 1 } })
 })

@@ -20,7 +20,6 @@ import {
   type Reservation,
   type Slot,
 } from './processPool.js'
-import { memoryOf } from './processMemory.js'
 import { probeServer, type Health } from './serverHealth.js'
 import { SharedProcess, knownVersion } from './sharedProcess.js'
 import { SharedModernChild, SharedModernProcess } from './sharedModern.js'
@@ -33,10 +32,6 @@ export type Era = 'legacy' | 'modern'
 export type Admission =
   | { reservation: Reservation<ServerProcess>; lease?: undefined }
   | { lease: Lease<ServerProcess>; reservation?: undefined }
-
-// How long a request waits for a process past the cap, unless
-// `queueTimeout` says otherwise.
-export const QUEUE_TIMEOUT_MS = 30_000
 
 // A kept process's handshake: the initialize it was sent, and its answer.
 interface Handshake {
@@ -96,7 +91,6 @@ export class ProcessSupply {
     readonly processes: ProcessOptions,
     children: OwnedChildProcesses,
     readonly logger: Logger,
-    queue: { maxQueuedRequests?: number; queueTimeout?: number },
   ) {
     this.sharing = processes.processSharing ?? 'none'
     this.pool = new ProcessPool<ServerProcess>({
@@ -115,16 +109,9 @@ export class ProcessSupply {
         max: processes.maxProcesses,
         min: processes.minProcesses ?? 0,
         idleTimeout: processes.processIdleTimeout,
-        maxQueued: queue.maxQueuedRequests,
-        queueTimeout: queue.queueTimeout ?? QUEUE_TIMEOUT_MS,
-        maxUses: processes.processMaxRequests,
-        maxAge: processes.processMaxAge,
-        maxMemory: processes.processMaxMemory,
-        restart: (processes.processRestart ?? 'onFailure') === 'onFailure',
       },
       logger,
       label: 'Server',
-      memoryOf,
       replaced: (slot) => this.replaced(slot),
       lost: (slot) => this.lost(slot),
     })
@@ -243,23 +230,32 @@ export class ProcessSupply {
    * it moves here rather than being let in on the right one. The process
    * it is on is idle to the pool if it alone holds it, so a client alone
    * under a cap of one gets a process of its version in that one's place.
-   * With no room, it stays where it is, answered at that process's version
-   * as before versions were kept apart: a version of its own is never worth
-   * refusing a client for.
+   * With no room, it shares a process of its era that speaks its version,
+   * or else the least busy one, answered at that process's version as
+   * before versions were kept apart: a version of its own is never worth
+   * refusing a client for. That it is served at another version is logged.
    */
   private versionedLease(lease: Lease<ServerProcess>, version: string) {
-    if (this.sharedOf(lease.slot).speaks(version)) return lease
+    const speaks = (slot: Slot<ServerProcess>) =>
+      this.sharedOf(slot).speaks(version)
+    if (speaks(lease.slot)) return lease
+    let served = lease
     try {
       // At the cap, the pool gives it a share of a process of its era.
-      return this.pool.share(
+      served = this.pool.share(
         `legacy:${knownVersion(version)}`,
         this.client,
         lease.slot,
+        speaks,
       )
     } catch {
       // The pool has none to give (it has given up, or is closing).
-      return lease
     }
+    if (!speaks(served.slot))
+      this.logger.info(
+        `Server: no server process at protocol version ${knownVersion(version)} could be started (maxProcesses); a client asking for it shares one at another version`,
+      )
+    return served
   }
 
   // The shared process in a slot, as its sessions see it.
@@ -662,7 +658,7 @@ export const suppliesOf = (children: OwnedChildProcesses) => [
 
 /**
  * The supply of a local server's processes, if its settings need one: a
- * mode other than `none`, a cap, or a memory limit. Without, its processes
+ * mode other than `none`, or a cap. Without, its processes
  * are started as they always were, one per client, and none is kept.
  */
 export function supplyOf(
@@ -675,14 +671,12 @@ export function supplyOf(
   },
   children: OwnedChildProcesses,
   logger: Logger,
-  queue: { maxQueuedRequests?: number; queueTimeout?: number } = {},
 ): ProcessSupply | undefined {
   const { processes } = source
   if (
     !processes ||
     ((processes.processSharing ?? 'none') === 'none' &&
-      processes.maxProcesses === undefined &&
-      processes.processMaxMemory === undefined)
+      processes.maxProcesses === undefined)
   )
     return undefined
   let bySource = supplies.get(children)
@@ -700,7 +694,6 @@ export function supplyOf(
         processes,
         children,
         logger,
-        queue,
       )),
     )
   return source.client ? supply.as(source.client) : supply
@@ -773,7 +766,6 @@ export const localSupply = (
   source: {
     stdioCmd?: ChildCommand
     processes?: ProcessOptions
-    queue?: { maxQueuedRequests?: number; queueTimeout?: number }
   },
   children: OwnedChildProcesses,
   logger: Logger,
@@ -784,7 +776,6 @@ export const localSupply = (
         source as { stdioCmd: ChildCommand; processes?: ProcessOptions },
         children,
         logger,
-        source.queue,
       )
 
 /**

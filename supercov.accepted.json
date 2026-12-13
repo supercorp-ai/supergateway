@@ -94,10 +94,6 @@
     "reason": "With no maxProcesses, minProcesses > undefined is false, so the refusal is not given either way."
   },
   {
-    "id": "src/config/configProcesses.ts:81:10-81:34:ConditionalExpression:true",
-    "reason": "minProcesses is read before processRestart is checked and deleted for \"none\", so the reason given is the same."
-  },
-  {
     "id": "src/config/configProcesses.ts:84:5-85:23:ConditionalExpression:empty",
     "anchor": "514e0db04458b7d0",
     "reason": "With the default case gone the switch ends and the function returns undefined, as the case did."
@@ -801,14 +797,6 @@
   {
     "id": "src/lib/processPool.ts:488:9-488:26:ConditionalExpression:true",
     "reason": "take() gets an undefined key only for a slot whose key is already undefined (share and bind find only those for it), so assigning it changes nothing."
-  },
-  {
-    "id": "src/lib/processPool.ts:490:9-490:30:ConditionalExpression:true",
-    "reason": "With no maxUses, a use count compared with >= undefined is false, so dropping the maxUses !== undefined check gives the same answer."
-  },
-  {
-    "id": "src/lib/processPool.ts:571:9-571:32:ConditionalExpression:true",
-    "reason": "With no queue limit, waiting.length >= undefined is false, so dropping the maxQueued !== undefined check gives the same answer."
   },
   {
     "id": "src/lib/processPool.ts:600:51-600:65:ObjectLiteral:{}",

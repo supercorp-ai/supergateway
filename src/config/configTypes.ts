@@ -15,19 +15,14 @@ export type ProcessSharing = 'none' | 'sequential' | 'all'
 
 /**
  * How a local server's processes are run. On an entry, a combined server, or
- * at the top level as a default. Durations in milliseconds, memory in MB.
+ * at the top level as a default. Durations in milliseconds.
  */
 export interface ProcessOptions {
   processSharing?: ProcessSharing
   maxProcesses?: number
   minProcesses?: number
   processIdleTimeout?: number
-  processMaxRequests?: number
-  processMaxAge?: number
-  processMaxMemory?: number
-  processRestart?: 'onFailure' | 'never'
   processStartTimeout?: number
-  processStopTimeout?: number
 }
 
 /**
@@ -35,12 +30,7 @@ export interface ProcessOptions {
  * them yet. New flags wait for the plan of the whole command line.
  */
 export type FileOnlySetting =
-  | keyof ProcessOptions
-  | 'maxSessions'
-  | 'maxQueuedRequests'
-  | 'queueTimeout'
-  | 'requestTimeout'
-  | 'jwt'
+  keyof ProcessOptions | 'maxSessions' | 'requestTimeout' | 'jwt'
 
 /** Settings for the URL an entry is served at; any of them may be top-level. */
 export interface EndpointOptions extends ProcessOptions {
@@ -67,10 +57,6 @@ export interface EndpointOptions extends ProcessOptions {
   protocolVersion?: string
   /** The most live sessions (SSE, WS, stateful HTTP) of the entry. */
   maxSessions?: number
-  /** The most requests waiting for a process, past `maxProcesses`. */
-  maxQueuedRequests?: number
-  /** How long a request may wait for a process, in milliseconds. */
-  queueTimeout?: number
   /** How long a client's request may take before it is cancelled. */
   requestTimeout?: number
 }

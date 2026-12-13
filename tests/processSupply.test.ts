@@ -15,7 +15,7 @@ import {
   suppliesOf,
   type Admission,
 } from '../src/lib/processSupply.js'
-import { PoolAborted, PoolBusy } from '../src/lib/processPool.js'
+import { PoolAborted, PoolBusy, RESTART_LIMIT } from '../src/lib/processPool.js'
 import type { ChildOwner } from '../src/lib/peer.js'
 import type { ProcessOptions } from '../src/config/configTypes.js'
 
@@ -29,7 +29,8 @@ const peerScript = resolve('tests/helpers/supply-peer.mjs')
 function setup(
   t: TestContext,
   processes: ProcessOptions,
-  queue: { maxQueuedRequests?: number; queueTimeout?: number } = {},
+  // How long a request waits for room, shorter than the 30 s it waits.
+  wait: { queueTimeoutMs?: number } = {},
   env?: Record<string, string>,
 ) {
   const children = new OwnedChildProcesses(quiet)
@@ -37,9 +38,10 @@ function setup(
   const source = {
     stdioCmd: { command: process.execPath, args: [peerScript], env },
     processes,
-    queue,
   }
-  const supply = supplyOf(source, children, quiet, queue)!
+  const supply = supplyOf(source, children, quiet)!
+  if (wait.queueTimeoutMs !== undefined)
+    (supply.pool as any).options.queueTimeoutMs = wait.queueTimeoutMs
   return { supply, children, source }
 }
 
@@ -119,8 +121,8 @@ test('without settings that need a pool, a server has none', (t) => {
     ),
     undefined,
   )
-  // A memory limit needs one, and a server keeps the one it has.
-  const source = { stdioCmd: command, processes: { processMaxMemory: 100 } }
+  // A cap needs one, and a server keeps the one it has.
+  const source = { stdioCmd: command, processes: { maxProcesses: 2 } }
   const supply = supplyOf(source, children, quiet)
   assert.ok(supply)
   assert.equal(supplyOf(source, children, quiet), supply)
@@ -247,7 +249,7 @@ test('a client let in by its server (a combined one) waits for room, or is told 
   const { supply } = setup(
     t,
     { processSharing: 'sequential', maxProcesses: 1 },
-    { queueTimeout: 200 },
+    { queueTimeoutMs: 200 },
   )
   const holder = client(supply)
   holder.peer.write(initialize(1))
@@ -363,10 +365,7 @@ test('2026-07-28: a kept process serves the next request; one that owes or faile
 })
 
 test('all: sessions share a process; one let in by its server too', async (t) => {
-  const { supply } = setup(t, {
-    processSharing: 'all',
-    processRestart: 'never',
-  })
+  const { supply } = setup(t, { processSharing: 'all' })
   const a = client(supply, await supply.admit('legacy'))
   const b = client(supply)
   a.peer.write(initialize(1))
@@ -380,10 +379,6 @@ test('all: sessions share a process; one let in by its server too', async (t) =>
   for (let i = 0; i < 50 && !heard.length; i++) await delay(10)
   assert.equal(heard[0].id, 3)
   await modern.close()
-  // Without restarts, a process that stops is lost: its sessions end.
-  a.peer.write(call(4, 'crash'))
-  for (let i = 0; i < 100 && !b.events.includes('exit'); i++) await delay(10)
-  assert.ok(b.events.includes('exit'))
   supply.abandon(undefined)
 })
 
@@ -570,7 +565,7 @@ function response() {
 }
 
 test('a client turned away is told why, if it is still there', async (t) => {
-  const { supply } = setup(t, { maxProcesses: 1 }, { queueTimeout: 50 })
+  const { supply } = setup(t, { maxProcesses: 1 }, { queueTimeoutMs: 50 })
   const held = await supply.admit('legacy')
   const busy = response()
   assert.equal(admitSession(supply, busy), undefined)
@@ -770,26 +765,40 @@ test('all: a 2026-07-28 request sent while the shared process is down fails at o
   await after.close()
 })
 
-test('all: a shared process with only 2026-07-28 requests is restarted, or lost, quietly', async (t) => {
-  for (const restart of ['onFailure', 'never'] as const) {
-    const { supply } = setup(t, {
-      processSharing: 'all',
-      processRestart: restart,
-    })
-    ;(supply.pool as any).options.backoff = [5]
+test('all: a shared process with only 2026-07-28 requests is restarted quietly', async (t) => {
+  const { supply } = setup(t, { processSharing: 'all' })
+  ;(supply.pool as any).options.backoff = [5]
+  const child = supply.modernChild()
+  const errors: Error[] = []
+  child.onerror = (error) => errors.push(error)
+  await child.start()
+  await child.send(call(1, 'crash') as never)
+  for (let i = 0; i < 50 && !errors.length; i++) await delay(10)
+  await delay(50)
+  assert.equal(errors.length, 1)
+})
+
+test('all: a shared process with only 2026-07-28 requests that keeps stopping is given up on quietly', async (t) => {
+  const { supply } = setup(t, { processSharing: 'all' })
+  ;(supply.pool as any).options.backoff = [5]
+  // Each stop is restarted, until one too many: then it is given up on,
+  // with no legacy session on it to tell.
+  for (let i = 0; i <= RESTART_LIMIT && !supply.pool.unhealthy; i++) {
     const child = supply.modernChild()
     const errors: Error[] = []
     child.onerror = (error) => errors.push(error)
     await child.start()
     await child.send(call(1, 'crash') as never)
-    for (let i = 0; i < 50 && !errors.length; i++) await delay(10)
-    await delay(50)
-    assert.equal(errors.length, 1)
+    for (let w = 0; w < 100 && !errors.length; w++) await delay(10)
+    await delay(30)
+    await child.close()
   }
+  assert.equal(supply.pool.unhealthy, true)
+  assert.equal(supply.pool.size, 0)
 })
 
 test('a 2026-07-28 request closed while it waits for room gives the room back', async (t) => {
-  const { supply } = setup(t, { maxProcesses: 1 }, { queueTimeout: 2000 })
+  const { supply } = setup(t, { maxProcesses: 1 }, { queueTimeoutMs: 2000 })
   const first = supply.modernChild()
   await first.start()
   const second = supply.modernChild()
@@ -812,11 +821,7 @@ test('a 2026-07-28 request closed while it waits for room gives the room back', 
 })
 
 test('a client that leaves while it waits for room gives up its place in the queue', async (t) => {
-  const { supply } = setup(
-    t,
-    { maxProcesses: 1 },
-    { maxQueuedRequests: 1, queueTimeout: 5000 },
-  )
+  const { supply } = setup(t, { maxProcesses: 1 }, { queueTimeoutMs: 5000 })
   const busy = client(supply)
   busy.peer.write(initialize(1))
   await busy.answer(1)
@@ -841,7 +846,7 @@ test('a client that leaves while it waits for room gives up its place in the que
 })
 
 test('a 2026-07-28 request closed in the moment room comes gives it back', async (t) => {
-  const { supply } = setup(t, { maxProcesses: 1 }, { queueTimeout: 2000 })
+  const { supply } = setup(t, { maxProcesses: 1 }, { queueTimeoutMs: 2000 })
   const first = supply.modernChild()
   await first.start()
   const second = supply.modernChild()
@@ -857,7 +862,7 @@ test('a 2026-07-28 request closed in the moment room comes gives it back', async
 })
 
 test('a legacy client that leaves in the moment room comes gives it back', async (t) => {
-  const { supply } = setup(t, { maxProcesses: 1 }, { queueTimeout: 2000 })
+  const { supply } = setup(t, { maxProcesses: 1 }, { queueTimeoutMs: 2000 })
   const busy = client(supply)
   busy.peer.write(initialize(1))
   await busy.answer(1)
@@ -874,7 +879,7 @@ test('a legacy client that leaves in the moment room comes gives it back', async
 })
 
 test('a 2026-07-28 request that waits too long for room fails to start', async (t) => {
-  const { supply } = setup(t, { maxProcesses: 1 }, { queueTimeout: 50 })
+  const { supply } = setup(t, { maxProcesses: 1 }, { queueTimeoutMs: 50 })
   const first = supply.modernChild()
   await first.start()
   const second = supply.modernChild()
@@ -1060,24 +1065,23 @@ test('the sharing of a process is logged as the server starts; without sharing, 
 })
 
 test('all: a place given up lets go of the shared process', async (t) => {
-  const { supply } = setup(t, {
-    processSharing: 'all',
-    processMaxRequests: 1,
-  })
+  const { supply } = setup(t, { processSharing: 'all' })
+  const holders = () =>
+    [...(supply.pool as any).held].map((slot: any) => slot.holders)
   supply.abandon(await supply.admit('legacy'))
-  // Its one use given up: the process is replaced, not left running.
-  assert.equal(supply.pool.size, 0)
+  // Given up: no client holds the process, which stays for the next.
+  assert.deepEqual(holders(), [0])
   // One let in by its server lets go of it as it leaves.
   const joined = client(supply)
   joined.peer.write(initialize(1))
   await joined.answer(1)
-  assert.equal(supply.pool.size, 1)
+  assert.deepEqual(holders(), [1])
   await joined.peer.stop()
-  assert.equal(supply.pool.size, 0)
+  assert.deepEqual(holders(), [0])
 })
 
 test('2026-07-28: an admitted request uses its own room, and gives it back if closed unstarted', async (t) => {
-  const { supply } = setup(t, { maxProcesses: 1 }, { queueTimeout: 50 })
+  const { supply } = setup(t, { maxProcesses: 1 }, { queueTimeoutMs: 50 })
   const started = supply.modernChild(await supply.admit('modern'))
   await started.start()
   await started.close()
@@ -1137,11 +1141,7 @@ test("2026-07-28: a request's hold stops its process's output until it settles",
 })
 
 test('2026-07-28: a request closed while it waits leaves the queue at once', async (t) => {
-  const { supply } = setup(
-    t,
-    { maxProcesses: 1 },
-    { maxQueuedRequests: 1, queueTimeout: 5000 },
-  )
+  const { supply } = setup(t, { maxProcesses: 1 }, { queueTimeoutMs: 5000 })
   const first = supply.modernChild()
   await first.start()
   const second = supply.modernChild()

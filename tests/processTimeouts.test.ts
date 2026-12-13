@@ -118,32 +118,6 @@ test('a server that exits before it answers is not also failed for being late', 
   assert.equal(stops(), 0)
 })
 
-test(
-  'processStopTimeout is how long a stop waits before SIGKILL',
-  { skip: process.platform === 'win32' && 'Windows ends the tree at once' },
-  async () => {
-    const children = new OwnedChildProcesses(quiet)
-    const child = spawnCommand(
-      spawn,
-      {
-        command: process.execPath,
-        args: ['tests/helpers/sigterm-deaf-peer.mjs'],
-      },
-      children.spawnOptions,
-    )
-    const stop = children.own(child, 200)
-    const exited = new Promise((resolve) => child.once('exit', resolve))
-    await delay(300)
-    const started = Date.now()
-    await stop()
-    await exited
-    // SIGKILL once the 200 ms have passed, not after the default 5 s.
-    const took = Date.now() - started
-    assert.ok(took >= 150 && took < 2000, `stopped in ${took} ms`)
-    assert.equal(child.signalCode, 'SIGKILL')
-  },
-)
-
 test('a legacy server that does not answer in processStartTimeout fails and is stopped', async () => {
   const children = new OwnedChildProcesses(quiet)
   const child = spawnCommand(
@@ -158,7 +132,7 @@ test('a legacy server that does not answer in processStartTimeout fails and is s
   const exited = new Promise<void>((resolve) => {
     const peer = processPeer(
       child,
-      children.own(child, 100),
+      children.own(child),
       200,
     )({
       message() {},
@@ -187,7 +161,7 @@ test('a modern server that does not answer in processStartTimeout fails', async 
     },
     children,
     quiet,
-    { processStartTimeout: 200, processStopTimeout: 100 },
+    { processStartTimeout: 200 },
   )
   const failed = new Promise<string>((resolve) => {
     transport.onerror = (error) => resolve(error.message)
@@ -299,7 +273,6 @@ test('a config file sets the start timeout of the servers it starts', async (t) 
           outputTransport: 'streamableHttp',
           stateful: true,
           processStartTimeout: 300,
-          processStopTimeout: 100,
         },
       },
     }),

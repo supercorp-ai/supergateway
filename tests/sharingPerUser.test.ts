@@ -145,15 +145,27 @@ test('with jwt, each principal gets processes of its own; without, as always', a
 })
 
 // A server's supply, with clients of the supply-peer.
-function setup(t: TestContext, processes: ProcessOptions) {
+function setup(
+  t: TestContext,
+  processes: ProcessOptions,
+  logger: typeof quiet = quiet,
+) {
   const children = new OwnedChildProcesses(quiet)
   t.after(() => children.close())
   const source = {
     stdioCmd: { command: process.execPath, args: [peerScript] },
     processes,
   }
-  return { supply: supplyOf(source, children, quiet)!, source, children }
+  return { supply: supplyOf(source, children, logger)!, source, children }
 }
+
+// What a supply logs, line by line.
+const logged = () => {
+  const lines: string[] = []
+  const line = (...args: unknown[]) => lines.push(args.join(' '))
+  return { lines, logger: { info: line, error: line } }
+}
+const ANOTHER_VERSION = /a client asking for it shares one at another version/
 
 function client(
   supply: NonNullable<ReturnType<typeof supplyOf>>,
@@ -475,10 +487,12 @@ test('all: each protocol version asked for is answered at it, by processes of it
 
 test('all: with maxProcesses 1, a client alone gets its version in the one place; beside another, it is served where it is', async (t) => {
   for (const user of [undefined, { partition: 'user:alice', env: {} }]) {
-    const { supply: whole } = setup(t, {
-      processSharing: 'all',
-      maxProcesses: 1,
-    })
+    const { lines, logger } = logged()
+    const { supply: whole } = setup(
+      t,
+      { processSharing: 'all', maxProcesses: 1 },
+      logger,
+    )
     // Without jwt, the supply itself; with it, a user's view, whose
     // processes are hers (and the pool partitioned).
     const supply = user ? whole.as(user) : whole
@@ -494,6 +508,11 @@ test('all: with maxProcesses 1, a client alone gets its version in the one place
     assert.equal(rb.result.protocolVersion, V1)
     assert.notEqual(pidOf(rb), pidOf(ra))
     assert.equal(supply.pool.size, 1)
+    assert.equal(
+      lines.some((line) => ANOTHER_VERSION.test(line)),
+      false,
+      'a client given its own version is not logged',
+    )
     // c is let in beside b, on its process (the only one there may be),
     // and asks for V2: no room for another, so it is served there, at V1,
     // as with no versions kept apart; never refused.
@@ -505,6 +524,13 @@ test('all: with maxProcesses 1, a client alone gets its version in the one place
     assert.deepEqual(c.events, [])
     assert.equal(c.peer.gone, false)
     assert.equal(supply.pool.size, 1)
+    // That it is served at another version is logged, once.
+    assert.deepEqual(
+      lines.filter((line) => ANOTHER_VERSION.test(line)),
+      [
+        `Server: no server process at protocol version ${V2} could be started (maxProcesses); a client asking for it shares one at another version`,
+      ],
+    )
     // A call of c's is answered by it.
     c.peer.write({
       jsonrpc: '2.0',
@@ -519,11 +545,51 @@ test('all: with maxProcesses 1, a client alone gets its version in the one place
 })
 
 test('all: a client is served where it is when the pool has no process to give it', async (t) => {
-  const { supply } = setup(t, { processSharing: 'all' })
+  const { lines, logger } = logged()
+  const { supply } = setup(t, { processSharing: 'all' }, logger)
   const lease = supply.admitNow('legacy').lease!
   void (supply as any).sharedOf(lease.slot).handshakeFor(V1)
   await supply.pool.close()
   assert.equal((supply as any).versionedLease(lease, V2), lease)
+  assert.equal(lines.filter((line) => ANOTHER_VERSION.test(line)).length, 1)
+})
+
+test('all: at the cap, a client shares a process that speaks its version before a less busy one that does not', async (t) => {
+  const { lines, logger } = logged()
+  const { supply } = setup(
+    t,
+    { processSharing: 'all', maxProcesses: 2 },
+    logger,
+  )
+  const join = async (version: string) => {
+    const each = client(supply, supply.admitNow('legacy'))
+    each.peer.write(initialize(1, version))
+    return { each, pid: pidOf(await each.answer(1)) }
+  }
+  // Two processes, one at each version; the one at V1 is the busier.
+  const c1 = await join(V1)
+  const c2 = await join(V2)
+  assert.notEqual(c1.pid, c2.pid)
+  const c3 = await join(V1)
+  const c4 = await join(V2)
+  const c5 = await join(V1)
+  assert.deepEqual([c3.pid, c4.pid, c5.pid], [c1.pid, c2.pid, c1.pid])
+  await c4.each.peer.stop()
+  // The next client is let in on the less busy one, at V2, and asks for V1:
+  // no room for a process of its own, so it moves to the one at V1.
+  const c6 = await join(V1)
+  assert.equal(c6.pid, c1.pid)
+  const held = [...(supply.pool as any).held] as { holders: number }[]
+  assert.deepEqual(
+    held.map((slot) => slot.holders),
+    [4, 1],
+  )
+  assert.equal(supply.pool.size, 2)
+  assert.equal(
+    lines.some((line) => ANOTHER_VERSION.test(line)),
+    false,
+  )
+  for (const { each } of [c1, c2, c3, c5, c6]) await each.peer.stop()
 })
 
 test('all: a version no one knows is answered at the latest, by its processes: asking for others starts none', async (t) => {
@@ -556,7 +622,7 @@ test('all: a probe before any client makes the handshake at the latest version',
   a.peer.write(initialize(1, V1))
   const ra = await a.answer(1)
   assert.equal(ra.result.protocolVersion, V1)
-  assert.equal(pidOf(ra), String(probed.pid))
+  assert.equal(pidOf(ra), String(probed.child.pid))
   assert.equal(supply.pool.size, 1)
   await a.peer.stop()
 })
@@ -620,7 +686,7 @@ function poolOf(settings: Partial<PoolSettings>, shared = true) {
     },
     shared,
     reuse: !shared,
-    settings: { min: 0, queueTimeout: 1000, restart: false, ...settings },
+    settings: { min: 0, ...settings },
     logger: quiet,
     label: 'test',
     replaced: () => {},
@@ -665,18 +731,24 @@ test("maxProcesses counts every version's processes with their era's; past it a 
   // Another era is not this one's: 2026-07-28 still has its own room.
   assert.equal(pool.share('modern').fresh, true)
   await pool.close()
-  // A process that serves no new client (past processMaxRequests) is not
-  // counted, nor shared.
-  const retiring = poolOf({ max: 1, maxUses: 3 })
-  retiring.pool.share('legacy')
-  retiring.pool.share('legacy').release(true)
-  retiring.pool.share('legacy').release(true)
-  const x = retiring.pool.share('legacy:X')
-  assert.equal(x.fresh, true)
-  retiring.pool.share('legacy:X')
-  // X is busier than the retired one, and still the one shared.
-  assert.equal(retiring.pool.share('legacy:Y').slot, x.slot)
-  await retiring.pool.close()
+})
+
+test('past the cap, a version with no process of its own shares one of its era that fits it, before the least busy', async () => {
+  for (const user of [undefined, { partition: 'user:alice', env: {} }]) {
+    const { pool } = poolOf({ max: 2 })
+    const base = pool.share('legacy', user)
+    const a = pool.share('legacy:A', user)
+    pool.share('legacy', user)
+    // The base is the busier (two to one), but it fits B.
+    const fitsB = (slot: unknown) => slot === base.slot
+    assert.equal(pool.share('legacy:B', user, undefined, fitsB).slot, base.slot)
+    // None fits C: the least busy it is.
+    assert.equal(
+      pool.share('legacy:C', user, undefined, () => false).slot,
+      a.slot,
+    )
+    await pool.close()
+  }
 })
 
 test("a version's process stops once idle; the era's own, and those minProcesses keeps, stay", async (t) => {

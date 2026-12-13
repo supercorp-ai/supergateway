@@ -58,7 +58,7 @@ import {
   type TokenFailure,
 } from './oauthTokens.js'
 import { LockBusyError } from './fileLock.js'
-import { busy, OAuthBusyError, OAuthHttpError } from './oauthHttp.js'
+import { busy, OAuthBusyError, OAuthHttpError, printable } from './oauthHttp.js'
 import { probing } from './serverHealth.js'
 import type { Connect, LoginChallenge, Started } from './connectPage.js'
 import type { Fetch } from './upstreamFetch.js'
@@ -704,11 +704,14 @@ export class UpstreamAuth {
     const { settings, server } = this.options.oauth
     const { user, connect } = this.options
     const grant = await this.grant(found)
+    const record = this.record(found)
+    const clientSettings = await this.clientSettings()
+    await this.sameServer(record, clientSettings)
     return {
       storage: this.storage,
-      record: this.record(found),
+      record,
       server: found.authServer,
-      clientSettings: await this.clientSettings(),
+      clientSettings,
       for: { server, ...(user && { principal: user.id }) },
       resource: found.resource,
       scope: loginScope({
@@ -730,6 +733,34 @@ export class UpstreamAuth {
       timeout: settings.loginTimeout,
       requested: this.requested(),
     }
+  }
+
+  // A client secret or key set with no issuer or tokenUrl (the command
+  // line names neither; a config file must) goes only to the authorization
+  // server this user signed in to this resource at before, if they have:
+  // one the resource names instead now may not be the server meant. It is
+  // found from the grants kept, whose key names their issuer. A first
+  // sign-in trusts the server the resource names.
+  private async sameServer(record: OAuthRecord, client: ClientSettings) {
+    const { settings, server } = this.options.oauth
+    if (
+      client.clientId === undefined ||
+      (client.clientSecret === undefined && client.privateKey === undefined) ||
+      settings.issuer !== undefined ||
+      settings.tokenUrl !== undefined
+    )
+      return
+    const { principal, resource, issuer } = record.key
+    const before = (await this.storage.list('grant', { principal, resource }))
+      // Not a client that is its own account's: those name their server.
+      .filter((one) => one.key.clientId === undefined)
+      .map((one) => one.key.issuer)
+    if (before.length === 0 || before.includes(issuer)) return
+    const what = client.privateKey ? 'the private key' : 'the client secret'
+    throw new OAuthLoginError(
+      'mismatch',
+      `Not using ${what} with ${issuer}: ${server} was signed in to at ${printable(before.join(', '))} before, and names ${issuer} now. If ${issuer} is right, set "issuer": "${issuer}" in a config file, or run supergateway oauth logout and sign in again`,
+    )
   }
 
   /**
@@ -771,7 +802,8 @@ export class UpstreamAuth {
   /**
    * Signs out, as `supergateway oauth logout` does: the grant's tokens are
    * revoked where the server offers it, then the grant and any login under
-   * way are removed, whatever they hold. If the server cannot say which
+   * way are removed, whatever they hold, with any kept for the resource at
+   * an authorization server it named before (unrevoked). If the server cannot say which
    * grant is its (it cannot be reached, cannot answer now, no longer asks,
    * or names a server that cannot be used), the logins kept for its URL are
    * removed all the same, unrevoked, with a warning: a logout fails only if
@@ -801,7 +833,14 @@ export class UpstreamAuth {
     const settings = await this.clientSettings().catch((error: Error) => error)
     const record = this.record(found)
     const warnings: string[] = []
-    let removed = 0
+    // Logins kept for it at another authorization server, one it named
+    // before: removed too, unrevoked (that server is not asked anything),
+    // so the next sign-in is at the one it names now.
+    let removed = await this.removeKept(
+      record.key.resource,
+      how.signal,
+      record.key.issuer,
+    )
     for (const one of [record, { ...record, kind: 'pending' as const }]) {
       const out = await signOut(
         this.storage,
@@ -843,13 +882,18 @@ export class UpstreamAuth {
   // found without asking anyone, and for a client that is its own account,
   // only its own for what it asks. Never another resource's. Removed as a
   // logout removes them, under their locks; unrevoked, as nothing says
-  // where.
-  private async removeKept(resource: string, signal?: AbortSignal) {
+  // where. Those at the issuer `except`, if given, are left.
+  private async removeKept(
+    resource: string,
+    signal?: AbortSignal,
+    except?: string,
+  ) {
     const { clientId } = this.options.oauth.settings
     const request = this.isClient ? requestKey(this.requested()) : undefined
     const mine = (await localLogins(this.storage)).filter(
       (one) =>
         one.key.resource === resource &&
+        one.key.issuer !== except &&
         one.key.clientId === (this.isClient ? clientId : undefined) &&
         one.key.request === request,
     )

@@ -1,3 +1,4 @@
+import childProcess from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import {
@@ -221,6 +222,81 @@ const noLinkCodes = ['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']
 // Never follow a link planted where a record should be. Windows has no
 // O_NOFOLLOW; undefined ORs to nothing there.
 const noLinks = constants.O_RDONLY | constants.O_NOFOLLOW
+
+// Directories whose access list was found to keep others out, in this
+// process. Reading one takes a PowerShell (a second or so), so it is read
+// once a directory, not at every write as the POSIX check is.
+const keptOut = new Set<string>()
+
+/**
+ * Windows: the directory must be writable by no one but this user, SYSTEM
+ * and Administrators, or a record could be swapped for another's: the POSIX
+ * check's rule, read from its access list, whichever directory it is (the
+ * default, under %APPDATA%, passes as made). An access list that can't be
+ * read (PowerShell missing, or not allowed to run) is let be, as before:
+ * refusing every directory there would refuse the default too.
+ */
+export async function windowsAccess(dir: string) {
+  if (keptOut.has(dir)) return
+  if (othersWrite((await accessList(dir)) ?? ''))
+    throw new OAuthStorageError(
+      `Others can write to ${dir}; tokens are not kept there (only you, SYSTEM and Administrators may have write access to it)`,
+    )
+  keptOut.add(dir)
+}
+
+// The access list of `dir`, as `othersWrite` reads it; undefined if it
+// can't be read. The path goes in a quoted PowerShell string, encoded with
+// the script, so nothing in it is read as a command.
+const accessList = (dir: string) =>
+  new Promise<string | undefined>((resolve) => {
+    const path = dir.replace(/['\u2018\u2019\u201a\u201b]/g, '$&$&')
+    const script = [
+      "$ErrorActionPreference = 'Stop'",
+      '[Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+      `(Get-Acl -LiteralPath '${path}').GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { '{0} {1} {2}' -f $_.AccessControlType, [int64]$_.FileSystemRights, $_.IdentityReference.Value }`,
+    ].join('\n')
+    childProcess.execFile(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-EncodedCommand',
+        Buffer.from(script, 'utf16le').toString('base64'),
+      ],
+      { windowsHide: true, timeout: 10_000 },
+      (error, stdout) => resolve(error ? undefined : String(stdout)),
+    )
+  })
+
+// What lets a principal change what a directory holds: adding a file or a
+// folder, deleting one, deleting it, changing its access list or owner, and
+// the generic all and write rights.
+const WRITES =
+  0x2 | 0x4 | 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000
+// SYSTEM, Administrators, and the creator owner and owner rights, which
+// stand for whoever owns a file: this user, for those it writes.
+const TRUSTED = new Set(['S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-3-4'])
+
+/**
+ * Whether anyone else may write to a directory, from its access list: the
+ * SID of this user, then one rule a line (`Allow` or `Deny`, the rights as a
+ * number, the SID). Rules that only reach what is inside count, as files
+ * written there take them. False if the list can't be read.
+ */
+export function othersWrite(listing: string) {
+  const [me, ...rules] = listing.trim().split(/\s*\n\s*/)
+  if (!/^S-1-[\d-]+$/.test(me)) return false
+  return rules.some((rule) => {
+    const [type, rights, sid] = rule.split(' ')
+    return (
+      type === 'Allow' &&
+      (Number(rights) & WRITES) !== 0 &&
+      sid !== me &&
+      !TRUSTED.has(sid)
+    )
+  })
+}
 
 /**
  * OAuth state in files, readable by their user only. Each write of a record
@@ -562,7 +638,8 @@ export class FileOAuthStorage implements OAuthStorage {
   private async made() {
     await mkdir(this.dir, { recursive: true, mode: 0o700 })
     const uid = process.getuid?.()
-    if (uid === undefined) return
+    // Windows, which has no owner ids or mode bits: its access list.
+    if (uid === undefined) return windowsAccess(this.dir)
     const info = await stat(this.dir)
     if (uid !== 0 && info.uid !== uid)
       throw new OAuthStorageError(

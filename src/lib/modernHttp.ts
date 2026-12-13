@@ -299,8 +299,9 @@ export function modernRelayFor(
     // A server whose processes are kept or shared is, with `jwt`, kept to
     // each user (see forClient).
     const pooled = source.combined.members.some(
-      ({ processes }: { processes?: ProcessOptions }) =>
-        (processes?.processSharing ?? 'none') !== 'none',
+      (member) =>
+        ((member as { processes?: ProcessOptions }).processes?.processSharing ??
+          'none') !== 'none',
     )
     return createModernHttp({
       combined: entry,

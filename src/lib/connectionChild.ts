@@ -32,6 +32,11 @@ export class ConnectionChild {
     private readonly handoff: ChildHandoff,
     logger: Logger,
     private readonly label: string,
+    /**
+     * Whom the connection's client is (hooks.ts ownerOf): a child it leaves
+     * behind goes only to a client of the same owner.
+     */
+    private readonly ownerKey: string,
   ) {
     this.initialization = new ChildInitialization(
       (message) => this.link.write(message),
@@ -56,7 +61,12 @@ export class ConnectionChild {
     this.received++
     this.onlyInitialize = this.received === 1 && isHandshake(message)
     if (this.onlyInitialize) {
-      const adopted = this.handoff.adopt(message, this.owner, this.label)
+      const adopted = this.handoff.adopt(
+        message,
+        this.owner,
+        this.label,
+        this.ownerKey,
+      )
       if (adopted) {
         // This connection's own child has been sent nothing.
         this.handoff.discard(this.link, this.label)
@@ -74,7 +84,12 @@ export class ConnectionChild {
    */
   end(clientLeft: boolean) {
     if (clientLeft)
-      this.handoff.release(this.link, this.onlyInitialize, this.label)
+      this.handoff.release(
+        this.link,
+        this.onlyInitialize,
+        this.label,
+        this.ownerKey,
+      )
     else void this.link.stop()
   }
 }

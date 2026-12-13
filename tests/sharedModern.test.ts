@@ -366,7 +366,7 @@ test('a request cancelled, or answered, is owed nothing more: a late answer or p
     method: 'notifications/cancelled',
     params: { requestId: 1 },
   } as never)
-  assert.equal(shared.owes(a.child), false)
+  assert.equal((shared as any).outbound.size, 0)
   // The server answers anyway, and reports progress: nobody hears it.
   process.say({ jsonrpc: '2.0', id: sent.id, result: {} })
   process.say({
@@ -405,7 +405,7 @@ test('a request that leaves is owed nothing and kept by nothing', async () => {
   await a.child.start()
   await a.child.send(call(1, { progressToken: 'p' }) as never)
   await a.child.close()
-  assert.equal(shared.owes(a.child), false)
+  assert.equal((shared as any).outbound.size, 0)
   // Nothing of it is kept: requests come and go for the process's life.
   const kept = shared as unknown as {
     children: Set<unknown>

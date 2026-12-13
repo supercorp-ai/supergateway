@@ -158,9 +158,10 @@ export interface PoolClient {
   env: Record<string, string>
 }
 
-// How long a process kept to one client's partition waits for another of
-// its clients, when processIdleTimeout doesn't say: such processes are not
-// the ones minProcesses keeps, and each partition must not hold one forever.
+// How long a process kept to one client's partition, or to one protocol
+// version, waits for another client, when processIdleTimeout doesn't say:
+// such processes are not the ones minProcesses keeps, and none may be held
+// forever.
 export const PARTITION_IDLE_MS = 60_000
 
 // A key within a client's partition. Without a client, keys are as always,
@@ -168,6 +169,23 @@ export const PARTITION_IDLE_MS = 60_000
 const within = (key: string | undefined, client?: PoolClient) =>
   // A key that is undefined is "undefined" there: still the partition's own.
   client ? `${client.partition}\0${key}` : key
+
+// A shared pool's keys are an era (`legacy`, `modern`), or an era and the
+// protocol version its processes made their handshake at
+// (`legacy:<version>`), each within a partition if it has one. A version's
+// processes are its era's: they count with it against `max`, stand in for
+// it when the cap is reached, and stop once idle. A partition's name may
+// hold anything, so only a version after it is cut.
+const eraOf = (key: string | undefined) => String(key).replace(/:[^:\0]*$/, '')
+const isVersion = (key: string | undefined) => eraOf(key) !== String(key)
+
+// Whether a client may claim a process started up front that no client has
+// claimed: anyone without a partition, as always, and a partition's client
+// that needs no env of its own, since such a process has served no one and
+// was started as configured. One that needs its env never gets a process
+// started without it.
+const mayClaim = (client?: PoolClient) =>
+  !client || Object.keys(client.env).length === 0
 
 export class ProcessPool<P extends PoolProcess> {
   private readonly held = new Set<Held<P>>()
@@ -262,7 +280,11 @@ export class ProcessPool<P extends PoolProcess> {
    * claimed, a new one while there are fewer than `max` (one by default) for
    * this handshake, or else the least busy of them.
    */
-  share(given: string | undefined, client?: PoolClient): Lease<P> {
+  share(
+    given: string | undefined,
+    client?: PoolClient,
+    leaving?: Slot<P>,
+  ): Lease<P> {
     const key = within(given, client)
     if (this.closed) throw new PoolAborted('Shutting down')
     // Given up on with the server's own env: clients of a key or env of
@@ -284,20 +306,33 @@ export class ProcessPool<P extends PoolProcess> {
     const open = [...this.held].filter(
       (slot) =>
         !slot.retired &&
-        ((!client && slot.key === undefined) || slot.key === key),
+        ((mayClaim(client) && slot.key === undefined) || slot.key === key),
     )
     const unclaimed = open.find((slot) => slot.key === undefined)
-    if (unclaimed) return this.take(unclaimed, key, false)
+    if (unclaimed) return this.take(unclaimed, key, false, client)
     const least = () => open.reduce((a, b) => (b.holders < a.holders ? b : a))
     if (open.length >= (this.settings.max ?? 1))
       return this.take(least(), key, false)
-    // Without partitions, as always: a new process per handshake up to max.
-    if (!client && !this.partitioned)
-      return this.take(this.start(key), key, true)
+    // Without partitions, as always: a new process per handshake up to max,
+    // with a version's processes counted together with their era's. Past
+    // it, the client shares one of its key's, or an idle one of its era
+    // makes way, or it shares the least busy of its era: never refused.
+    if (!client && !this.partitioned) {
+      if (this.roomInEra(key)) return this.take(this.start(key), key, true)
+      if (open.length > 0) return this.take(least(), key, false)
+      if (this.stopIdle(leaving, key))
+        return this.take(this.start(key), key, true)
+      // The era is full of busy processes: the client shares one of them.
+      return this.take(this.leastOfEra(key)!, undefined, false)
+    }
     // With them, max counts every process of the server: room comes from an
-    // idle one, or this client shares its partition's least busy, or waits.
-    if (this.roomForOne()) return this.take(this.start(key, client), key, true)
+    // idle one, or this client shares its partition's least busy (of its
+    // key, or else of its era), or waits.
+    if (this.roomForOne(leaving))
+      return this.take(this.start(key, client), key, true)
     if (open.length > 0) return this.take(least(), key, false)
+    const kin = this.leastOfEra(key)
+    if (kin) return this.take(kin, undefined, false)
     throw new PoolBusy(
       `${this.options.label}: every server process is busy (maxProcesses ${this.settings.max})`,
       1,
@@ -307,6 +342,44 @@ export class ProcessPool<P extends PoolProcess> {
   // Whether any process is kept to a partition.
   private get partitioned() {
     return [...this.held].some((slot) => slot.env !== undefined)
+  }
+
+  // Whether the era of a shared key may have one more process: `max` counts
+  // all of an era's, whatever version they made their handshake at.
+  private roomInEra(key: string | undefined) {
+    const { max } = this.settings
+    if (max === undefined) return true
+    const era = [...this.held].filter(
+      (slot) => !slot.retired && eraOf(slot.key) === eraOf(key),
+    )
+    return era.length < max
+  }
+
+  // Whether a process is idle: no client holds it, or only the one asking,
+  // which is leaving it (a client moving to a process of its version).
+  private idle(slot: Held<P>, leaving?: Slot<P>) {
+    return slot.holders === (slot === leaving ? 1 : 0)
+  }
+
+  // Stops an idle process of the key's era, if there is one, to make room.
+  private stopIdle(leaving: Slot<P> | undefined, key: string | undefined) {
+    const idle = [...this.held].find(
+      (slot) => this.idle(slot, leaving) && eraOf(slot.key) === eraOf(key),
+    )
+    if (!idle) return false
+    this.remove(idle)
+    void idle.process.stop()
+    return true
+  }
+
+  // The least busy process of the key's era (and partition), if any.
+  private leastOfEra(key: string | undefined) {
+    const kin = [...this.held].filter(
+      (slot) => !slot.retired && eraOf(slot.key) === eraOf(key),
+    )
+    return kin.length
+      ? kin.reduce((a, b) => (b.holders < a.holders ? b : a))
+      : undefined
   }
 
   private grant(): Reservation<P> {
@@ -322,8 +395,10 @@ export class ProcessPool<P extends PoolProcess> {
       bind: (given, client) => {
         const key = within(given, client)
         if (!done()) throw new Error('A reservation is bound once')
-        const kept = this.options.reuse ? this.idleFor(key, !client) : undefined
-        if (kept) return this.take(kept, key, false)
+        const kept = this.options.reuse
+          ? this.idleFor(key, mayClaim(client))
+          : undefined
+        if (kept) return this.take(kept, key, false, client)
         // Busy and reserved processes are within the cap, so when the pool
         // holds as many as it may, one of them is idle and can go.
         const { max } = this.settings
@@ -349,10 +424,10 @@ export class ProcessPool<P extends PoolProcess> {
 
   // Whether there is room under the cap for one more process: there is, or
   // an idle one is stopped to make it.
-  private roomForOne() {
+  private roomForOne(leaving?: Slot<P>) {
     const { max } = this.settings
     if (max === undefined || this.held.size < max) return true
-    const idle = [...this.held].find((slot) => slot.holders === 0)
+    const idle = [...this.held].find((slot) => this.idle(slot, leaving))
     if (!idle) return false
     this.remove(idle)
     void idle.process.stop()
@@ -481,8 +556,15 @@ export class ProcessPool<P extends PoolProcess> {
     slot: Held<P>,
     key: string | undefined,
     fresh: boolean,
+    client?: PoolClient,
   ): Lease<P> {
     clearTimeout(slot.idle)
+    // A process started up front, claimed by a partition's client: its
+    // partition's from now on, as one started for it would be.
+    if (client && slot.key === undefined) {
+      slot.partition = client.partition
+      slot.env = client.env
+    }
     slot.holders++
     slot.uses++
     if (key !== undefined) slot.key = key
@@ -509,8 +591,9 @@ export class ProcessPool<P extends PoolProcess> {
     if (this.options.shared) {
       if (slot.holders > 0) return
       if (slot.retired) this.stopSlot(slot)
-      // A partition's process with no client left waits a while for one.
-      else if (slot.env) this.idleThenStop(slot)
+      // A partition's process, or a version's, with no client left waits a
+      // while for one.
+      else if (slot.env || isVersion(slot.key)) this.idleThenStop(slot)
       return
     }
     if (!this.options.reuse || !reusable || slot.retired) {

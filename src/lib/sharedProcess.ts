@@ -1,4 +1,8 @@
-import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
+import {
+  LATEST_PROTOCOL_VERSION,
+  SUPPORTED_PROTOCOL_VERSIONS,
+  type JSONRPCMessage,
+} from '@modelcontextprotocol/sdk/types.js'
 import type { ChildOwner, Peer } from './peer.js'
 import type { ServerProcess } from './serverProcess.js'
 import type { Logger } from '../types.js'
@@ -18,16 +22,17 @@ import { getVersion } from './getVersion.js'
  *   is not sent again;
  * - its requests are renumbered into a namespace of the gateway's, so two
  *   sessions' ids never meet, and answers go back under the session's own;
- *   its progress tokens the same; its cancellations are translated, and one
- *   for a request that isn't its own goes nowhere;
+ *   its progress tokens the same;
  * - what the process asks a client goes to the one session with a request
  *   in flight, which is the session it is asking during a call; with none or
- *   several, the process is told no client can answer. A request its session
- *   cancelled, or left behind, still counts until the process answers it or
- *   GIVEN_UP_MS passes: the process may still be working on it, and what it
- *   asks meanwhile is that session's, so it never goes to another. If that
- *   session has left, the process is told no client can answer. Its pings
- *   are answered here;
+ *   several, the process is told no client can answer. Its pings are
+ *   answered here;
+ * - a request its session cancels, or leaves behind, is over for the
+ *   session, but not for the process, which is not told (see `giveUp`): it
+ *   still counts as that session's request in flight until the process
+ *   answers it, so what the process asks or logs meanwhile, which may be
+ *   for it, never goes to another session. If that session has left, the
+ *   process is told no client can answer;
  * - resource subscriptions are counted: the process is subscribed while any
  *   session is, and an update goes to the sessions subscribed to it;
  * - each session's log level is its own: the process sends at the most
@@ -59,17 +64,17 @@ const LEVELS = [
 const INTERNAL_ERROR = -32603
 
 /**
- * How long a request its session gave up on (cancelled, or left with) still
- * counts as that session's request in flight, unless the process answers
- * it first. A server that honours a cancellation answers or stops within
- * moments; one that finishes its step first is given as long as the
- * gateway gives a slow client elsewhere (the handoff window, the queue
- * wait), 30 s. The cost of a longer wait is that, meanwhile, what the
- * process asks while another session is busy finds no single client and is
- * refused; it holds no process or place in the pool. Past it, a server
- * that never answers stops counting against anyone.
+ * The version a session asking for `version` is answered at, and the
+ * handshake made for it: one this gateway's SDK knows, or else its latest,
+ * as a server negotiating the version answers a client asking for one it
+ * doesn't know. So the versions a shared process can be asked for, and the
+ * processes they need (see processSupply.ts), are only those.
  */
-export const GIVEN_UP_MS = 30_000
+export const knownVersion = (version: unknown): string =>
+  SUPPORTED_PROTOCOL_VERSIONS.includes(version as string)
+    ? (version as string)
+    : LATEST_PROTOCOL_VERSION
+
 const LIST_CHANGES = new Set([
   'notifications/tools/list_changed',
   'notifications/prompts/list_changed',
@@ -92,11 +97,8 @@ export class SharedProcess {
   private readonly sessions = new Set<SharedSession>()
   private readonly outbound = new Map<string, Outbound>()
   // Requests given up on, by the process's id: their sessions, still busy
-  // with them (see GIVEN_UP_MS).
-  private readonly givenUp = new Map<
-    string,
-    { session: SharedSession; timer: NodeJS.Timeout }
-  >()
+  // with them until the process answers (see `giveUp`).
+  private readonly givenUp = new Map<string, SharedSession>()
   private readonly progress = new Map<
     string,
     { session: SharedSession; token: Id }
@@ -116,6 +118,11 @@ export class SharedProcess {
   // The version the handshake asks for: the first session's, which every
   // session on this process asked for (see `speaks`).
   private version?: string
+  /**
+   * Whether a client's initialize asked for the handshake's version, not
+   * only a health probe's: a probe never decides it (see processSupply.ts).
+   */
+  chosen = false
   private initialized?: Message
   private ready = false
   private held: Message[] = []
@@ -148,8 +155,8 @@ export class SharedProcess {
   }
 
   /** A session that joins: its own view of the process. */
-  join(owner: ChildOwner, leave: () => void): SharedSession {
-    const session = new SharedSession(this, owner, leave)
+  join(owner: ChildOwner, leave: () => void, probe = false): SharedSession {
+    const session = new SharedSession(this, owner, leave, probe)
     this.sessions.add(session)
     return session
   }
@@ -162,15 +169,17 @@ export class SharedProcess {
    * version (see processSupply.ts).
    */
   speaks(version: string) {
-    return this.version === undefined || this.version === version
+    return this.version === undefined || this.version === knownVersion(version)
   }
 
   /**
    * The handshake, made once per process with the first session's protocol
-   * version; every session's initialize is answered from it.
+   * version; every session's initialize is answered from it. `chooses` is
+   * false for a health probe's.
    */
-  handshakeFor(version: string): Promise<Message> {
-    this.version ??= version
+  handshakeFor(version: string, chooses = true): Promise<Message> {
+    this.version ??= knownVersion(version)
+    if (chooses) this.chosen = true
     if (!this.handshake) {
       this.handshake = new Promise<Message>(
         (resolve) => (this.handshaken = resolve),
@@ -252,12 +261,7 @@ export class SharedProcess {
         entry.session === session &&
         entry.id === (message.params ?? {}).requestId,
     )
-    if (!found) return
-    const [id, entry] = found
-    // A cancelled request may never be answered: it is over for its
-    // session, though the process may still be at it.
-    this.giveUp(id, entry)
-    this.send({ ...message, params: { ...message.params, requestId: id } })
+    if (found) this.giveUp(...found)
   }
 
   // A request of a session's that is over, answered or not.
@@ -267,14 +271,28 @@ export class SharedProcess {
       this.progress.delete(String(entry.progressToken))
   }
 
-  // A request its session gave up on: over for it, so its answer and
-  // progress reach no one, but its session stays busy with it until the
-  // process answers it or GIVEN_UP_MS passes.
+  // A request its session gave up on (cancelled it, or left): over for it,
+  // so its answer and progress reach no one, but its session stays busy
+  // with it until the process answers it.
+  //
+  // The process is not told. What it asks or logs says nothing of which
+  // call it is for, so while a call may still be running, what the process
+  // says may be that call's, and must reach no other session. Told of a
+  // cancellation, a server SHOULD NOT answer, and SDK servers don't, even
+  // when their handler runs on: nothing would ever show the call is over,
+  // and the session would stay busy for good, or, past a time limit, what
+  // a call still running asks would go to another session. Not told, the
+  // server finishes the call and answers, as it would for a client that
+  // waited; that answer ends it. So a call given up on costs other
+  // sessions no more than it did while its client waited, and only for as
+  // long as it really runs: their questions to the process are refused,
+  // and its logs not sent to them, only while it runs and they are busy
+  // too, as with two sessions busy at once. The cost is the server's: it
+  // does the work of a call no one waits for (the protocol lets a server
+  // ignore a cancellation).
   private giveUp(id: string, entry: Outbound) {
     this.settle(id, entry)
-    const timer = setTimeout(() => this.givenUp.delete(id), GIVEN_UP_MS)
-    timer.unref()
-    this.givenUp.set(id, { session: entry.session, timer })
+    this.givenUp.set(id, entry.session)
   }
 
   /** A session's answer to what the process asked it. */
@@ -338,17 +356,11 @@ export class SharedProcess {
     if (this.logs) this.call('logging/setLevel', { level })
   }
 
-  /** A session gone: its requests cancelled, its subscriptions given up. */
+  /** A session gone: its requests given up, its subscriptions too. */
   leave(session: SharedSession) {
     this.sessions.delete(session)
     this.outbound.forEach((entry, id) => {
-      if (entry.session !== session) return
-      this.giveUp(id, entry)
-      this.send({
-        jsonrpc: '2.0',
-        method: 'notifications/cancelled',
-        params: { requestId: id, reason: 'The client left' },
-      })
+      if (entry.session === session) this.giveUp(id, entry)
     })
     // Its progress tokens went with its requests (giveUp).
     this.subscribers.forEach((sessions, uri) => {
@@ -364,11 +376,10 @@ export class SharedProcess {
   // The single session with a request in flight, if exactly one has any:
   // counting those given up on, and sessions that have left.
   private busySession() {
-    const busy = new Set(
-      [...this.outbound.values(), ...this.givenUp.values()].map(
-        ({ session }) => session,
-      ),
-    )
+    const busy = new Set([
+      ...[...this.outbound.values()].map(({ session }) => session),
+      ...this.givenUp.values(),
+    ])
     return busy.size === 1 ? [...busy][0] : undefined
   }
 
@@ -386,9 +397,8 @@ export class SharedProcess {
       }
       const entry = this.outbound.get(id)
       if (!entry) {
-        // Given up on, and answered after all: for no one, and no longer
-        // keeping its session busy.
-        clearTimeout(this.givenUp.get(id)?.timer)
+        // Given up on, and answered: for no one, and no longer keeping its
+        // session busy.
         this.givenUp.delete(id)
         return
       }
@@ -509,7 +519,6 @@ export class SharedProcess {
     this.outbound.clear()
     // Nor will what was given up on be answered; a new process's questions
     // are its own.
-    this.givenUp.forEach(({ timer }) => clearTimeout(timer))
     this.givenUp.clear()
     this.progress.clear()
     this.asked.clear()
@@ -552,6 +561,8 @@ export class SharedSession implements Peer {
     private readonly shared: SharedProcess,
     private readonly owner: ChildOwner,
     private readonly leaveSlot: () => void,
+    // A health probe's: its initialize doesn't choose the version.
+    private readonly probe = false,
   ) {}
 
   get gone() {
@@ -597,10 +608,12 @@ export class SharedSession implements Peer {
     switch (m.method) {
       case 'initialize':
         this.initializing = m.id
-        void this.shared.handshakeFor(params.protocolVersion).then((answer) => {
-          if (this.initializing !== m.id) return
-          this.deliver({ ...answer, id: m.id })
-        })
+        void this.shared
+          .handshakeFor(params.protocolVersion, !this.probe)
+          .then((answer) => {
+            if (this.initializing !== m.id) return
+            this.deliver({ ...answer, id: m.id })
+          })
         return
       case 'logging/setLevel':
         // A level the protocol doesn't have is refused, as a server would.

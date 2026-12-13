@@ -200,33 +200,34 @@ test('progress tokens are renumbered, and progress reaches its own session', asy
   assert.equal(progressOf(b).length, 1)
 })
 
-test('a session cancels only its own requests', async () => {
+test('a session cancels only its own requests, and the process is not told', async () => {
   const { process, a, b } = await ready()
   a.send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
   a.send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: {} })
   const sent = process.last('tools/call')
+  // b can't cancel a's: a still gets its answer.
   b.send({
     jsonrpc: '2.0',
     method: 'notifications/cancelled',
-    params: { requestId: 3 },
+    params: { requestId: 2 },
   })
-  assert.equal(
-    process.written.filter((m) => m.method === 'notifications/cancelled')
-      .length,
-    0,
-  )
+  process.say({ jsonrpc: '2.0', id: process.last('tools/list').id, result: {} })
+  assert.deepEqual(a.answer(2).result, {})
   a.send({
     jsonrpc: '2.0',
     method: 'notifications/cancelled',
     params: { requestId: 3, reason: 'no' },
   })
-  const cancel = process.last('notifications/cancelled')
-  assert.equal(cancel.params.requestId, sent.id)
-  // Cancelled, it is over: a late answer goes nowhere, and once the other
-  // is answered too, a is busy with nothing.
+  // The process finishes what it was doing, and its answer ends it.
+  assert.equal(
+    process.written.filter((m) => m.method === 'notifications/cancelled')
+      .length,
+    0,
+  )
+  // Cancelled, it is over: a late answer goes nowhere, and a is busy with
+  // nothing.
   process.say({ jsonrpc: '2.0', id: sent.id, result: {} })
   assert.equal(a.answer(3), undefined)
-  process.say({ jsonrpc: '2.0', id: process.last('tools/list').id, result: {} })
   process.say({ jsonrpc: '2.0', id: 90, method: 'roots/list' })
   assert.match(
     process.written.find((m) => m.id === 90)!.error.message,
@@ -619,7 +620,7 @@ test('roots changes and other notifications from a session', async () => {
   )
 })
 
-test('a session that leaves cancels what it had in flight', async () => {
+test('a session that leaves gives up what it had in flight', async () => {
   const { process, a, b } = await ready()
   a.send({
     jsonrpc: '2.0',
@@ -633,12 +634,9 @@ test('a session that leaves cancels what it had in flight', async () => {
   await a.peer.stop()
   await a.peer.stop()
   assert.equal(a.left, 1)
-  assert.deepEqual(process.last('notifications/cancelled'), {
-    jsonrpc: '2.0',
-    method: 'notifications/cancelled',
-    params: { requestId: sent.id, reason: 'The client left' },
-  })
-  // What it was owed goes nowhere.
+  // The process is not told (see giveUp), and what it was owed goes
+  // nowhere.
+  assert.equal(process.last('notifications/cancelled'), undefined)
   process.say({ jsonrpc: '2.0', id: sent.id, result: {} })
   a.send({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
   assert.equal(a.answer(21), undefined)

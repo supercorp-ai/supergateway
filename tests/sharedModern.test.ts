@@ -134,7 +134,7 @@ test('progress and subscriptions reach their own request, under its own tokens',
   assert.equal(a.received.length + b.received.length, 2)
 })
 
-test('a request cancels only its own', async () => {
+test('a request cancels only its own; the process is told only of a listen', async () => {
   const { process, request } = setup()
   const a = request()
   const b = request()
@@ -142,21 +142,43 @@ test('a request cancels only its own', async () => {
   await b.child.start()
   await a.child.send(call(1, { progressToken: 'p' }) as never)
   const sent = process.written[0]
-  await b.child.send({
-    jsonrpc: '2.0',
-    method: 'notifications/cancelled',
-    params: { requestId: 1 },
-  } as never)
+  const cancel = (requestId: number) =>
+    ({
+      jsonrpc: '2.0',
+      method: 'notifications/cancelled',
+      params: { requestId },
+    }) as never
+  await b.child.send(cancel(1))
   assert.equal(process.written.length, 1)
+  // b's cancel left a's call a's: its answer reaches a.
+  process.say({ jsonrpc: '2.0', id: sent.id, result: {} })
+  assert.equal(a.answer(1).id, 1)
+  // A call cancelled: given up on, and the process is not told.
+  await a.child.send(call(2) as never)
+  await a.child.send(cancel(2))
+  assert.equal(process.written.length, 2)
+  // A listen cancelled: the process is told, under its own id, and what
+  // it says for it after reaches no one.
   await a.child.send({
     jsonrpc: '2.0',
-    method: 'notifications/cancelled',
-    params: { requestId: 1 },
+    id: 3,
+    method: 'subscriptions/listen',
+    params: {},
   } as never)
+  const listen = process.last('subscriptions/listen')
+  await a.child.send(cancel(3))
   assert.equal(
     process.last('notifications/cancelled').params.requestId,
-    sent.id,
+    listen.id,
   )
+  process.say({
+    jsonrpc: '2.0',
+    method: 'notifications/tools/list_changed',
+    params: {
+      _meta: { 'io.modelcontextprotocol/subscriptionId': listen.id },
+    },
+  })
+  assert.equal(a.received.length, 1)
   // Other notifications pass as they are.
   await a.child.send({ jsonrpc: '2.0', method: 'notifications/x' } as never)
   assert.equal(process.last('notifications/x').method, 'notifications/x')
@@ -179,18 +201,31 @@ test('a message for no one goes to the one request in flight, or none', async ()
   assert.equal(b.received.length, 0)
 })
 
-test('a request that ends cancels what it has in flight, and lets go of its place', async () => {
+test('a request that ends gives up what it has in flight, cancels its listen, and lets go of its place', async () => {
   const { process, request } = setup()
   const a = request()
   await a.child.start()
   await a.child.send(call(1) as never)
   await a.child.send(call(2, { progressToken: 'q' }) as never)
+  await a.child.send({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'subscriptions/listen',
+    params: {},
+  } as never)
   await a.child.close()
   await a.child.close()
-  assert.equal(
-    process.written.filter((m) => m.method === 'notifications/cancelled')
-      .length,
-    2,
+  const cancels = process.written.filter(
+    (m) => m.method === 'notifications/cancelled',
+  )
+  assert.deepEqual(
+    cancels.map((m) => m.params),
+    [
+      {
+        requestId: process.last('subscriptions/listen').id,
+        reason: 'The client left',
+      },
+    ],
   )
   assert.equal(a.released(), 1)
   assert.equal(a.closed(), 1)
@@ -211,7 +246,14 @@ test('a request that ends cancels what it has in flight, and lets go of its plac
   }
   const two = request()
   await two.child.start()
-  await two.child.send(call(5) as never).catch(() => {})
+  await two.child
+    .send({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'subscriptions/listen',
+      params: {},
+    } as never)
+    .catch(() => {})
   await two.child.close()
 })
 
@@ -346,13 +388,16 @@ test('messages without params, a send before start, and a server that asks anywa
   process.say({ jsonrpc: '2.0', method: 'notifications/x' })
   process.say({ jsonrpc: '2.0', method: 'notifications/progress' })
   assert.equal(a.received.length + b.received.length, 0)
-  // One leaving cancels its own calls, not the other's.
+  // One leaving gives up its own calls, not the other's, and tells the
+  // process nothing.
   await a.child.close()
-  const cancels = process.written.filter(
-    (m) => m.method === 'notifications/cancelled',
+  assert.equal(
+    process.written.filter((m) => m.method === 'notifications/cancelled')
+      .length,
+    0,
   )
-  assert.equal(cancels.length, 1)
-  assert.equal(cancels[0].params.requestId, process.written[0].id)
+  process.say({ jsonrpc: '2.0', id: process.written[1].id, result: {} })
+  assert.equal(b.answer(1).id, 1)
 })
 
 test('a request cancelled, or answered, is owed nothing more: a late answer or progress reaches no one', async () => {
@@ -375,12 +420,12 @@ test('a request cancelled, or answered, is owed nothing more: a late answer or p
     params: { progressToken: sent.params._meta.progressToken, progress: 1 },
   })
   assert.deepEqual(a.received, [])
-  // Leaving later cancels nothing twice.
+  // Leaving later gives up nothing twice, and the process is told nothing.
   await a.child.close()
   assert.equal(
     process.written.filter((m) => m.method === 'notifications/cancelled')
       .length,
-    1,
+    0,
   )
   // Answered: its progress token is let go with it.
   const b = request()

@@ -142,7 +142,8 @@ function withoutConfig(
   given: Set<string>,
   env: Sources['env'],
 ): Resolution {
-  for (const key of SET_BY_THE_GATEWAY) delete cli[key]
+  // forEach: a list that is never empty has no zero-iteration case.
+  SET_BY_THE_GATEWAY.forEach((key) => delete cli[key])
   if (cli.checkConfig)
     return {
       warnings: [],

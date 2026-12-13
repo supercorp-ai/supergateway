@@ -10,10 +10,11 @@ import { expectedPhases, PHASES, verdict } from '../scripts/soak-verdict.mjs'
 // phase its duration implies must run and pass, so a five-hour run can't go
 // green as a 15-hour one (run 49007191649, 2026-12-12).
 
+// Windows checks the workflow out with CRLF line endings.
 const workflow = readFileSync(
   join(import.meta.dirname, '..', '.github', 'workflows', 'release-soak.yaml'),
   'utf8',
-)
+).replace(/\r\n/g, '\n')
 
 // The `needs` context of a campaign of `duration` where every phase it runs
 // passed and the rest were skipped, with `changes` on top.

@@ -18,12 +18,7 @@ import { PROCESS_KEYS } from './configKeys.js'
  */
 
 // Settings for an entry's URL rather than for a process.
-export const URL_SETTINGS = [
-  'maxSessions',
-  'maxQueuedRequests',
-  'queueTimeout',
-  'requestTimeout',
-] as const
+export const URL_SETTINGS = ['maxSessions', 'requestTimeout'] as const
 type UrlSetting = (typeof URL_SETTINGS)[number]
 type Setting = keyof ProcessOptions | UrlSetting
 
@@ -41,11 +36,10 @@ interface Holder {
   local: boolean
 }
 
-/** One entry's view: how it is served, and what runs its server. */
+/** One entry's view: how it is served. */
 interface Served {
   transport: Transport
   stateful: boolean
-  holders: Holder[]
 }
 
 // Why a setting can't apply to a process holder, given what applies so far.
@@ -71,16 +65,6 @@ function processReason(
       return sharing === 'sequential'
         ? undefined
         : 'only "processSharing": "sequential" keeps idle processes'
-    case 'processMaxRequests':
-    case 'processMaxAge':
-      return sharing === 'none'
-        ? 'with "processSharing": "none" a process serves one client and stops; use "sequential" or "all"'
-        : undefined
-    case 'processRestart':
-      return sharing === 'all' ||
-        (sharing === 'sequential' && (applied.minProcesses ?? 0) > 0)
-        ? undefined
-        : 'only a process that is kept running is restarted: "processSharing": "all", or "sequential" with "minProcesses"'
     default:
       return undefined
   }
@@ -88,11 +72,7 @@ function processReason(
 
 // Why a setting can't apply to an entry's URL; nothing for one that applies
 // wherever an entry is served.
-function urlReason(
-  key: UrlSetting,
-  served: Served,
-  top: ProcessOptions,
-): string | undefined {
+function urlReason(key: UrlSetting, served: Served): string | undefined {
   // A server on stdio has been refused by now, so the transport is SSE,
   // WebSocket or Streamable HTTP, and only stateless HTTP has no sessions.
   const sessions = served.transport !== 'streamableHttp' || served.stateful
@@ -101,17 +81,6 @@ function urlReason(
       return sessions
         ? undefined
         : 'only SSE, WebSocket and stateful Streamable HTTP have sessions'
-    case 'maxQueuedRequests':
-    case 'queueTimeout':
-      if (served.transport !== 'streamableHttp')
-        return 'only Streamable HTTP requests wait for a process; a new SSE or WebSocket session past "maxProcesses" is refused'
-      return served.holders.some(
-        (holder) =>
-          holder.local &&
-          resolveHolder(holder, top).applied.maxProcesses !== undefined,
-      )
-        ? undefined
-        : 'requests wait only when "maxProcesses" limits the processes'
   }
 }
 
@@ -195,7 +164,6 @@ export function checkProcesses(
     const served: Served = {
       transport,
       stateful: (entry.stateful ?? top.stateful) === true,
-      holders,
     }
     if (transport === 'stdio') {
       const set = [...PROCESS_KEYS, ...URL_SETTINGS].find(
@@ -231,7 +199,7 @@ export function checkProcesses(
       })
     URL_SETTINGS.forEach((key) => {
       if ((entry[key] ?? top[key]) === undefined) return
-      const reason = urlReason(key, served, defaults)
+      const reason = urlReason(key, served)
       if (reason === undefined) {
         if (entry[key] === undefined) usedAtTop.add(key)
       } else if (entry[key] !== undefined) fail([...path, key], message(reason))

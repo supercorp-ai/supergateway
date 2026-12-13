@@ -66,13 +66,7 @@ export const PROCESS_READERS: Readers<ProcessOptions> = {
   maxProcesses: atLeast(1),
   minProcesses: atLeast(0),
   processIdleTimeout: atLeast(1),
-  processMaxRequests: atLeast(1),
-  processMaxAge: atLeast(1),
-  processMaxMemory: atLeast(1),
-  processRestart: (value, path, fail) =>
-    oneOf(value, path, ['onFailure', 'never'], fail) as 'onFailure' | 'never',
   processStartTimeout: atLeast(1),
-  processStopTimeout: atLeast(0),
 }
 
 export const ENDPOINT_READERS: Readers<EndpointOptions> = {
@@ -113,8 +107,6 @@ export const ENDPOINT_READERS: Readers<EndpointOptions> = {
   headers: stringMap,
   oauth2Bearer: text,
   maxSessions: atLeast(1),
-  maxQueuedRequests: atLeast(0),
-  queueTimeout: atLeast(1),
   requestTimeout: atLeast(1),
   ...PROCESS_READERS,
 }

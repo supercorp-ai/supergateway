@@ -341,21 +341,14 @@ These settings change that. They go in a [config file](#several-servers-from-a-c
   - `"all"`: every client of the server shares its processes at once. The process sees one client, the gateway: it is initialized once, with no client capabilities, and each client's `initialize` is answered from that.
     - Each client still sees a server of its own: its request ids, progress, cancellations, subscriptions, log level and tasks stay its own.
     - What the server asks a client during a call (sampling, elicitation, roots) goes to the one client with a call in flight; with none or several, the server is told no client can answer.
-    - A process that stops fails the requests it had, and is started again (see `processRestart`); its clients stay connected.
+    - A process that stops fails the requests it had, and is started again; its clients stay connected. The wait before a restart doubles from 1 s up to 30 s. After 5 restarts within a minute it gives up: the health check (`"healthCheck": "server"`) fails, and new clients get `503`. A process started for a `serverProcess` key or env counts its restarts on its own: when it gives up, only the clients of that key or env get `503`, for a minute.
     - Legacy clients and 2026-07-28 requests use separate shared processes.
 - **`"maxProcesses"`**: the most processes the server runs at once. For `"all"`, how many shared processes (1 by default), with clients spread across them; legacy and 2026-07-28 clients each have up to this many.
-  - A stateless or 2026-07-28 request past it waits for a process (see `queueTimeout`), then gets `503` with `Retry-After`.
+  - A stateless or 2026-07-28 request past it waits up to 30 s for a process, then gets `503` with `Retry-After`.
   - A new session past it (SSE, stateful HTTP) gets `503` with `Retry-After` at once; a WebSocket is closed with code 1013 (try again later).
-- **`"minProcesses"`**: processes started up front and kept running (`"sequential"` or `"all"`). It also shows at startup whether the server starts at all.
+- **`"minProcesses"`**: processes started up front and kept running (`"sequential"` or `"all"`). It also shows at startup whether the server starts at all. One that stops is started again, with the same waits as above.
 - **`"processIdleTimeout"`**: ms an idle kept process waits before it is stopped (`"sequential"`). Never below `minProcesses`.
-- **`"maxQueuedRequests"`**: how many requests may wait for a process (Streamable HTTP, with `maxProcesses`). Past it, `503` at once.
-- **`"queueTimeout"`**: ms a request waits for a process. 30000 by default.
-- **`"processMaxRequests"`**: replace a process after it has served this many clients (`"sequential"` or `"all"`). It finishes with the clients it has.
-- **`"processMaxAge"`**: replace a process after this many ms (`"sequential"` or `"all"`), the same way.
-- **`"processMaxMemory"`**: MB a server's processes (the whole process tree, wrapper included) may use. Past it, the process is stopped at once: what it was doing fails. In `"all"` it is then started again.
-- **`"processRestart"`**: `"onFailure"` (the default) or `"never"`. Whether a process kept running (`"all"`, or `"sequential"` with `minProcesses`) is started again when it stops by itself. The wait doubles from 1 s up to 30 s. After 5 restarts within a minute it gives up: the health check (`"healthCheck": "server"`) fails, and with `"all"` new clients get `503`. A process started for a `serverProcess` key or env counts its restarts on its own: when it gives up, only the clients of that key or env get `503`, for a minute. Neither it nor a process started with the server's own env affects the other's clients.
 - **`"processStartTimeout"`**: ms from a process's first request until it says anything. Past it, the request fails and the process is stopped.
-- **`"processStopTimeout"`**: ms a stopped process has between SIGTERM and SIGKILL. 5000 by default. On Windows a server's process tree is ended at once.
 - **`"maxSessions"`**: the most live sessions (SSE, WebSocket, stateful Streamable HTTP) a server's URL takes. Past it, `503` with `Retry-After`, or WebSocket close code 1013.
 - **`"requestTimeout"`**: ms a client's request may take. Past it, the request is cancelled at the server and answered with error `-32001`. Any server, local or remote; `initialize` is left to `processStartTimeout`.
 

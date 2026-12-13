@@ -146,19 +146,12 @@ interface SupergatewayProcessConfig {
   maxProcesses?: number
   minProcesses?: number
   processIdleTimeout?: number
-  processMaxRequests?: number
-  processMaxAge?: number
-  processMaxMemory?: number
-  processRestart?: 'onFailure' | 'never'
   processStartTimeout?: number
-  processStopTimeout?: number
 }
 
 /** Limits on a server's URL: see the README's "Server processes". */
 interface SupergatewayLimitConfig {
   maxSessions?: number
-  maxQueuedRequests?: number
-  queueTimeout?: number
   requestTimeout?: number
 }
 

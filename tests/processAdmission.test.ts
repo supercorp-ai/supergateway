@@ -95,25 +95,9 @@ const busy = async (response: Response) => {
 }
 
 test(
-  'stateless: past maxProcesses a request waits, or is refused with 503',
+  'stateless: past maxProcesses a request waits, and one whose client leaves is dropped',
   options,
   async (t) => {
-    const refusing = await gateway(t, {
-      ...slowServer(500),
-      outputTransport: 'streamableHttp',
-      maxProcesses: 1,
-      maxQueuedRequests: 0,
-    })
-    const [a, b] = await Promise.all([
-      post(`${refusing.base}/mcp`, initialize(1)),
-      post(`${refusing.base}/mcp`, initialize(2)),
-    ])
-    const statuses = [a.status, b.status].sort()
-    assert.deepEqual(statuses, [200, 503])
-    assert.match(
-      await busy(a.status === 503 ? a : b),
-      /every server process is busy and 0 requests are already waiting/,
-    )
     // With room to wait, both are served, one after the other.
     const waiting = await gateway(t, {
       ...slowServer(300),
@@ -128,26 +112,27 @@ test(
       both.map((response) => response.status),
       [200, 200],
     )
-    // Waited too long: refused, with when to retry.
-    const impatient = await gateway(t, {
-      ...slowServer(800),
-      outputTransport: 'streamableHttp',
-      maxProcesses: 1,
-      queueTimeout: 100,
-    })
-    const [c, d] = await Promise.all([
-      post(`${impatient.base}/mcp`, initialize(1)),
-      post(`${impatient.base}/mcp`, initialize(2)),
-    ])
-    const late = c.status === 503 ? c : d
-    assert.equal(late.headers.get('retry-after'), '1')
-    assert.match(await busy(late), /no server process was free within 100 ms/)
-    // A refused request is answered and nothing more: no server is started
-    // or asked for it, so nothing fails over it.
-    for (const { gateway } of [refusing, impatient]) {
-      const said = gateway.output() + gateway.errors()
-      assert.doesNotMatch(said, /Child process failure|ERR_HTTP_HEADERS_SENT/)
-    }
+    // A client that leaves while it waits: its request is dropped, and no
+    // server is started or asked for it, so nothing fails over it.
+    const leaving = new AbortController()
+    const holder = post(`${waiting.base}/mcp`, initialize(1))
+    await delay(100)
+    const left = fetch(`${waiting.base}/mcp`, {
+      method: 'POST',
+      signal: leaving.signal,
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify(initialize(2)),
+    }).catch(() => undefined)
+    await delay(100)
+    leaving.abort()
+    assert.equal(await left, undefined)
+    assert.equal((await holder).status, 200)
+    assert.equal((await post(`${waiting.base}/mcp`, initialize(3))).status, 200)
+    const said = waiting.gateway.output() + waiting.gateway.errors()
+    assert.doesNotMatch(said, /Child process failure|ERR_HTTP_HEADERS_SENT/)
   },
 )
 

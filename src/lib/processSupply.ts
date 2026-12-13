@@ -20,7 +20,6 @@ import {
   type Reservation,
   type Slot,
 } from './processPool.js'
-import { memoryOf } from './processMemory.js'
 import { probeServer, type Health } from './serverHealth.js'
 import { SharedProcess, knownVersion } from './sharedProcess.js'
 import { SharedModernChild, SharedModernProcess } from './sharedModern.js'
@@ -33,10 +32,6 @@ export type Era = 'legacy' | 'modern'
 export type Admission =
   | { reservation: Reservation<ServerProcess>; lease?: undefined }
   | { lease: Lease<ServerProcess>; reservation?: undefined }
-
-// How long a request waits for a process past the cap, unless
-// `queueTimeout` says otherwise.
-export const QUEUE_TIMEOUT_MS = 30_000
 
 // A kept process's handshake: the initialize it was sent, and its answer.
 interface Handshake {
@@ -96,7 +91,6 @@ export class ProcessSupply {
     readonly processes: ProcessOptions,
     children: OwnedChildProcesses,
     readonly logger: Logger,
-    queue: { maxQueuedRequests?: number; queueTimeout?: number },
   ) {
     this.sharing = processes.processSharing ?? 'none'
     this.pool = new ProcessPool<ServerProcess>({
@@ -115,16 +109,9 @@ export class ProcessSupply {
         max: processes.maxProcesses,
         min: processes.minProcesses ?? 0,
         idleTimeout: processes.processIdleTimeout,
-        maxQueued: queue.maxQueuedRequests,
-        queueTimeout: queue.queueTimeout ?? QUEUE_TIMEOUT_MS,
-        maxUses: processes.processMaxRequests,
-        maxAge: processes.processMaxAge,
-        maxMemory: processes.processMaxMemory,
-        restart: (processes.processRestart ?? 'onFailure') === 'onFailure',
       },
       logger,
       label: 'Server',
-      memoryOf,
       replaced: (slot) => this.replaced(slot),
       lost: (slot) => this.lost(slot),
     })
@@ -662,7 +649,7 @@ export const suppliesOf = (children: OwnedChildProcesses) => [
 
 /**
  * The supply of a local server's processes, if its settings need one: a
- * mode other than `none`, a cap, or a memory limit. Without, its processes
+ * mode other than `none`, or a cap. Without, its processes
  * are started as they always were, one per client, and none is kept.
  */
 export function supplyOf(
@@ -675,14 +662,12 @@ export function supplyOf(
   },
   children: OwnedChildProcesses,
   logger: Logger,
-  queue: { maxQueuedRequests?: number; queueTimeout?: number } = {},
 ): ProcessSupply | undefined {
   const { processes } = source
   if (
     !processes ||
     ((processes.processSharing ?? 'none') === 'none' &&
-      processes.maxProcesses === undefined &&
-      processes.processMaxMemory === undefined)
+      processes.maxProcesses === undefined)
   )
     return undefined
   let bySource = supplies.get(children)
@@ -700,7 +685,6 @@ export function supplyOf(
         processes,
         children,
         logger,
-        queue,
       )),
     )
   return source.client ? supply.as(source.client) : supply
@@ -773,7 +757,6 @@ export const localSupply = (
   source: {
     stdioCmd?: ChildCommand
     processes?: ProcessOptions
-    queue?: { maxQueuedRequests?: number; queueTimeout?: number }
   },
   children: OwnedChildProcesses,
   logger: Logger,
@@ -784,7 +767,6 @@ export const localSupply = (
         source as { stdioCmd: ChildCommand; processes?: ProcessOptions },
         children,
         logger,
-        source.queue,
       )
 
 /**

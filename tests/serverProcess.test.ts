@@ -41,7 +41,7 @@ test('what a server says reaches its owner: messages, other lines, stderr, its e
     {},
     owner,
   )
-  assert.ok(server.pid! > 0)
+  assert.ok(server.child.pid! > 0)
   assert.equal(server.gone, false)
   let exited = false
   server.onExit(() => (exited = true))
@@ -62,7 +62,7 @@ test('a server that does not answer in processStartTimeout fails and is stopped'
   const server = new ServerProcess(
     script('setInterval(() => {}, 1000)'),
     children,
-    { processStartTimeout: 100, processStopTimeout: 100 },
+    { processStartTimeout: 100 },
     owner,
   )
   await server.write({ jsonrpc: '2.0', id: 1, method: 'ping' })

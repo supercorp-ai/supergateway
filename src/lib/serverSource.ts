@@ -27,8 +27,6 @@ export type ServerSource = (
       stdioCmd: ChildCommand
       /** How its processes run: only a config file (or the library) sets it. */
       processes?: ProcessOptions
-      /** How long, and how many, requests wait for one of its processes. */
-      queue?: { maxQueuedRequests?: number; queueTimeout?: number }
       upstream?: undefined
       combined?: undefined
     }
@@ -134,13 +132,12 @@ function serverPeer(
   if (source.upstream)
     return upstreamPeer(source.upstream, children, logger, label)
   // Settings that keep, share or limit its processes: from its pool.
-  const supply = supplyOf(source, children, logger, source.queue)
+  const supply = supplyOf(source, children, logger)
   if (supply) return supply.peer(admission)
   const child = spawnCommand(spawn, source.stdioCmd, children.spawnOptions)
-  const { processStopTimeout, processStartTimeout } = source.processes ?? {}
   return processPeer(
     child,
-    children.own(child, processStopTimeout),
-    processStartTimeout,
+    children.own(child),
+    source.processes?.processStartTimeout,
   )
 }

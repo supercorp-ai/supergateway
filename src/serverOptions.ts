@@ -70,9 +70,7 @@ const sourceOf = (argv: Cli, logger: Logger): ServerSource => {
     return {
       combined: {
         name: argv.stdio!,
-        members: members.map((member) =>
-          memberSource(member, logger, queueOf(argv)),
-        ),
+        members: members.map((member) => memberSource(member, logger)),
         warned: new Set(),
       },
       toolNames,
@@ -83,7 +81,7 @@ const sourceOf = (argv: Cli, logger: Logger): ServerSource => {
       toolNames,
       // Only a config file sets these; without them, nothing changes.
       ...(argv.processes
-        ? { processes: argv.processes as ProcessOptions, queue: queueOf(argv) }
+        ? { processes: argv.processes as ProcessOptions }
         : {}),
     }
   return {
@@ -109,7 +107,6 @@ const memberSource = (
     processes,
   }: MemberServer,
   logger: Logger,
-  queue: ReturnType<typeof queueOf>,
 ): ServerSource & { name: string } => {
   const names = ToolNames.of({ toolPrefix, tools, toolNames }, logger)
   return upstream
@@ -123,14 +120,8 @@ const memberSource = (
         name,
         stdioCmd: command!,
         toolNames: names,
-        ...(processes ? { processes, queue } : {}),
+        ...(processes ? { processes } : {}),
       }
-}
-
-// How long, and how many, requests wait for a process past `maxProcesses`.
-const queueOf = (argv: Cli) => {
-  const { maxQueuedRequests, queueTimeout } = (argv.limits ?? {}) as UrlLimits
-  return { maxQueuedRequests, queueTimeout }
 }
 
 // The tools a client sees of the server: none rewritten unless --toolPrefix,

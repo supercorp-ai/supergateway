@@ -21,9 +21,8 @@ const UNREAPED_GRACE_MS = 1000
 const TASKKILL_TIMEOUT_MS = 15000
 const TASKKILL_ATTEMPTS = 3
 const TASKKILL_RETRY_MS = 250
-// How long a stopped server has between SIGTERM and SIGKILL, unless its
-// `processStopTimeout` says otherwise.
-export const STOP_GRACE_MS = 5000
+// How long a stopped server has between SIGTERM and SIGKILL.
+const STOP_GRACE_MS = 5000
 // Node reports a process's exit a moment after the process is gone: on
 // Windows after taskkill has ended it, on POSIX after its group stops
 // answering signals. The gateway's close waits up to this long for the
@@ -54,10 +53,7 @@ export class OwnedChildProcesses {
     private readonly exited: NonNullable<ServerHooks['processExit']> = () => {},
   ) {}
 
-  own(
-    child: ChildProcessWithoutNullStreams,
-    stopGraceMs = STOP_GRACE_MS,
-  ): () => Promise<void> {
+  own(child: ChildProcessWithoutNullStreams): () => Promise<void> {
     const grouped = this.spawnOptions.detached
     const pid = child.pid
     let stopped: Promise<void> | undefined
@@ -114,7 +110,7 @@ export class OwnedChildProcesses {
         return
       }
       if (signal('SIGTERM')) {
-        const deadline = Date.now() + stopGraceMs
+        const deadline = Date.now() + STOP_GRACE_MS
         while (signal(0)) {
           if (Date.now() >= deadline) {
             ended = signal('SIGKILL')

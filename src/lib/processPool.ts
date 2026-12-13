@@ -2,7 +2,7 @@ import type { Logger } from '../types.js'
 
 /**
  * A server's processes for one entry (or one combined server): how many run,
- * which are kept for the next client, and when one is replaced. The rules
+ * which are kept for the next client, and when one is restarted. The rules
  * are `processSharing` and the settings around it; what a process speaks
  * (the handshake a reused one has made, the messages of several clients on
  * a shared one) is the business of the peers built on a pool.
@@ -15,8 +15,6 @@ import type { Logger } from '../types.js'
 
 /** What a pool needs of a process. */
 export interface PoolProcess {
-  /** Its process id, to measure its memory; none if it never started. */
-  readonly pid: number | undefined
   /** Stops it; resolves once it is gone. */
   stop(): Promise<void>
   /** Called once, when it ends by itself or is stopped. */
@@ -30,18 +28,6 @@ export interface PoolSettings {
   min: number
   /** How long an idle process is kept, when processes are reused. */
   idleTimeout?: number
-  /** How many leases may wait for a process; unlimited when unset. */
-  maxQueued?: number
-  /** How long a lease waits for a process before it is refused. */
-  queueTimeout: number
-  /** Uses (leases, or clients on a shared process) before it is replaced. */
-  maxUses?: number
-  /** How long a process serves before it is replaced. */
-  maxAge?: number
-  /** Megabytes a process may use; past it, it is stopped. */
-  maxMemory?: number
-  /** Whether a process that ends by itself is started again. */
-  restart: boolean
 }
 
 /** Why a client got no process: the cap was reached and stayed reached. */
@@ -97,8 +83,8 @@ export const RESTART_LIMIT = 5
 export const RESTART_WINDOW_MS = 60_000
 // The first restart's wait, doubled after each one up to the last.
 export const RESTART_BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 30000]
-// How often a process's memory is measured, when it has a limit.
-export const MEMORY_SAMPLE_MS = 5000
+// How long a lease waits for a process past the cap before it is refused.
+export const QUEUE_TIMEOUT_MS = 30_000
 
 interface Held<P extends PoolProcess> extends Slot<P> {
   process: P
@@ -108,10 +94,7 @@ interface Held<P extends PoolProcess> extends Slot<P> {
   partition?: string
   /** Leases, or clients on a shared process, holding it now. */
   holders: number
-  uses: number
-  retired: boolean
   idle?: NodeJS.Timeout
-  ageTimer?: NodeJS.Timeout
 }
 
 interface Waiter<P extends PoolProcess> {
@@ -135,8 +118,6 @@ export interface PoolOptions<P extends PoolProcess> {
   logger: Logger
   /** Names the pool in its log lines: the entry, or entry and server. */
   label: string
-  /** A process's memory in MB, if it can be told. */
-  memoryOf?: (pid: number) => Promise<number | undefined>
   /** A shared slot's new process, after a restart. */
   replaced: (slot: Slot<P>) => void
   /** A shared slot the pool gave up on: its clients are on their own. */
@@ -145,8 +126,8 @@ export interface PoolOptions<P extends PoolProcess> {
   backoff?: number[]
   /** How long restarts are counted for. */
   restartWindowMs?: number
-  /** How often memory is measured. */
-  memorySampleMs?: number
+  /** How long a lease waits for a process past the cap. */
+  queueTimeoutMs?: number
 }
 
 /**
@@ -198,7 +179,6 @@ export class ProcessPool<P extends PoolProcess> {
   // Partitions given up on, until when.
   private readonly givenUp = new Map<string, number>()
   private restarted = 0
-  private memoryTimer?: NodeJS.Timeout
   private closed = false
   /** Whether restarts have failed past their limit: no new clients. */
   unhealthy = false
@@ -248,7 +228,7 @@ export class ProcessPool<P extends PoolProcess> {
 
   /**
    * Room for one client under the cap, now or once some is freed; refused
-   * when too many already wait, the wait is too long, or the client leaves.
+   * when the wait is too long, or the client leaves.
    */
   reserve(signal?: AbortSignal): Promise<Reservation<P>> {
     if (this.closed) return Promise.reject(new PoolAborted('Shutting down'))
@@ -305,8 +285,7 @@ export class ProcessPool<P extends PoolProcess> {
     }
     const open = [...this.held].filter(
       (slot) =>
-        !slot.retired &&
-        ((mayClaim(client) && slot.key === undefined) || slot.key === key),
+        (mayClaim(client) && slot.key === undefined) || slot.key === key,
     )
     const unclaimed = open.find((slot) => slot.key === undefined)
     if (unclaimed) return this.take(unclaimed, key, false, client)
@@ -349,9 +328,7 @@ export class ProcessPool<P extends PoolProcess> {
   private roomInEra(key: string | undefined) {
     const { max } = this.settings
     if (max === undefined) return true
-    const era = [...this.held].filter(
-      (slot) => !slot.retired && eraOf(slot.key) === eraOf(key),
-    )
+    const era = [...this.held].filter((slot) => eraOf(slot.key) === eraOf(key))
     return era.length < max
   }
 
@@ -374,9 +351,7 @@ export class ProcessPool<P extends PoolProcess> {
 
   // The least busy process of the key's era (and partition), if any.
   private leastOfEra(key: string | undefined) {
-    const kin = [...this.held].filter(
-      (slot) => !slot.retired && eraOf(slot.key) === eraOf(key),
-    )
+    const kin = [...this.held].filter((slot) => eraOf(slot.key) === eraOf(key))
     return kin.length
       ? kin.reduce((a, b) => (b.holders < a.holders ? b : a))
       : undefined
@@ -413,9 +388,7 @@ export class ProcessPool<P extends PoolProcess> {
 
   // An idle, reusable process that made this handshake, or none yet.
   private idleFor(key: string | undefined, unclaimed: boolean) {
-    const idle = [...this.held].filter(
-      (slot) => slot.holders === 0 && !slot.retired,
-    )
+    const idle = [...this.held].filter((slot) => slot.holders === 0)
     return (
       idle.find((slot) => slot.key !== undefined && slot.key === key) ??
       (unclaimed ? idle.find((slot) => slot.key === undefined) : undefined)
@@ -450,15 +423,9 @@ export class ProcessPool<P extends PoolProcess> {
       partition: client?.partition,
       key,
       holders: 0,
-      uses: 0,
-      retired: false,
     }
     this.held.add(slot)
     this.watch(slot)
-    const { maxAge } = this.settings
-    if (maxAge !== undefined)
-      slot.ageTimer = setTimeout(() => this.retire(slot, 'its age'), maxAge)
-    this.sampleMemory()
     return slot
   }
 
@@ -467,34 +434,28 @@ export class ProcessPool<P extends PoolProcess> {
   private watch(slot: Held<P>) {
     slot.process.onExit(() => {
       if (this.closed || !this.held.has(slot)) return
-      const { restart, min } = this.settings
       if (this.options.shared) {
         // A shared slot keeps its clients: its process is started again.
-        if (restart && !slot.retired)
-          this.afterBackoff(
-            slot.partition,
-            () => {
-              // Stopped while it waited (idle, evicted, retired): not again.
-              if (!this.held.has(slot)) return
-              slot.process = this.options.spawn(slot.env)
-              this.watch(slot)
-              this.options.replaced(slot)
-            },
-            () => {
-              this.remove(slot)
-              this.options.lost(slot)
-            },
-          )
-        else {
-          this.remove(slot)
-          this.options.lost(slot)
-        }
+        this.afterBackoff(
+          slot.partition,
+          () => {
+            // Stopped while it waited (idle or evicted): not again.
+            if (!this.held.has(slot)) return
+            slot.process = this.options.spawn(slot.env)
+            this.watch(slot)
+            this.options.replaced(slot)
+          },
+          () => {
+            this.remove(slot)
+            this.options.lost(slot)
+          },
+        )
         return
       }
       // A leased process's client failed with it: the slot goes, and a
       // process kept from the start is replaced, after the same backoff.
       this.remove(slot)
-      if (restart && this.held.size < min)
+      if (this.held.size < this.settings.min)
         this.afterBackoff(
           undefined,
           () => this.refill(),
@@ -566,12 +527,7 @@ export class ProcessPool<P extends PoolProcess> {
       slot.env = client.env
     }
     slot.holders++
-    slot.uses++
     if (key !== undefined) slot.key = key
-    const { maxUses } = this.settings
-    if (maxUses !== undefined && slot.uses >= maxUses)
-      // Serves this client, then no other: replaced once it is free.
-      slot.retired = true
     let released = false
     return {
       slot,
@@ -586,17 +542,16 @@ export class ProcessPool<P extends PoolProcess> {
 
   private release(slot: Held<P>, reusable: boolean) {
     slot.holders--
-    // Gone already: it ended, or was stopped for its memory.
+    // Gone already: it ended.
     if (!this.held.has(slot)) return
     if (this.options.shared) {
       if (slot.holders > 0) return
-      if (slot.retired) this.stopSlot(slot)
       // A partition's process, or a version's, with no client left waits a
       // while for one.
-      else if (slot.env || isVersion(slot.key)) this.idleThenStop(slot)
+      if (slot.env || isVersion(slot.key)) this.idleThenStop(slot)
       return
     }
-    if (!this.options.reuse || !reusable || slot.retired) {
+    if (!this.options.reuse || !reusable) {
       this.stopSlot(slot)
       return
     }
@@ -619,16 +574,6 @@ export class ProcessPool<P extends PoolProcess> {
     slot.idle.unref()
   }
 
-  private retire(slot: Held<P>, why: string) {
-    // Retired already by its uses: it stops once free, as it would now.
-    if (slot.retired) return
-    slot.retired = true
-    this.options.logger.info(
-      `${this.options.label}: replacing a server process because of ${why}`,
-    )
-    if (slot.holders === 0) this.stopSlot(slot)
-  }
-
   private stopSlot(slot: Held<P>) {
     this.remove(slot)
     void slot.process.stop()
@@ -639,7 +584,6 @@ export class ProcessPool<P extends PoolProcess> {
   private remove(slot: Held<P>) {
     this.held.delete(slot)
     clearTimeout(slot.idle)
-    clearTimeout(slot.ageTimer)
   }
 
   // Processes kept from the start are started again once one is gone. The
@@ -649,15 +593,8 @@ export class ProcessPool<P extends PoolProcess> {
   }
 
   private wait(signal?: AbortSignal) {
-    const { maxQueued, queueTimeout } = this.settings
+    const queueTimeout = this.options.queueTimeoutMs ?? QUEUE_TIMEOUT_MS
     const retryAfter = Math.max(1, Math.ceil(queueTimeout / 1000))
-    if (maxQueued !== undefined && this.waiting.length >= maxQueued)
-      return Promise.reject(
-        new PoolBusy(
-          `${this.options.label}: every server process is busy and ${maxQueued} requests are already waiting`,
-          retryAfter,
-        ),
-      )
     if (signal?.aborted)
       return Promise.reject(new PoolAborted('The client left'))
     return new Promise<Reservation<P>>((resolve, reject) => {
@@ -702,40 +639,9 @@ export class ProcessPool<P extends PoolProcess> {
     }
   }
 
-  // Measures each process while any runs, if a limit is set.
-  private sampleMemory() {
-    const { maxMemory } = this.settings
-    const { memoryOf } = this.options
-    if (maxMemory === undefined || !memoryOf || this.memoryTimer) return
-    this.memoryTimer = setInterval(() => {
-      if (this.held.size === 0) {
-        clearInterval(this.memoryTimer)
-        this.memoryTimer = undefined
-        return
-      }
-      this.held.forEach((slot) => {
-        const { process } = slot
-        if (process.pid === undefined) return
-        void memoryOf(process.pid).then((mb) => {
-          if (mb === undefined || mb <= maxMemory) return
-          // Measured, then replaced or stopped: not this process any more.
-          if (slot.process !== process || !this.held.has(slot)) return
-          this.options.logger.error(
-            `${this.options.label}: a server process uses ${mb} MB, more than processMaxMemory (${maxMemory}); stopping it`,
-          )
-          // A limit against running out of memory acts at once: what the
-          // process was doing fails, as when it crashes.
-          void process.stop()
-        })
-      })
-    }, this.options.memorySampleMs ?? MEMORY_SAMPLE_MS)
-    this.memoryTimer.unref()
-  }
-
   /** Stops everything: waiting leases are refused, every process stopped. */
   async close() {
     this.closed = true
-    clearInterval(this.memoryTimer)
     ;[...this.waiting].forEach((waiter) => {
       this.dequeue(waiter)
       waiter.reject(new PoolAborted('Shutting down'))

@@ -556,7 +556,7 @@ test('all: a probe before any client makes the handshake at the latest version',
   a.peer.write(initialize(1, V1))
   const ra = await a.answer(1)
   assert.equal(ra.result.protocolVersion, V1)
-  assert.equal(pidOf(ra), String(probed.pid))
+  assert.equal(pidOf(ra), String(probed.child.pid))
   assert.equal(supply.pool.size, 1)
   await a.peer.stop()
 })
@@ -620,7 +620,7 @@ function poolOf(settings: Partial<PoolSettings>, shared = true) {
     },
     shared,
     reuse: !shared,
-    settings: { min: 0, queueTimeout: 1000, restart: false, ...settings },
+    settings: { min: 0, ...settings },
     logger: quiet,
     label: 'test',
     replaced: () => {},
@@ -665,18 +665,6 @@ test("maxProcesses counts every version's processes with their era's; past it a 
   // Another era is not this one's: 2026-07-28 still has its own room.
   assert.equal(pool.share('modern').fresh, true)
   await pool.close()
-  // A process that serves no new client (past processMaxRequests) is not
-  // counted, nor shared.
-  const retiring = poolOf({ max: 1, maxUses: 3 })
-  retiring.pool.share('legacy')
-  retiring.pool.share('legacy').release(true)
-  retiring.pool.share('legacy').release(true)
-  const x = retiring.pool.share('legacy:X')
-  assert.equal(x.fresh, true)
-  retiring.pool.share('legacy:X')
-  // X is busier than the retired one, and still the one shared.
-  assert.equal(retiring.pool.share('legacy:Y').slot, x.slot)
-  await retiring.pool.close()
 })
 
 test("a version's process stops once idle; the era's own, and those minProcesses keeps, stay", async (t) => {

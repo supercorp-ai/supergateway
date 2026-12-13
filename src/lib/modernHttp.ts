@@ -267,7 +267,7 @@ export function modernRelayFor(
     return createModernHttp({
       stdioCmd: source.stdioCmd,
       processes: source.processes,
-      supply: supplyOf(source, children, logger, source.queue),
+      supply: supplyOf(source, children, logger),
       // The library's serverProcess hook, and `jwt`, choose per client (see
       // forClient); for a request neither sets apart, this is the server
       // itself.
@@ -276,7 +276,7 @@ export function modernRelayFor(
         return {
           stdioCmd: own.stdioCmd!,
           processes: own.processes,
-          supply: supplyOf(own as typeof source, children, logger, own.queue),
+          supply: supplyOf(own as typeof source, children, logger),
         }
       },
       ...common,
@@ -355,7 +355,7 @@ const modernMember = (
       toolNames,
       child: () => {
         // A combined server's processes are let in as each starts.
-        const supply = supplyOf(member, children, logger, member.queue)
+        const supply = supplyOf(member, children, logger)
         return supply
           ? supply.modernChild()
           : localTransport(stdioCmd, children, logger, member.processes)

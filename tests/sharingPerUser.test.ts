@@ -503,6 +503,7 @@ test('all: with maxProcesses 1, a client alone gets its version in the one place
     assert.equal(rc.result.protocolVersion, V1)
     assert.equal(pidOf(rc), pidOf(rb))
     assert.deepEqual(c.events, [])
+    assert.equal(c.peer.gone, false)
     assert.equal(supply.pool.size, 1)
     // A call of c's is answered by it.
     c.peer.write({
@@ -642,12 +643,16 @@ test("maxProcesses counts every version's processes with their era's; past it a 
   assert.equal(b.slot, base.slot)
   assert.equal(base.slot.key, 'legacy')
   assert.equal(spawned.length, 3)
+  // The least busy is the one: A, now the base has two.
+  const d = pool.share('legacy:D')
+  assert.equal(d.slot, a.slot)
   // ...and one with its own shares it.
   const again = pool.share('legacy:A')
   assert.equal(again.slot, a.slot)
   // Once A's are idle, B takes the place of A's process.
   a.release(true)
   again.release(true)
+  d.release(true)
   const b2 = pool.share('legacy:B')
   assert.equal(b2.fresh, true)
   assert.equal(spawned[2].fake.stopped, true)

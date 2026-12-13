@@ -128,6 +128,13 @@ export type Resolution = { warnings: string[] } & (
   | { run: Invocation }
 )
 
+// Keys of the parsed command line that only the gateway sets, from its own
+// flags or a config file. yargs keeps unknown options, a dotted one as an
+// object (`--jwt.issuer x` is `jwt: { issuer: 'x' }`), and the gateway logs
+// them as ignored: so they are. `toolNames` and `combined` are kept as
+// 4.4.0 left them.
+const SET_BY_THE_GATEWAY = ['jwt', 'signIn', 'processes', 'limits'] as const
+
 // A command line without `--config` runs as given; `--printConfig` prints the
 // config it is equivalent to.
 function withoutConfig(
@@ -135,6 +142,7 @@ function withoutConfig(
   given: Set<string>,
   env: Sources['env'],
 ): Resolution {
+  for (const key of SET_BY_THE_GATEWAY) delete cli[key]
   if (cli.checkConfig)
     return {
       warnings: [],

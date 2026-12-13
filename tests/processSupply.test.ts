@@ -15,7 +15,7 @@ import {
   suppliesOf,
   type Admission,
 } from '../src/lib/processSupply.js'
-import { PoolAborted, PoolBusy } from '../src/lib/processPool.js'
+import { PoolAborted, PoolBusy, RESTART_LIMIT } from '../src/lib/processPool.js'
 import type { ChildOwner } from '../src/lib/peer.js'
 import type { ProcessOptions } from '../src/config/configTypes.js'
 
@@ -776,6 +776,25 @@ test('all: a shared process with only 2026-07-28 requests is restarted quietly',
   for (let i = 0; i < 50 && !errors.length; i++) await delay(10)
   await delay(50)
   assert.equal(errors.length, 1)
+})
+
+test('all: a shared process with only 2026-07-28 requests that keeps stopping is given up on quietly', async (t) => {
+  const { supply } = setup(t, { processSharing: 'all' })
+  ;(supply.pool as any).options.backoff = [5]
+  // Each stop is restarted, until one too many: then it is given up on,
+  // with no legacy session on it to tell.
+  for (let i = 0; i <= RESTART_LIMIT && !supply.pool.unhealthy; i++) {
+    const child = supply.modernChild()
+    const errors: Error[] = []
+    child.onerror = (error) => errors.push(error)
+    await child.start()
+    await child.send(call(1, 'crash') as never)
+    for (let w = 0; w < 100 && !errors.length; w++) await delay(10)
+    await delay(30)
+    await child.close()
+  }
+  assert.equal(supply.pool.unhealthy, true)
+  assert.equal(supply.pool.size, 0)
 })
 
 test('a 2026-07-28 request closed while it waits for room gives the room back', async (t) => {

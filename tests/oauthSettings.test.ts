@@ -115,17 +115,19 @@ test('every field is read as written, and true is all defaults', () => {
       settings: { grant },
       problems: [],
     })
-  for (const loginMethod of [
-    'auto',
-    'browser',
-    'print',
-    'paste',
-    'device',
-    'hosted',
-  ])
+  for (const loginMethod of ['browser', 'print', 'paste', 'device'])
     assert.deepEqual(read({ loginMethod }).block, {
       settings: { loginMethod },
       problems: [],
+    })
+  // 4.5.0 release candidates' "auto" (now the default, left out) and
+  // "hosted" (now "tokenSharing": "user"'s own) are not taken.
+  for (const loginMethod of ['auto', 'hosted'])
+    assert.deepEqual(read({ loginMethod }).block, {
+      settings: {},
+      problems: [
+        'oauth.loginMethod must be one of "browser", "print", "paste", "device"',
+      ],
     })
   for (const method of [
     'none',
@@ -199,7 +201,7 @@ test('values that cannot be used are problems for the login, never for the load'
     'oauth.clientMetadataUrl must be an https URL with a path',
     'oauth.registration must be one of "auto", "cimd", "dcr"',
     'oauth.grant must be one of "authorization_code", "client_credentials" (for a device login, set "loginMethod": "device")',
-    'oauth.loginMethod must be one of "auto", "browser", "print", "paste", "device", "hosted"',
+    'oauth.loginMethod must be one of "browser", "print", "paste", "device"',
     'oauth.scopes must be a string or a list of strings',
     'oauth.authServerMetadataUrl must be an http(s) URL',
     'oauth.tokenUrl must be an http(s) URL',
@@ -262,7 +264,7 @@ test('values that cannot be used are problems for the login, never for the load'
       }).block as { problems: string[] }
     ).problems,
     [
-      'oauth.loginMethod must be one of "auto", "browser", "print", "paste", "device", "hosted"',
+      'oauth.loginMethod must be one of "browser", "print", "paste", "device"',
       'oauth.authServerMetadataUrl must be an http(s) URL',
       'oauth.scopes must be a string or a list of strings',
       'oauth.authorizationParams must be an object of strings',
@@ -431,7 +433,7 @@ test('a setting that cannot work never fails the load', () => {
   assert.deepEqual(config.entries[0].oauth!.problems, [
     'oauth.xaa (enterprise-managed authorization) is not supported in this version',
     "oauth.clientId is one server's: set it on the entry",
-    'mcpServers.a.oauth.loginMethod must be one of "auto", "browser", "print", "paste", "device", "hosted"',
+    'mcpServers.a.oauth.loginMethod must be one of "browser", "print", "paste", "device"',
   ])
 })
 
@@ -630,7 +632,7 @@ test('settings that cannot work together are problems once the top level’s and
       issuer: 'x',
       clientId: 'c',
       clientSecret: 's',
-      loginMethod: 'auto',
+      loginMethod: 'browser',
     }),
     [
       '"grant": "client_credentials" has no one to sign in: leave loginMethod out',

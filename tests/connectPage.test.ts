@@ -1031,6 +1031,23 @@ test('turned down at the issuer, or an answer that proves nothing: said, and end
   assert.equal(setup.starts, 0)
 })
 
+test('the issuer’s error is logged printable: it cannot rewrite the log line', async (t) => {
+  const setup = await setUp(t, {
+    idp: { authorizeError: 'server\x1b[2J\u202e\u2028error' },
+  })
+  const failed = await setup.browser.connect(
+    (await setup.connect.link(setup.login())).url,
+  )
+  assert.equal(failed.response.status, 502)
+  const logged = setup.lines.join('\n')
+  assert.match(
+    logged,
+    /Connect page: files: could not confirm who signed in: \S+ did not sign the user in \(server \[2J {2}error\)/,
+  )
+  assert.ok(!/[\x1b\u202e\u2028]/.test(logged), JSON.stringify(logged))
+  assert.equal(setup.starts, 0)
+})
+
 test('what the server’s login says once the user is proven', async (t) => {
   const setup = await setUp(t)
   const visit = async (more: { start: Setup['start'] }) =>

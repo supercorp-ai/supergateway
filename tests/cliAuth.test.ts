@@ -201,7 +201,7 @@ test("what is wrong with --oauth is the login's failure, never the start's", () 
   // Named by the flags they came from.
   assert.deepEqual(auth.oauth!.problems, [
     '--oauthClientId must be a string',
-    '--oauthLoginMethod must be one of "auto", "browser", "print", "paste", "device", "hosted"',
+    '--oauthLoginMethod must be one of "browser", "print", "paste", "device"',
     '--oauthCallbackPort must be a port, 0 to 65535',
   ])
   assert.ok('run' in resolve(args))
@@ -372,20 +372,72 @@ test('--jwtIssuer with --oauth is refused: whose account the server is reached a
     error:
       'Error: --oauth: --jwtIssuer lets in everyone its issuer signs in, and --oauth would reach the remote server as one account for all of them. Whose account is meant ("tokenSharing") is set in a config file: use --config',
   })
-  // The connect page, which only "tokenSharing": "user" has, fails the login.
-  const hosted = read([...remote, '--oauthLoginMethod', 'hosted'])
-  assert.ok(!('error' in hosted))
-  assert.match(hosted.oauth!.problems[0], /"loginMethod": "hosted"/)
 })
 
-// The check of "tokenSharing" adds its problem before the problems are
-// renamed for the flags, so this one names --oauth, as the --jwtIssuer error
-// above does, not the file's `oauth`.
-test('the connect-page problem of --oauthLoginMethod hosted names the flags, as the others do', () => {
-  const hosted = read([...remote, '--oauthLoginMethod', 'hosted'])
-  assert.ok(!('error' in hosted))
-  assert.deepEqual(hosted.oauth!.problems, [
-    '--oauth: "loginMethod": "hosted" (the connect page) signs in each user, with "tokenSharing": "user"; for one account, use "browser", "print" or "device"',
+// "auto" and "hosted" were 4.5.0 release candidates' only: unset is the
+// default, and the connect page is "tokenSharing": "user"'s own. Either is
+// the login's failure, named by the flag, and the gateway still starts.
+test('--oauthLoginMethod auto or hosted fails the login as any value it does not take', () => {
+  for (const method of ['auto', 'hosted']) {
+    const args = [...remote, '--oauthLoginMethod', method]
+    const auth = read(args)
+    assert.ok(!('error' in auth), method)
+    assert.deepEqual(auth.oauth!.settings, {}, method)
+    assert.deepEqual(
+      auth.oauth!.problems,
+      [
+        '--oauthLoginMethod must be one of "browser", "print", "paste", "device"',
+      ],
+      method,
+    )
+    assert.ok('run' in resolve(args), method)
+  }
+})
+
+test('the library’s oauthLoginMethod is typed as the values it takes', async (t) => {
+  const ts = (await import('typescript')).default
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+  const { join, resolve: absolute } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const dir = mkdtempSync(join(tmpdir(), 'login-method-types-'))
+  t.after(() => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
+    } catch {}
+  })
+  const file = join(dir, 'snippet.ts')
+  writeFileSync(
+    file,
+    [
+      "import type { SupergatewayFlags } from 'supergateway'",
+      "export const browser: SupergatewayFlags = { oauthLoginMethod: 'browser' }",
+      "export const print: SupergatewayFlags = { oauthLoginMethod: 'print' }",
+      "export const paste: SupergatewayFlags = { oauthLoginMethod: 'paste' }",
+      "export const device: SupergatewayFlags = { oauthLoginMethod: 'device' }",
+      "export const auto: SupergatewayFlags = { oauthLoginMethod: 'auto' }",
+      "export const hosted: SupergatewayFlags = { oauthLoginMethod: 'hosted' }",
+    ].join('\n'),
+  )
+  const program = ts.createProgram([file], {
+    strict: true,
+    noEmit: true,
+    module: ts.ModuleKind.NodeNext,
+    moduleResolution: ts.ModuleResolutionKind.NodeNext,
+    target: ts.ScriptTarget.ES2022,
+    skipLibCheck: true,
+    types: [],
+    paths: { supergateway: [absolute('dist/api.d.ts')] },
+  })
+  const found = ts
+    .getPreEmitDiagnostics(program)
+    .map((diagnostic) => [
+      diagnostic.file!.getLineAndCharacterOfPosition(diagnostic.start!).line,
+      diagnostic.code,
+    ])
+  // Only the two values it does not take are refused, each on its line.
+  assert.deepEqual(found, [
+    [5, 2322],
+    [6, 2322],
   ])
 })
 

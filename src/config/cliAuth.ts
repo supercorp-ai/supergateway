@@ -1,7 +1,6 @@
 import type { Cli } from '../cli.js'
 import { signInName } from '../lib/urlCredentials.js'
 import type { EntryOAuth } from './cliForEntry.js'
-import { checkSharing } from './configFile.js'
 import type { Fail } from './configTypes.js'
 import { readJwt, type JwtSettings } from './jwtSettings.js'
 import { mergeOAuth, readOAuth } from './oauthSettings.js'
@@ -183,7 +182,6 @@ export function authFromCli(
         ['oauth'],
         '--jwtIssuer lets in everyone its issuer signs in, and --oauth would reach the remote server as one account for all of them. Whose account is meant ("tokenSharing") is set in a config file: use --config',
       )
-    checkSharing(block, {}, ['oauth'], fail)
     block.problems = flagProblems(block.problems)
     return {
       warnings,

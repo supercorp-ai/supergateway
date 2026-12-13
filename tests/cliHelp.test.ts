@@ -41,7 +41,7 @@ const help = [
   '  --oauthClientId          OAuth: the client you registered with the server; without it, one is had by a client metadata document or registered  [string]',
   "  --oauthClientSecret      OAuth: the client's secret. Visible in the process list: prefer SUPERGATEWAY_OAUTH_CLIENT_SECRET or --oauthClientSecretFile  [string]",
   '  --oauthClientSecretFile  OAuth: a file holding the client secret, read when used. Also SUPERGATEWAY_OAUTH_CLIENT_SECRET_FILE  [string]',
-  '  --oauthLoginMethod       OAuth: how the user signs in: auto (default), browser, print (open nothing; print the address) or device. supergateway oauth login also takes paste  [string]',
+  '  --oauthLoginMethod       OAuth: how the user signs in: browser (default), print (open nothing; print the address) or device. supergateway oauth login also takes paste  [string]',
   '  --oauthScopes            OAuth: the scopes to ask for, separated by spaces  [string]',
   '  --oauthCallbackPort      OAuth: the port of the default redirect URI; any free one unless set  [number]',
   '  --jwtIssuer              (stdio→SSE, stdio→WS, stdio→Streamable HTTP) Let in clients with an access token (a JWT) from this issuer, beside or instead of --apiKey. Repeat for several  [string]',

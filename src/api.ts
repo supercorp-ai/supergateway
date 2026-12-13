@@ -107,7 +107,7 @@ export interface SupergatewayFlags {
   oauthClientId?: string
   oauthClientSecret?: string
   oauthClientSecretFile?: string
-  oauthLoginMethod?: string
+  oauthLoginMethod?: 'browser' | 'print' | 'paste' | 'device'
   oauthScopes?: string
   oauthCallbackPort?: number
   /** `--jwtIssuer` and `--jwtAudience` of `jwt` (see `SupergatewayJwtConfig`). */

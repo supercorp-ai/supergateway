@@ -2,6 +2,7 @@ import type { JSONRPCMessage } from './modernSdk.js'
 import type { ModernChild } from './upstreamModernChild.js'
 import type { ServerProcess } from './serverProcess.js'
 import type { Logger } from '../types.js'
+import { GIVEN_UP_MS } from './sharedProcess.js'
 
 /**
  * One server process that every 2026-07-28 request of an entry shares
@@ -13,14 +14,12 @@ import type { Logger } from '../types.js'
  * - each request's id is renumbered into a namespace of the gateway's, and
  *   its answer goes back under its own; so are its progress token and, for
  *   `subscriptions/listen`, the subscription id its notifications carry;
+ * - a cancellation is translated, and reaches only the request it names;
  * - a log message, which says nothing of whom it is for, goes to the one
- *   request in flight, or to none;
- * - a call its request cancels, or closes with, is over for the request,
- *   but the process is not told: it still counts as that request's until
- *   the process answers it, so what the process says meanwhile, which may
- *   be for it, never goes to another request (why, in sharedProcess.ts,
- *   `giveUp`). A `subscriptions/listen` is the exception: it runs until it
- *   is cancelled, so the process is told, and what it says names it;
+ *   request in flight, or to none. A request cancelled, or closed with
+ *   calls in flight, still counts while the process may be at them, until
+ *   it answers or GIVEN_UP_MS passes (see sharedProcess.ts), so what it
+ *   says meanwhile never goes to another request;
  * - when the process stops, every request on it fails.
  *
  * The one place this gives up transparency: the server sees the gateway's
@@ -34,16 +33,17 @@ interface Outbound {
   child: SharedModernChild
   id: string | number
   progressToken?: string
-  /** A `subscriptions/listen`, which only a cancellation ends. */
-  listen?: boolean
 }
 
 export class SharedModernProcess {
   private next = 0
   private readonly outbound = new Map<string, Outbound>()
   // Calls given up on, by the process's id: the requests still busy with
-  // them until the process answers.
-  private readonly givenUp = new Map<string, SharedModernChild>()
+  // them (see GIVEN_UP_MS).
+  private readonly givenUp = new Map<
+    string,
+    { child: SharedModernChild; timer: NodeJS.Timeout }
+  >()
   private readonly progress = new Map<
     string,
     { child: SharedModernChild; token: string | number }
@@ -83,11 +83,7 @@ export class SharedModernProcess {
     // server asks it nothing, so it answers nothing.
     if (message.id !== undefined) {
       const id = `sg:${++this.next}`
-      const entry: Outbound = {
-        child,
-        id: message.id,
-        listen: message.method === 'subscriptions/listen',
-      }
+      const entry: Outbound = { child, id: message.id }
       let params = message.params
       const token = params?._meta?.progressToken
       if (token !== undefined) {
@@ -101,18 +97,13 @@ export class SharedModernProcess {
       this.outbound.set(id, entry)
       message = { ...message, id, params }
     } else if (message.method === 'notifications/cancelled') {
-      // Only a request of its own can be cancelled.
       const found = [...this.outbound].find(
         ([, entry]) =>
           entry.child === child && entry.id === message.params?.requestId,
       )
-      // A call is given up on, and the process not told; a listen is
-      // cancelled at the process.
-      if (!(found && found[1].listen)) {
-        if (found) this.giveUp(...found)
-        return Promise.resolve()
-      }
-      this.settle(...found)
+      // Only a request of its own can be cancelled.
+      if (!found) return Promise.resolve()
+      this.giveUp(found[0], found[1])
       message = {
         ...message,
         params: { ...message.params, requestId: found[0] },
@@ -128,25 +119,20 @@ export class SharedModernProcess {
   }
 
   // A call its request gave up on: owed nothing more, but its request stays
-  // busy with it until the process answers it.
+  // busy with it until the process answers it or GIVEN_UP_MS passes.
   private giveUp(id: string, entry: Outbound) {
     this.settle(id, entry)
-    this.givenUp.set(id, entry.child)
+    const timer = setTimeout(() => this.givenUp.delete(id), GIVEN_UP_MS)
+    timer.unref()
+    this.givenUp.set(id, { child: entry.child, timer })
   }
 
-  /**
-   * A request over: what it still had in flight is given up on, and a
-   * listen it had, cancelled.
-   */
+  /** A request over: whatever it still had in flight is cancelled. */
   leave(child: SharedModernChild) {
     this.children.delete(child)
     this.outbound.forEach((entry, id) => {
       if (entry.child !== child) return
-      if (!entry.listen) {
-        this.giveUp(id, entry)
-        return
-      }
-      this.settle(id, entry)
+      this.giveUp(id, entry)
       void this.process
         .write({
           jsonrpc: '2.0',
@@ -162,8 +148,9 @@ export class SharedModernProcess {
     if (message.id !== undefined && !('method' in message)) {
       const entry = this.outbound.get(String(message.id))
       if (!entry) {
-        // Given up on, and answered: for no one, and no longer keeping its
-        // request busy.
+        // Given up on, and answered after all: for no one, and no longer
+        // keeping its request busy.
+        clearTimeout(this.givenUp.get(String(message.id))?.timer)
         this.givenUp.delete(String(message.id))
         return
       }
@@ -195,15 +182,17 @@ export class SharedModernProcess {
     // Anything else says nothing of whom it is for: the one request in
     // flight, counting calls given up on, or none. One that has closed
     // hears nothing, and no other in its place.
-    const busy = new Set([
-      ...[...this.outbound.values()].map(({ child }) => child),
-      ...this.givenUp.values(),
-    ])
+    const busy = new Set(
+      [...this.outbound.values(), ...this.givenUp.values()].map(
+        ({ child }) => child,
+      ),
+    )
     if (busy.size === 1) [...busy][0].deliver(message)
   }
 
   private stopped(error: Error) {
     this.outbound.clear()
+    this.givenUp.forEach(({ timer }) => clearTimeout(timer))
     this.givenUp.clear()
     this.progress.clear()
     this.children.forEach((child) => child.failed(error))

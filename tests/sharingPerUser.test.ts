@@ -12,7 +12,7 @@ import { JwtGuard, type InboundJwt } from '../src/lib/inboundAuth.js'
 import { forClient, hookedMount, ownerOf } from '../src/lib/hooks.js'
 import { OwnedChildProcesses } from '../src/lib/ownedChildProcesses.js'
 import { supplyOf, type Admission } from '../src/lib/processSupply.js'
-import { SharedProcess } from '../src/lib/sharedProcess.js'
+import { GIVEN_UP_MS, SharedProcess } from '../src/lib/sharedProcess.js'
 import {
   ProcessPool,
   PoolBusy,
@@ -227,7 +227,7 @@ for (const processSharing of ['sequential', 'all'] as const)
 
 // ---------------------------------------------------------------------------
 // A3: a request given up on keeps its session the one the process is
-// talking to, until the process answers it; the process is not told.
+// talking to, until the process answers it or GIVEN_UP_MS passes.
 
 class FakeProcess {
   written: Message[] = []
@@ -300,12 +300,12 @@ test('all: what the process asks or logs during a cancelled call reaches no othe
   a.send(call(1))
   const sent = process.last('tools/call')
   a.send(cancel(1))
-  // Cancelling twice changes nothing more; the process is told neither.
+  // Cancelling twice changes nothing more.
   a.send(cancel(1))
   assert.equal(
     process.written.filter((m) => m.method === 'notifications/cancelled')
       .length,
-    0,
+    1,
   )
   // a alone is still busy with it: the process is asking a.
   process.say({ jsonrpc: '2.0', id: 70, method: 'elicitation/create' })
@@ -329,34 +329,36 @@ test('all: what the process asks or logs during a cancelled call reaches no othe
   assert.equal(b.heard('elicitation/create').length, 1)
 })
 
-test('all: a server that never answers a call given up on never has another session asked in its place', async (t) => {
+test('all: a server that never answers a call given up on has another session asked only once the wait is over', async (t) => {
   const { process, shared, a, b } = await sharedReady()
   enableFakeTimers(t)
   a.send(call(1))
   const aCall = process.last('tools/call')
   await a.peer.stop()
   b.send(call(2))
-  // a left, and the process was not told: it may still be at a's call.
-  assert.equal(process.last('notifications/cancelled'), undefined)
-  // What it asks or logs may be for a's call: a has left, so no one is
-  // asked, and b never in a's place; its log goes to no one either.
+  // The process is told a left, as always, and never answers a's call.
+  assert.deepEqual(process.last('notifications/cancelled').params, {
+    requestId: aCall.id,
+    reason: 'The client left',
+  })
+  // The process asks for a's call: a has left, so no one is asked, and b
+  // never in a's place; its log goes to no one either.
   process.say({ jsonrpc: '2.0', id: 80, method: 'sampling/createMessage' })
   assert.equal(process.refusal(80)!.error.code, -32603)
   assert.match(process.refusal(80)!.error.message, /no single client to ask/)
   process.say(log)
   assert.equal(b.received.length, 1, 'only its own initialize answer')
-  // However long it takes: there is no time limit to run out.
-  t.mock.timers.tick(3_600_000)
+  t.mock.timers.tick(GIVEN_UP_MS - 1)
   process.say({ jsonrpc: '2.0', id: 81, method: 'sampling/createMessage' })
   assert.ok(process.refusal(81))
-  process.say(log)
-  assert.equal(b.received.length, 1)
-  // Once it answers a's call, which reaches no one, b is the one busy.
-  process.say({ jsonrpc: '2.0', id: aCall.id, result: {} })
+  // Past the wait, a's call stops counting: b is the one busy.
+  t.mock.timers.tick(1)
   process.say({ jsonrpc: '2.0', id: 82, method: 'sampling/createMessage' })
   assert.equal(b.heard('sampling/createMessage').length, 1)
+  assert.equal(GIVEN_UP_MS, 5_000)
   // A process that stops forgets what was given up: nothing is left over
   // for the one started in its place.
+  a.send(call(3))
   const c = sessionOf(shared)
   c.send(call(4))
   await c.peer.stop()
@@ -404,25 +406,17 @@ test('2026-07-28 all: what the process says during a call given up on reaches no
   assert.equal(a.received.length, 1)
   process.say(log)
   assert.equal(b.received.length, 1)
-  // A request that closes with a call in flight, which the server never
-  // answers: what the process says reaches neither it nor another, for as
-  // long as that lasts, and the process is not told.
+  // A request that closes with a call in flight: what the process says
+  // reaches neither it nor another, until the wait is over.
   enableFakeTimers(t)
   const c = await request()
   await c.child.send(call(3) as never)
-  const cCall = process.written.at(-1)!
   await c.child.close()
-  process.say(log)
-  t.mock.timers.tick(3_600_000)
+  process.say({ jsonrpc: '2.0', id: sent.id, result: {} })
   process.say(log)
   assert.equal(b.received.length, 1)
-  assert.equal(
-    process.written.filter((m) => m.method === 'notifications/cancelled')
-      .length,
-    0,
-  )
-  // Answered: c's call no longer counts, and b alone is in flight.
-  process.say({ jsonrpc: '2.0', id: cCall.id, result: {} })
+  t.mock.timers.tick(GIVEN_UP_MS)
+  // c's call no longer counts: b alone is in flight.
   process.say(log)
   assert.equal(b.received.length, 2)
   // A process that stops forgets what was given up.

@@ -218,8 +218,28 @@ jobs:
   # the gate merges their runs into one before checking it: supercov merges
   # runs of the same source measured on several machines, and the merged run
   # counts exactly what one whole run does.
+  # Always the newest Supercov, resolved once so the three parts and the gate
+  # measure and merge with the same version.
+  supercov:
+    name: Supercov version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      spec: ${{ steps.resolve.outputs.spec }}
+    steps:
+      - name: Resolve the newest Supercov
+        id: resolve
+        run: |
+          version=$(npm view supercov version)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "spec=supercov@$version" >> "$GITHUB_OUTPUT"
+          echo "Supercov $version" >> "$GITHUB_STEP_SUMMARY"
+
   coverage:
     name: Coverage (${{ matrix.shard }}/3)
+    needs: supercov
+    env:
+      SUPERCOV: ${{ needs.supercov.outputs.spec }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     strategy:
@@ -236,7 +256,8 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
-      # The version measured with locally, so a red gate can be reproduced.
+      # The same version as locally (supercov@latest), so a red gate can be
+      # reproduced; the run's summary names it.
       # 0.0.53 did not count what runs while a test file loads, which 3.0.x
       # does: the two disagreed on a module only its own test loads.
       # 4.x measures in an isolated copy of the repository, which has no
@@ -244,7 +265,7 @@ jobs:
       # the gateways the tests start are built from the measured source.
       - name: Measure coverage (part ${{ matrix.shard }} of 3)
         timeout-minutes: 30
-        run: npx -y supercov@5.1.0 -- sh -c "npm run build && node --import tsx --test --test-concurrency=1 --experimental-test-module-mocks --test-shard=${{ matrix.shard }}/3 'tests/**/*.test.ts'"
+        run: npx -y "$SUPERCOV" -- sh -c "npm run build && node --import tsx --test --test-concurrency=1 --experimental-test-module-mocks --test-shard=${{ matrix.shard }}/3 'tests/**/*.test.ts'"
         env:
           TS_NODE_TRANSPILE_ONLY: 'true'
       # The run as recorded, for the gate. The query index is rebuilt from
@@ -268,7 +289,9 @@ jobs:
 
   coverage-gate:
     name: Coverage gate
-    needs: coverage
+    needs: [supercov, coverage]
+    env:
+      SUPERCOV: ${{ needs.supercov.outputs.spec }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -288,10 +311,10 @@ jobs:
           merge-multiple: true
           path: .supercov/runs
       - name: Merge them into one run
-        run: npx -y supercov@5.1.0 merge
+        run: npx -y "$SUPERCOV" merge
       - name: Enforce 100%
         run: >-
-          npx -y supercov@5.1.0 runs latest check --per-file
+          npx -y "$SUPERCOV" runs latest check --per-file
           --min-lines 100 --min-statements 100 --min-functions 100
           --min-branches 100 --min-mcdc 100
       - name: Stop the rest of the run (this job failed)
@@ -1005,6 +1028,7 @@ jobs:
       - changes
       - test
       - lint
+      - supercov
       - coverage
       - coverage-gate
       - python-client

@@ -81,8 +81,8 @@ Now the gateway keeps running (4.1.0). The client whose server exited has its ca
 These apply only to requests a browser makes: clients that aren't browsers send no `Origin` and are never affected. The last two apply only without an API key.
 
 - With `--cors` and a list of origins, a page from another origin can't open a WebSocket either (4.2.3).
-- Without a key, a gateway reached on a loopback address refuses a browser's same-origin request for a name that isn't this machine's (DNS rebinding), with `403` (4.3.0; one more case is covered in 4.5.0). A page served through a tunnel or reverse proxy on this machine, under that same name, is allowed with `--cors` and its origin. See [Behind a reverse proxy](../README.md#behind-a-reverse-proxy).
-- Without `--cors` or a key, a page on another site can't open a WebSocket to the gateway on loopback (4.3.0, tightened in 4.4.0).
+- Without a key, a gateway reached on a loopback address refuses a browser's same-origin request for a name that isn't this machine's (DNS rebinding), with `403` (4.3.0; 4.5.0 covers more cases, among them a request from this machine to its own LAN address whose `Host` carries the gateway's port). A page served through a tunnel or reverse proxy on this machine, under that same name, is allowed with `--cors` and its origin. See [Behind a reverse proxy](../README.md#behind-a-reverse-proxy).
+- Without `--cors` or a key, a page on another site can't open a WebSocket to the gateway on loopback (4.3.0, tightened in 4.4.0), nor, in 4.5.0, at this machine's own address or local name.
 
 See [Security](../README.md#security) for what is refused and what isn't.
 

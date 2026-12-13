@@ -2617,10 +2617,11 @@ test('servers kept in one directory share its store, and its limits; another dir
 
 test('the cookie’s path is the page’s as a browser resolves it', async (t) => {
   const setup = await setUp(t)
-  // A baseUrl whose last segment is a dot: the page is at /team//.
+  // At an http baseUrl (an https one's cookies are for the whole origin)
+  // whose last segment is a dot: the page is at /team//.
   const odd = setup.page.site({
     server: 'odd',
-    baseUrl: `${BASE}/team//.`,
+    baseUrl: `${setup.local}/team//.`,
     jwt: { issuers: [setup.idp.issuer], algorithms: ['ES256'], clockSkew: 0 },
     oauthDir: setup.dir,
     start: setup.start,
@@ -2630,13 +2631,19 @@ test('the cookie’s path is the page’s as a browser resolves it', async (t) =
   assert.ok(at.startsWith('/team//.supergateway/login/'), at)
   // Served at the gateway's own path: a proxy took /team/ off.
   const browser = new Browser((url) =>
-    url.startsWith(BASE)
+    url.startsWith(setup.local)
       ? setup.local + new URL(url).pathname.replace(/^\/team\/+/, '/')
       : url,
   )
-  const posted = await press(setup, link.url, browser)
+  const posted = await browser.request(link.url, {
+    method: 'POST',
+    headers: { origin: setup.local },
+  })
   assert.equal(posted.status, 303)
-  assert.match(browser.setCookies[0], /; Path=\/team\/\/\.supergateway; /)
+  assert.match(
+    browser.setCookies[0],
+    /^sg-connect-[\w-]{43}=[\w-]{43}; Path=\/team\/\/\.supergateway; /,
+  )
 })
 
 test('a link this process kept is let go of once it expires', async (t) => {

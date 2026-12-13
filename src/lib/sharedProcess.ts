@@ -377,9 +377,9 @@ export class SharedProcess {
       })
     })
     // Its progress tokens went with its requests (giveUp).
-    this.subscribers.forEach((sessions, uri) => {
-      if (sessions.has(session)) this.unsubscribed(session, uri)
-    })
+    this.subscribers.forEach((_sessions, uri) =>
+      this.unsubscribed(session, uri),
+    )
     ;[this.asked, this.elicitations, this.tasks].forEach((map) =>
       map.forEach((owner, key) => {
         if (owner === session) map.delete(key)
@@ -586,7 +586,7 @@ export class SharedSession implements Peer {
 
   /** Whether a log message at `level` is one this session asked for. */
   hears(level: unknown) {
-    if (this.level === undefined) return true
+    // With none set, indexOf(undefined) is -1: every level passes.
     return LEVELS.indexOf(String(level)) >= LEVELS.indexOf(this.level)
   }
 

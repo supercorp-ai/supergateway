@@ -604,6 +604,8 @@ test("a partition's clients are taken again at the very end of its give-up", asy
   assert.throws(() => pool.share('legacy', ann), PoolBusy)
   t.mock.timers.tick(1)
   assert.equal(pool.share('legacy', ann).fresh, true)
+  // Taken again: nothing of the give-up is kept.
+  assert.equal((pool as any).givenUp.size, 0)
   await pool.close()
 })
 
@@ -846,5 +848,36 @@ test('releasing an unusable process refills the minimum but leaves a crashed pro
   second.release(false)
   assert.equal(spawned[1].stopped, false)
   assert.equal(pool.size, 0)
+  await pool.close()
+})
+
+test('with the era full, a client of a handshake with a process shares it: nothing is started for it', async () => {
+  const { pool, spawned } = sharing({ max: 2 })
+  pool.share('legacy:1')
+  const base = pool.share('legacy')
+  // Fewer than max of its own, but the era holds as many as it may.
+  const next = pool.share('legacy')
+  assert.equal(next.slot, base.slot)
+  assert.equal(next.fresh, false)
+  assert.equal(spawned.length, 2)
+  await pool.close()
+})
+
+test("with partitions and no room, a client shares its key's process, or else one of its era: nothing is started for it", async () => {
+  const { pool, spawned } = partitioned({ max: 3 }, true)
+  const own = pool.share('legacy', ann)
+  const version = pool.share('legacy:1', ann)
+  pool.share('legacy', bob)
+  // Ann's next clients join her process of their key, however busy, though
+  // her process of a version has fewer.
+  pool.share('legacy', ann)
+  assert.equal(pool.share('legacy', ann).slot, own.slot)
+  // A version she has no process of: the least busy of her era, shared as
+  // it is.
+  const other = pool.share('legacy:2', ann)
+  assert.equal(other.slot, version.slot)
+  assert.equal(other.fresh, false)
+  assert.equal(version.slot.key, 'key:ann\0legacy:1')
+  assert.equal(spawned.length, 3)
   await pool.close()
 })

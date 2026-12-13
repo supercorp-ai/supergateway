@@ -12,6 +12,8 @@
 //         notification
 //   handshakes  answers how many initialize requests and
 //         notifications/initialized it has had, as "<initialize> <initialized>"
+// A ping is answered with its process id in the result's _meta, so a test
+// can tell the server's answer from the gateway's.
 // A client named "refuse" has its initialize refused. With ASK_AT_START set,
 // it asks the client roots/list as soon as it starts. With ONE_INITIALIZE
 // set, a second initialize is refused, as many real servers do.
@@ -60,6 +62,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
         },
       },
     })
+  if (method === 'ping')
+    return send({ id, result: { _meta: { pid: process.pid } } })
   if (method === 'tools/call') {
     const { name } = params
     if (name === 'hang') return

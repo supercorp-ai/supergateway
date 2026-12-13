@@ -137,6 +137,56 @@ test(
 )
 
 test(
+  'stateless: a request whose client left while it waited never gets a process later',
+  options,
+  async (t) => {
+    const dir = pidDirectory(t)
+    const { base } = await gateway(t, {
+      ...countingServer(dir),
+      outputTransport: 'streamableHttp',
+      maxProcesses: 1,
+    })
+    const leave = (body: unknown) => {
+      const leaving = new AbortController()
+      const sent = fetch(`${base}/mcp`, {
+        method: 'POST',
+        signal: leaving.signal,
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify(body),
+      }).catch(() => undefined)
+      return () => {
+        leaving.abort()
+        return sent
+      }
+    }
+    // A call that is never answered holds the one process.
+    const holder = leave({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'hang', arguments: {} },
+    })
+    for (let i = 0; i < 200 && startedIn(dir) < 1; i++) await delay(25)
+    assert.equal(startedIn(dir), 1)
+    // Another waits for it, and leaves.
+    const left = leave(initialize(2))
+    await delay(200)
+    await left()
+    // Room is freed: the next request is served by the process started for
+    // it, and none was started for the one that left.
+    await delay(100)
+    await holder()
+    const next = await post(`${base}/mcp`, initialize(3))
+    assert.equal(next.status, 200)
+    await next.text()
+    assert.equal(startedIn(dir), 2)
+  },
+)
+
+test(
   'stateless: a kept process serves the next request that made its handshake',
   options,
   async (t) => {

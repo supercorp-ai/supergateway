@@ -261,8 +261,8 @@ async function sharedReady() {
   const shared = new SharedProcess(process as unknown as ServerProcess, quiet)
   const a = sessionOf(shared)
   const b = sessionOf(shared)
-  a.send(initialize(1))
-  b.send(initialize(1))
+  a.send(initialize(0))
+  b.send(initialize(0))
   process.say({
     jsonrpc: '2.0',
     id: process.last('initialize').id,

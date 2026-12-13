@@ -85,7 +85,7 @@ const anonymousWarning = {
   warnings: {
     was: 0,
     now: 1,
-    why: '#434 suggests how to sign in once for a server requesting a token.',
+    why: '#434 suggests how to sign in once for a server requesting a token; trim/public-surface names --oauth first.',
   },
 }
 

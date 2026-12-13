@@ -88,7 +88,7 @@ function warnOn401(
     if (response.status === 401 && !warned.has(url.href)) {
       warned.add(url.href)
       logger.error(
-        `${redactUrl(url)} answered 401 Unauthorized: it needs a login. To have supergateway sign in to it, give its entry "oauth": {} in a config file; or send a token with --oauth2Bearer`,
+        `${redactUrl(url)} answered 401 Unauthorized: it needs a login. To have supergateway sign in to it, add --oauth, or give its entry "oauth": {} in a config file; or send a token with --oauth2Bearer`,
       )
     }
     return response

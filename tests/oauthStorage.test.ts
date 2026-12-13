@@ -951,8 +951,7 @@ test(
     })
     as(0)
     assert.equal(await new FileOAuthStorage(dir).write(grant, tokens, 0), 1)
-    // Where there are no users to compare (Windows), the access list is
-    // read instead; with none to read here, nothing is checked.
+    // Where there are no users to compare (Windows), nothing is checked.
     as(undefined)
     chmodSync(dir, 0o777)
     assert.equal(await new FileOAuthStorage(dir).write(grant, tokens, 1), 2)

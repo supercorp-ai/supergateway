@@ -1,6 +1,5 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import childProcess from 'node:child_process'
 import { generateKeyPairSync } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -16,12 +15,7 @@ import { discover, type AuthServer } from '../src/lib/oauthDiscovery.js'
 import type { GrantValue } from '../src/lib/oauthGrant.js'
 import { oauthUrl, printable } from '../src/lib/oauthHttp.js'
 import { login, type LoginContext } from '../src/lib/oauthLogin.js'
-import {
-  defaultOAuthDir,
-  FileOAuthStorage,
-  othersWrite,
-  type OAuthRecord,
-} from '../src/lib/oauthStorage.js'
+import { FileOAuthStorage, type OAuthRecord } from '../src/lib/oauthStorage.js'
 import { requestTokens, startDeviceLogin } from '../src/lib/oauthTokens.js'
 import { UpstreamAuth } from '../src/lib/upstreamAuth.js'
 import type { Fetch } from '../src/lib/upstreamFetch.js'
@@ -573,109 +567,4 @@ test('a device code with control characters of any kind is not shown', async (t)
   await assert.rejects(startDeviceLogin(server, { clientId: 'gw' }, {}), {
     message: `The device login answer from ${origin} has a user_code with control characters`,
   })
-})
-
-test('on Windows, a token directory others can write to is refused, the default one or another; its access list is read once', async (t) => {
-  // As on Windows: no user ids, so the access list is read.
-  const real = process.getuid
-  process.getuid = undefined
-  t.after(() => {
-    process.getuid = real
-  })
-  const me = 'S-1-5-21-1-2-3-1001'
-  // As %APPDATA%'s: this user, SYSTEM and Administrators, inherited;
-  // Users may read, and a creator owner's rule reaches only what is inside.
-  const own = [
-    me,
-    'Allow 2032127 S-1-5-18',
-    'Allow 2032127 S-1-5-32-544',
-    `Allow 2032127 ${me}`,
-    'Allow 268435456 S-1-3-0',
-    'Allow 1179817 S-1-5-32-545',
-    'Deny 278 S-1-1-0',
-    '',
-  ].join('\r\n')
-  // A folder made at a drive's root: every signed-in user may change it.
-  const open = `${own}Allow 1245631 S-1-5-11\r\n`
-  let answer: string | Error = own
-  const asked: string[][] = []
-  t.mock.method(childProcess, 'execFile', ((
-    command: string,
-    args: string[],
-    _options: unknown,
-    done: (error: Error | null, stdout: string) => void,
-  ) => {
-    asked.push([command, ...args])
-    if (answer instanceof Error) done(answer, '')
-    else done(null, answer)
-  }) as never)
-  const base = directory(t, "o'auth’-")
-  const record: OAuthRecord = {
-    kind: 'grant',
-    key: { principal: 'local', issuer: 'i', resource: 'r' },
-  }
-  const write = (dir: string) => new FileOAuthStorage(dir).write(record, {}, 0)
-  const refused = (dir: string) => ({
-    name: 'OAuthStorageError',
-    message: `Others can write to ${dir}; tokens are not kept there (only you, SYSTEM and Administrators may have write access to it)`,
-  })
-  const defaultDir = defaultOAuthDir(
-    { APPDATA: join(base, 'Roaming') },
-    'win32',
-  )
-  const custom = join(base, 'custom')
-  // The same rule for both, with the same outcome.
-  answer = open
-  await assert.rejects(write(defaultDir), refused(defaultDir))
-  await assert.rejects(write(custom), refused(custom))
-  // Asked of PowerShell, the path quoted in the script it is sent.
-  const [command, ...args] = asked[0]
-  assert.equal(command, 'powershell.exe')
-  assert.deepEqual(args.slice(0, 3), [
-    '-NoProfile',
-    '-NonInteractive',
-    '-EncodedCommand',
-  ])
-  const script = Buffer.from(args[3], 'base64').toString('utf16le')
-  assert.ok(
-    script.includes(
-      `-LiteralPath '${defaultDir.replace(/'/g, "''").replace(/’/g, '’’')}'`,
-    ),
-    script,
-  )
-  // Mended: taken, and not asked again while this process runs.
-  answer = own
-  assert.equal(await write(defaultDir), 1)
-  assert.equal(await write(custom), 1)
-  const count = asked.length
-  answer = open
-  await new FileOAuthStorage(custom).write(record, {}, 1)
-  assert.equal(asked.length, count)
-  // A list that can't be read is let be, as before.
-  answer = new Error('powershell.exe is not allowed here')
-  assert.equal(await write(join(base, 'unread')), 1)
-  answer = 'Get-Acl : Access is denied.'
-  assert.equal(await write(join(base, 'unparsed')), 1)
-})
-
-test('who may write to a directory, from its access list', () => {
-  const me = 'S-1-5-21-9-9-9-500'
-  const list = (...rules: string[]) => [me, ...rules].join('\n')
-  assert.equal(othersWrite(list()), false)
-  assert.equal(othersWrite(list(`Allow 2032127 ${me}`)), false)
-  assert.equal(othersWrite(list('Allow 2032127 S-1-5-18')), false)
-  assert.equal(othersWrite(list('Allow 2032127 S-1-3-4')), false)
-  assert.equal(othersWrite(list('Deny 2032127 S-1-1-0')), false)
-  // Read and execute, as numbers and generically.
-  assert.equal(othersWrite(list('Allow 1179817 S-1-1-0')), false)
-  assert.equal(othersWrite(list('Allow -1610612736 S-1-1-0')), false)
-  // Adding a file, deleting one, taking it over, or generic write.
-  for (const rights of [2, 4, 64, 65536, 262144, 524288, 268435456, 1073741824])
-    assert.equal(
-      othersWrite(list(`Allow ${rights} S-1-1-0`)),
-      true,
-      String(rights),
-    )
-  assert.equal(othersWrite('Allow 2 S-1-1-0'), false)
-  assert.equal(othersWrite(''), false)
 })

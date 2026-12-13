@@ -426,6 +426,16 @@ test('a URL a remote server names may not point at this machine; one a local ser
     oauthUrl('https://as.example/token', 'token_endpoint', remote).href,
     'https://as.example/token',
   )
+  // IPv4 in IPv6 is the whole address, not one that only ends like it.
+  assert.throws(
+    () => oauthUrl('https://[::ffff:7f00:1]/token', 'token_endpoint', remote),
+    /points at this machine/,
+  )
+  assert.equal(
+    oauthUrl('https://[1:0:0:0:0:ffff:7f00:1]/token', 'token_endpoint', remote)
+      .href,
+    'https://[1::ffff:7f00:1]/token',
+  )
 })
 
 test('a POST is followed only where it stays a POST; other redirects are its answer', async (t) => {

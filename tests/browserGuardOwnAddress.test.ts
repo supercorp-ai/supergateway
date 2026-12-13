@@ -101,6 +101,18 @@ test('DNS rebinding from an own address: Host naming the port it arrived on is r
   )
 })
 
+test('an own IPv6 address with ::ffff: inside it is that address: only a leading ::ffff: is IPv4-mapped', () => {
+  const remoteAddress = '2001:db8::ffff:5'
+  assert.equal(
+    rebindingRefusal(
+      request(sameOrigin(`evil.example:${PORT}`), { remoteAddress }),
+      { cors: false },
+      addresses([remoteAddress]),
+    ),
+    'evil.example',
+  )
+})
+
 test('DNS rebinding from an own address: a proxy or tunnel here forwarding a Host with no port, or its own, is served', () => {
   // Never even reads the addresses.
   for (const host of [

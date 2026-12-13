@@ -64,5 +64,26 @@
   "4.2.4": {
     "tests/websocketOriginE2e.test.ts: without --cors, a page on any origin connects as before, and is logged": "A web page on another site, reaching this machine on loopback, can no longer open a WebSocket without --cors or a key (403, logged with the --cors that allows it). Pages on this machine, extensions, clients without an Origin and other machines connect as before.",
     "tests/websocketOriginE2e.test.ts: a config file entry: its \"cors\" applies to its WebSocket, another entry is unaffected": "A web page on another site, reaching this machine on loopback, can no longer open a WebSocket without --cors or a key (403, logged with the --cors that allows it). Pages on this machine, extensions, clients without an Origin and other machines connect as before."
+  },
+  "4.3.0": {
+    "tests/browserGuardE2e.test.ts: SSE: from another machine, the same request is served": "#PR: a web page's same-origin request, or a WebSocket from another site, that reaches this machine from one of its own non-loopback addresses is now refused as on loopback: the request only when Host names the port it arrived on, the WebSocket only when Host is an address or a local network name. These tests used this machine's own LAN address to stand in for another machine, so they now see that refusal. Other machines, and proxies or tunnels on this machine forwarding a Host with no port or their own, are served as before.",
+    "tests/browserGuardE2e.test.ts: stateless Streamable HTTP: from another machine, the same request is served": "#PR: as above.",
+    "tests/browserGuardE2e.test.ts: stateful Streamable HTTP: from another machine, the same request is served": "#PR: as above.",
+    "tests/browserGuardE2e.test.ts: WS: from another machine, the same request is served": "#PR: as above.",
+    "tests/browserGuardE2e.test.ts: WS without --cors: a page on another site is refused on loopback, served from another machine": "#PR: as above."
+  },
+  "4.3.1": {
+    "tests/browserGuardE2e.test.ts: SSE: from another machine, the same request is served": "#PR: a web page's same-origin request, or a WebSocket from another site, that reaches this machine from one of its own non-loopback addresses is now refused as on loopback: the request only when Host names the port it arrived on, the WebSocket only when Host is an address or a local network name. These tests used this machine's own LAN address to stand in for another machine, so they now see that refusal. Other machines, and proxies or tunnels on this machine forwarding a Host with no port or their own, are served as before.",
+    "tests/browserGuardE2e.test.ts: stateless Streamable HTTP: from another machine, the same request is served": "#PR: as above.",
+    "tests/browserGuardE2e.test.ts: stateful Streamable HTTP: from another machine, the same request is served": "#PR: as above.",
+    "tests/browserGuardE2e.test.ts: WS: from another machine, the same request is served": "#PR: as above.",
+    "tests/browserGuardE2e.test.ts: WS without --cors: a page on another site is refused on loopback, served from another machine": "#PR: as above."
+  },
+  "4.4.0": {
+    "tests/browserGuardE2e.test.ts: SSE: from another machine, the same request is served": "#PR: a web page's same-origin request, or a WebSocket from another site, that reaches this machine from one of its own non-loopback addresses is now refused as on loopback: the request only when Host names the port it arrived on, the WebSocket only when Host is an address or a local network name. These tests used this machine's own LAN address to stand in for another machine, so they now see that refusal. Other machines, and proxies or tunnels on this machine forwarding a Host with no port or their own, are served as before.",
+    "tests/browserGuardE2e.test.ts: stateless Streamable HTTP: from another machine, the same request is served": "#PR: as above.",
+    "tests/browserGuardE2e.test.ts: stateful Streamable HTTP: from another machine, the same request is served": "#PR: as above.",
+    "tests/browserGuardE2e.test.ts: WS: from another machine, the same request is served": "#PR: as above.",
+    "tests/browserGuardE2e.test.ts: WS without --cors: a page on another site is refused on loopback, served from another machine": "#PR: as above."
   }
 }

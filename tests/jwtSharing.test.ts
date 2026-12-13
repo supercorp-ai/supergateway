@@ -134,13 +134,17 @@ test(
   },
 )
 
-// Servers combined whose list is the same for every client: a tool's
+// Servers combined whose list is the same for every client: a prompt's
 // server is found from the list an earlier request fetched, whoever sent
 // it. Each server writes down the methods it is asked.
-const counted = (dir: string) => ({
+const counted = (dir: string, prompt: string) => ({
   command: process.execPath,
   args: ['tests/helpers/stubborn-peer.mjs'],
-  env: { CLEANUP_PIDS: dir, METHODS: join(dir, 'methods.log') },
+  env: {
+    CLEANUP_PIDS: dir,
+    METHODS: join(dir, 'methods.log'),
+    PROMPTS: prompt,
+  },
 })
 
 const modernRequest = (
@@ -179,7 +183,7 @@ const modernRequest = (
 // without it, with one server kept, they are the same for every client.
 for (const kind of ['jwt', 'kept'] as const)
   test(
-    `2026-07-28, servers combined (${kind}): a call's server is found from a list fetched before`,
+    `2026-07-28, servers combined (${kind}): a prompt's server is found from a list fetched before`,
     options,
     async (t) => {
       const dir = mkdtempSync(join(tmpdir(), 'sg-lists-'))
@@ -190,31 +194,31 @@ for (const kind of ['jwt', 'kept'] as const)
       const combined = {
         mcpServers: {
           a: {
-            ...counted(dir),
+            ...counted(dir, 'pa'),
             ...(kind === 'kept' && { processSharing: 'sequential' }),
           },
-          b: { ...counted(dir), toolPrefix: 'b_' },
+          b: { ...counted(dir, 'pb'), toolPrefix: 'b_' },
         },
       } as SupergatewayServerConfig
       const { url } = await started(t, combined, as)
       const headers = as ? bearer(await as.mint({ sub: 'alice' })) : undefined
       const asked = () =>
         readFileSync(join(dir, 'methods.log'), 'utf8').trim().split('\n')
-      const listed = await modernRequest(url, 1, 'tools/list', {}, headers)
+      const listed = await modernRequest(url, 1, 'prompts/list', {}, headers)
       assert.equal(listed.status, 200, await listed.clone().text())
-      assert.match(await listed.text(), /b_ping/)
+      assert.match(await listed.text(), /"pb"/)
       const before = asked()
-      const called = await modernRequest(
+      const got = await modernRequest(
         url,
         2,
-        'tools/call',
-        { name: 'ping', arguments: {} },
+        'prompts/get',
+        { name: 'pb', arguments: {} },
         headers,
       )
-      assert.equal(called.status, 200)
-      assert.match(await called.text(), /pong/)
-      // The call alone, to its own server: no list fetched again.
-      assert.deepEqual(asked().slice(before.length), ['tools/call'])
+      assert.equal(got.status, 200, await got.clone().text())
+      assert.match(await got.text(), /"messages"/)
+      // The get alone, to its own server: no list fetched again.
+      assert.deepEqual(asked().slice(before.length), ['prompts/get'])
     },
   )
 

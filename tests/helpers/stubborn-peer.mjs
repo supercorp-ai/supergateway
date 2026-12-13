@@ -7,7 +7,8 @@
 // `crash`, which exits without answering; `hang`, never answered; and
 // `orphan`, which ends its parent, the wrapper, and goes on running. A call
 // of `slow`, not listed, is answered after SLOW_MS (1500 by default). With
-// METHODS set, it appends each request's method to that file, a line each.
+// METHODS set, it appends each request's method to that file, a line each;
+// with PROMPTS set, it lists one prompt of that name, and gets it.
 import { appendFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -40,7 +41,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       ...(modern
         ? { supportedVersions: ['2026-07-28'] }
         : { protocolVersion: params.protocolVersion ?? '2025-06-18' }),
-      capabilities: { tools: {} },
+      capabilities: { tools: {}, ...(process.env.PROMPTS && { prompts: {} }) },
       serverInfo: { name: 'stubborn-peer', version: String(process.pid) },
     })
   else if (method === 'tools/list')
@@ -50,6 +51,10 @@ createInterface({ input: process.stdin }).on('line', (line) => {
         inputSchema: { type: 'object' },
       })),
     })
+  else if (process.env.PROMPTS && method === 'prompts/list')
+    result({ prompts: [{ name: process.env.PROMPTS }] })
+  else if (process.env.PROMPTS && method === 'prompts/get')
+    result({ messages: [] })
   else if (method === 'tools/call' && params.name === 'crash') process.exit(3)
   else if (method === 'tools/call' && params.name === 'hang') return
   else if (method === 'tools/call' && params.name === 'slow')

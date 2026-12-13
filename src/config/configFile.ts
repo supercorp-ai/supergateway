@@ -282,13 +282,7 @@ export function checkSharing(
       where,
       '"jwt" lets in everyone its issuer signs in, and this "oauth" would reach the remote server as one account for all of them. If that is meant, set "tokenSharing": "shared" here; for each user\'s own account, "user"',
     )
-  if (settings.tokenSharing !== 'user') {
-    if (settings.loginMethod === 'hosted')
-      oauth.problems.push(
-        `${pathText(where)}: "loginMethod": "hosted" (the connect page) signs in each user, with "tokenSharing": "user"; for one account, use "browser", "print" or "device"`,
-      )
-    return
-  }
+  if (settings.tokenSharing !== 'user') return
   if (!jwt) {
     oauth.problems.push(
       `${pathText(where)}: "tokenSharing": "user" reaches the server as each user "jwt" lets in, and this server has no "jwt": set it, or use "tokenSharing": "shared"`,
@@ -306,14 +300,10 @@ export function checkSharing(
       where,
       `"${loopback}" is for a login that comes back to this machine. With "tokenSharing": "user", each user's comes back to the connect page, at "baseUrl"`,
     )
-  if (
-    settings.loginMethod !== undefined &&
-    settings.loginMethod !== 'auto' &&
-    settings.loginMethod !== 'hosted'
-  )
+  if (settings.loginMethod !== undefined)
     fail(
       where,
-      `"loginMethod": "${settings.loginMethod}" signs in one account. With "tokenSharing": "user", each user signs in through the connect page ("hosted")`,
+      `"loginMethod": "${settings.loginMethod}" signs in one account. With "tokenSharing": "user", each user signs in through the connect page: leave "loginMethod" out`,
     )
   const problem = connectBase(baseUrl)
   if (problem) fail(where, problem)

@@ -197,7 +197,7 @@ export const cli = (args: string[]) =>
     .option('oauthLoginMethod', {
       type: 'string',
       description:
-        'OAuth: how the user signs in: auto (default), browser, print (open nothing; print the address) or device. supergateway oauth login also takes paste',
+        'OAuth: how the user signs in: browser (default), print (open nothing; print the address) or device. supergateway oauth login also takes paste',
     })
     .option('oauthScopes', {
       type: 'string',

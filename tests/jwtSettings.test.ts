@@ -497,8 +497,6 @@ const perUser = (oauth: object = {}, more: object = {}) => ({
 test('"tokenSharing": "user" loads with "jwt" and an https or loopback "baseUrl"', () => {
   for (const value of [
     perUser(),
-    perUser({ loginMethod: 'auto' }),
-    perUser({ loginMethod: 'hosted' }),
     { ...perUser(), baseUrl: 'http://127.0.0.1:8000/gw/' },
     { ...perUser(), baseUrl: 'http://localhost:8000' },
     // The entry's own baseUrl and jwt.
@@ -576,11 +574,12 @@ test('"tokenSharing": "user" with a login that comes back to this machine fails 
         `^mcpServers\\.a\\.oauth: "${key}" is for a login that comes back to this machine\\. With "tokenSharing": "user", each user's comes back to the connect page, at "baseUrl"`,
       ),
     )
-  for (const method of ['browser', 'paste', 'device'])
+  // Each user signs in through the connect page: no method is set.
+  for (const method of ['browser', 'print', 'paste', 'device'])
     assert.match(
       refused(perUser({ loginMethod: method })),
       new RegExp(
-        `"loginMethod": "${method}" signs in one account\\. With "tokenSharing": "user", each user signs in through the connect page \\("hosted"\\)`,
+        `^mcpServers\\.a\\.oauth: "loginMethod": "${method}" signs in one account\\. With "tokenSharing": "user", each user signs in through the connect page: leave "loginMethod" out`,
       ),
     )
   // Nor is a client that is its own account anyone's.
@@ -597,22 +596,34 @@ test('without "jwt", "tokenSharing": "user" is a problem for the login, and the 
   assert.deepEqual(config.entries[0].oauth!.problems, [
     'mcpServers.a.oauth: "tokenSharing": "user" reaches the server as each user "jwt" lets in, and this server has no "jwt": set it, or use "tokenSharing": "shared"',
   ])
-  // As is the connect page's method for one account.
-  for (const value of [
-    { mcpServers: { a: { ...remote, oauth: { loginMethod: 'hosted' } } } },
-    {
-      jwt: { issuer },
-      mcpServers: {
-        a: {
-          ...remote,
-          oauth: { tokenSharing: 'shared', loginMethod: 'hosted' },
+})
+
+// "auto" and "hosted" were 4.5.0 release candidates' only: leaving the key
+// out is the default, and the connect page is "tokenSharing": "user"'s own.
+// Either is a value "loginMethod" does not take, wherever it is set: the
+// login fails with it, as with any other, and the file loads.
+test('"loginMethod": "auto" or "hosted" is a problem for the login, with or without "tokenSharing"', () => {
+  for (const loginMethod of ['auto', 'hosted'])
+    for (const value of [
+      perUser({ loginMethod }),
+      { mcpServers: { a: { ...remote, oauth: { loginMethod } } } },
+      {
+        jwt: { issuer },
+        mcpServers: {
+          a: { ...remote, oauth: { tokenSharing: 'shared', loginMethod } },
         },
       },
-    },
-  ])
-    assert.deepEqual(loaded(value).entries[0].oauth!.problems, [
-      'mcpServers.a.oauth: "loginMethod": "hosted" (the connect page) signs in each user, with "tokenSharing": "user"; for one account, use "browser", "print" or "device"',
-    ])
+    ]) {
+      const oauth = loaded(value).entries[0].oauth!
+      assert.equal(oauth.settings.loginMethod, undefined, loginMethod)
+      assert.deepEqual(
+        oauth.problems,
+        [
+          'mcpServers.a.oauth.loginMethod must be one of "browser", "print", "paste", "device"',
+        ],
+        JSON.stringify(value),
+      )
+    }
 })
 
 test('jwt.oidc: the gateway’s own client at the issuer, checked', () => {

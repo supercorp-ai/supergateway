@@ -175,23 +175,31 @@ jobs:
 
   # Intel Macs, which install the npm package. Their runners are scarce and
   # slow: the daily channel check's Intel install ran out of 30 minutes on
-  # 2026-12-10, 11 and 12, where it had taken three. So it gets 120 minutes
-  # and doesn't fail the release: its result goes in the run's summary
+  # 2026-12-10, 11 and 12, where it had taken three. So it gets about two
+  # hours and doesn't fail the release: its result goes in the run's summary
   # (homebrew-intel-result), to check before telling Intel Mac users the
-  # formula works. The job's own result can read as a success when
-  # continue-on-error lets it fail, so the summary goes by the `installed`
-  # output the last step sets.
+  # formula works.
+  #
+  # The time limit and continue-on-error are on the install step, not the
+  # job: a job that runs out of time is cancelled, which continue-on-error
+  # doesn't cover, and that would turn the release run red. A step that runs
+  # out of time fails, which continue-on-error absorbs. The job's limit is
+  # above the step's, so the job still ends normally. The summary goes by
+  # the step's outcome, which says failure even where continue-on-error
+  # makes its conclusion success.
   homebrew-verify-intel:
     name: Install from the tap on macos-15-intel (does not fail the release)
     needs: homebrew
     runs-on: macos-15-intel
-    timeout-minutes: 120
-    continue-on-error: true
+    timeout-minutes: 125
     outputs:
+      outcome: ${{ steps.install.outcome }}
       installed: ${{ steps.install.outputs.installed }}
     steps:
       - name: Install and run
         id: install
+        timeout-minutes: 115
+        continue-on-error: true
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           VERSION: ${{ env.TAG }}
@@ -217,15 +225,16 @@ jobs:
     steps:
       - name: Into the run summary
         env:
+          OUTCOME: ${{ needs.homebrew-verify-intel.outputs.outcome }}
           INSTALLED: ${{ needs.homebrew-verify-intel.outputs.installed }}
           RESULT: ${{ needs.homebrew-verify-intel.result }}
         run: |
-          case "$INSTALLED" in
-            yes) line="Intel Mac (macos-15-intel): installed from the tap, version and \`brew test\` passed." ;;
-            no-token) line="Intel Mac (macos-15-intel): not checked, no tap token, so the tap was not updated." ;;
+          case "$OUTCOME:$INSTALLED" in
+            success:yes) line="Intel Mac (macos-15-intel): installed from the tap, version and \`brew test\` passed." ;;
+            success:no-token) line="Intel Mac (macos-15-intel): not checked, no tap token, so the tap was not updated." ;;
             *)
-              line="**Intel Mac (macos-15-intel): the install from the tap did not pass** (job result: $RESULT; it times out at 120 minutes). This run doesn't fail for it. Check the job's log, or run \`brew install supercorp-ai/tap/supergateway\` on an Intel Mac, before telling Intel Mac users the formula works."
-              echo "::warning::Intel Homebrew install did not pass (job result: $RESULT)" ;;
+              line="**Intel Mac (macos-15-intel): the install from the tap did not pass** (step outcome: ${OUTCOME:-none}, job result: $RESULT; the step times out at 115 minutes). This run doesn't fail for it. Check the job's log, or run \`brew install supercorp-ai/tap/supergateway\` on an Intel Mac, before telling Intel Mac users the formula works."
+              echo "::warning::Intel Homebrew install did not pass (step outcome: ${OUTCOME:-none}, job result: $RESULT)" ;;
           esac
           echo "$line"
           echo "$line" >> "$GITHUB_STEP_SUMMARY"

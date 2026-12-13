@@ -142,11 +142,6 @@ export class SharedProcess {
   // The version the handshake asks for: the first session's, which every
   // session on this process asked for (see `speaks`).
   private version?: string
-  /**
-   * Whether a client's initialize asked for the handshake's version, not
-   * only a health probe's: a probe never decides it (see processSupply.ts).
-   */
-  chosen = false
   private initialized?: Message
   private ready = false
   private held: Message[] = []
@@ -179,8 +174,8 @@ export class SharedProcess {
   }
 
   /** A session that joins: its own view of the process. */
-  join(owner: ChildOwner, leave: () => void, probe = false): SharedSession {
-    const session = new SharedSession(this, owner, leave, probe)
+  join(owner: ChildOwner, leave: () => void): SharedSession {
+    const session = new SharedSession(this, owner, leave)
     this.sessions.add(session)
     return session
   }
@@ -198,12 +193,10 @@ export class SharedProcess {
 
   /**
    * The handshake, made once per process with the first session's protocol
-   * version; every session's initialize is answered from it. `chooses` is
-   * false for a health probe's.
+   * version; every session's initialize is answered from it.
    */
-  handshakeFor(version: string, chooses = true): Promise<Message> {
+  handshakeFor(version: string): Promise<Message> {
     this.version ??= knownVersion(version)
-    if (chooses) this.chosen = true
     if (!this.handshake) {
       this.handshake = new Promise<Message>(
         (resolve) => (this.handshaken = resolve),
@@ -585,8 +578,6 @@ export class SharedSession implements Peer {
     private readonly shared: SharedProcess,
     private readonly owner: ChildOwner,
     private readonly leaveSlot: () => void,
-    // A health probe's: its initialize doesn't choose the version.
-    private readonly probe: boolean,
   ) {}
 
   get gone() {
@@ -632,12 +623,10 @@ export class SharedSession implements Peer {
     switch (m.method) {
       case 'initialize':
         this.initializing = m.id
-        void this.shared
-          .handshakeFor(params.protocolVersion, !this.probe)
-          .then((answer) => {
-            if (this.initializing !== m.id) return
-            this.deliver({ ...answer, id: m.id })
-          })
+        void this.shared.handshakeFor(params.protocolVersion).then((answer) => {
+          if (this.initializing !== m.id) return
+          this.deliver({ ...answer, id: m.id })
+        })
         return
       case 'logging/setLevel':
         // A level the protocol doesn't have is refused, as a server would.

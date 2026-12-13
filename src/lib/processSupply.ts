@@ -1,4 +1,7 @@
-import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
+import {
+  LATEST_PROTOCOL_VERSION,
+  type JSONRPCMessage,
+} from '@modelcontextprotocol/sdk/types.js'
 import type { JSONRPCMessage as ModernMessage } from './modernSdk.js'
 import type { Response } from 'express'
 import type { Logger } from '../types.js'
@@ -178,9 +181,14 @@ export class ProcessSupply {
       return { ok: true }
     }
     // On whichever shared process it was let in to, at that process's
-    // protocol version: a probe starts no process for a version of its own,
-    // and never decides one's (see `versionedLease`).
-    return probeServer(this.peer(admission, false))
+    // protocol version: a probe starts no process for a version of its own.
+    // A probe that comes before any client makes the process's handshake,
+    // at the latest version, which an up-to-date client asks for.
+    return probeServer(
+      this.peer(admission, false),
+      undefined,
+      this.sharing === 'all' ? LATEST_PROTOCOL_VERSION : undefined,
+    )
   }
 
   /** An admitted client that never got as far as its server. */
@@ -207,11 +215,7 @@ export class ProcessSupply {
           return refused(owner, error as Error)
         }
         const join = (taken: Lease<ServerProcess>) =>
-          this.sharedOf(taken.slot).join(
-            owner,
-            () => taken.release(true),
-            !versioned,
-          )
+          this.sharedOf(taken.slot).join(owner, () => taken.release(true))
         const session = join(lease)
         return versioned
           ? new VersionedSession(session, lease, join, owner, (on, version) =>
@@ -225,32 +229,37 @@ export class ProcessSupply {
   /**
    * The lease a client asking for protocol `version` needs: the one it was
    * let in on, if that process speaks it (made its handshake at it, or has
-   * made none), or else one on a process of that version. A process makes
-   * one handshake, so each version asked for has processes of its own,
-   * shared by the clients asking for it, under the key `legacy:<version>`;
-   * the first version a process (keyed `legacy`) is asked for is its own.
-   * Versions are those the gateway knows (`knownVersion`), so there are
-   * only so many keys, and the pool counts a version's processes with the
-   * era's, and stops them once idle.
+   * made none), or else, if there is room, one on a process of that
+   * version. A process makes one handshake, so each version asked for may
+   * have processes of its own, shared by the clients asking for it, under
+   * the key `legacy:<version>`; the first version a process (keyed
+   * `legacy`) is asked for is its own. Versions are those the gateway knows
+   * (`knownVersion`), so there are only so many keys; the pool counts a
+   * version's processes with the era's against `maxProcesses`, and stops
+   * them once idle.
    *
    * A client is let in before its initialize says which version it wants
    * (an SSE or WebSocket connection is admitted as it opens), which is why
-   * it moves here rather than being let in on the right one. Throws, as
-   * `share` does, when no process of that version can be had.
-   *
-   * A health probe makes a process's handshake if it comes first, but no
-   * client chose that version: the first client to ask for another gets a
-   * new `legacy` process, and the probe's stops once free. Its start is
-   * the one this client would have waited for with no probe before it.
+   * it moves here rather than being let in on the right one. The process
+   * it is on is idle to the pool if it alone holds it, so a client alone
+   * under a cap of one gets a process of its version in that one's place.
+   * With no room, it stays where it is, answered at that process's version
+   * as before versions were kept apart: a version of its own is never worth
+   * refusing a client for.
    */
   private versionedLease(lease: Lease<ServerProcess>, version: string) {
-    const shared = this.sharedOf(lease.slot)
-    if (shared.speaks(version)) return lease
-    if (!shared.chosen) {
-      this.pool.replace(lease.slot)
-      return this.pool.share('legacy', this.client)
+    if (this.sharedOf(lease.slot).speaks(version)) return lease
+    try {
+      // At the cap, the pool gives it a share of a process of its era.
+      return this.pool.share(
+        `legacy:${knownVersion(version)}`,
+        this.client,
+        lease.slot,
+      )
+    } catch {
+      // The pool has none to give (it has given up, or is closing).
+      return lease
     }
-    return this.pool.share(`legacy:${knownVersion(version)}`, this.client)
   }
 
   // The shared process in a slot, as its sessions see it.
@@ -349,19 +358,7 @@ class VersionedSession implements Peer {
 
   write(message: JSONRPCMessage) {
     if (isHandshake(message)) {
-      let lease: Lease<ServerProcess>
-      try {
-        lease = this.leaseFor(this.lease, message.params.protocolVersion)
-      } catch (error) {
-        // No process of its version can be had (its key's pool has given
-        // up, or none is free): the client is told, as one never let in.
-        void this.session.stop()
-        queueMicrotask(() => {
-          this.owner.failure('process', error as Error)
-          this.owner.exit(null, null)
-        })
-        return
-      }
+      const lease = this.leaseFor(this.lease, message.params.protocolVersion)
       if (lease !== this.lease) {
         void this.session.stop()
         this.lease = lease

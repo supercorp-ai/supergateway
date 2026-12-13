@@ -15,7 +15,6 @@ import { supplyOf, type Admission } from '../src/lib/processSupply.js'
 import { GIVEN_UP_MS, SharedProcess } from '../src/lib/sharedProcess.js'
 import {
   ProcessPool,
-  PoolBusy,
   type PoolProcess,
   type PoolSettings,
 } from '../src/lib/processPool.js'
@@ -474,42 +473,56 @@ test('all: each protocol version asked for is answered at it, by processes of it
   for (const each of [a, b, c]) await each.peer.stop()
 })
 
-test('all: a client whose version has no process to be had is told why', async (t) => {
-  const { supply } = setup(t, { processSharing: 'all', maxProcesses: 1 })
-  const alice = supply.as({ partition: 'key:alice', env: { WHO: 'a' } })
-  const first = client(alice)
-  first.peer.write(initialize(1, V1))
-  await first.answer(1)
-  const other = client(alice)
-  assert.equal(other.peer.gone, false)
-  other.peer.write(initialize(1, V2))
-  for (let i = 0; i < 100 && !other.events.includes('exit'); i++) await delay(5)
-  assert.match(other.events[0], /every server process is busy/)
-  assert.deepEqual(other.events.slice(1), ['exit'])
-  assert.deepEqual(other.kinds, ['process'])
-  // It is off the process it was let in to, which still serves the first:
-  // a call it sends after goes nowhere, and the first's, sent after it to
-  // the same process, is answered.
-  other.peer.write({
-    jsonrpc: '2.0',
-    id: 2,
-    method: 'tools/call',
-    params: { name: 'ping', arguments: {} },
-  })
-  first.peer.write({
-    jsonrpc: '2.0',
-    id: 2,
-    method: 'tools/call',
-    params: { name: 'ping', arguments: {} },
-  })
-  assert.equal(
-    (await first.answer(2)).result.content[0].text,
-    pidOf(await first.answer(1)),
-  )
-  await delay(50)
-  assert.equal(other.received.length, 0)
-  other.peer.end()
-  await first.peer.stop()
+test('all: with maxProcesses 1, a client alone gets its version in the one place; beside another, it is served where it is', async (t) => {
+  for (const user of [undefined, { partition: 'user:alice', env: {} }]) {
+    const { supply: whole } = setup(t, {
+      processSharing: 'all',
+      maxProcesses: 1,
+    })
+    // Without jwt, the supply itself; with it, a user's view, whose
+    // processes are hers (and the pool partitioned).
+    const supply = user ? whole.as(user) : whole
+    const a = client(supply, supply.admitNow('legacy'))
+    a.peer.write(initialize(1, V2))
+    const ra = await a.answer(1)
+    await a.peer.stop()
+    // b is let in on a's process, which made its handshake at V2, and asks
+    // for V1: alone on it, it gets a process of V1 in its place.
+    const b = client(supply, supply.admitNow('legacy'))
+    b.peer.write(initialize(1, V1))
+    const rb = await b.answer(1)
+    assert.equal(rb.result.protocolVersion, V1)
+    assert.notEqual(pidOf(rb), pidOf(ra))
+    assert.equal(supply.pool.size, 1)
+    // c is let in beside b, on its process (the only one there may be),
+    // and asks for V2: no room for another, so it is served there, at V1,
+    // as with no versions kept apart; never refused.
+    const c = client(supply, supply.admitNow('legacy'))
+    c.peer.write(initialize(1, V2))
+    const rc = await c.answer(1)
+    assert.equal(rc.result.protocolVersion, V1)
+    assert.equal(pidOf(rc), pidOf(rb))
+    assert.deepEqual(c.events, [])
+    assert.equal(supply.pool.size, 1)
+    // A call of c's is answered by it.
+    c.peer.write({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'ping', arguments: {} },
+    })
+    assert.equal((await c.answer(2)).result.content[0].text, pidOf(rb))
+    await b.peer.stop()
+    await c.peer.stop()
+  }
+})
+
+test('all: a client is served where it is when the pool has no process to give it', async (t) => {
+  const { supply } = setup(t, { processSharing: 'all' })
+  const lease = supply.admitNow('legacy').lease!
+  void (supply as any).sharedOf(lease.slot).handshakeFor(V1)
+  await supply.pool.close()
+  assert.equal((supply as any).versionedLease(lease, V2), lease)
 })
 
 test('all: a version no one knows is answered at the latest, by its processes: asking for others starts none', async (t) => {
@@ -531,44 +544,20 @@ test('all: a version no one knows is answered at the latest, by its processes: a
   assert.equal(supply.pool.size, 2)
 })
 
-test('all: a probe before any client never decides the version of the process clients get', async (t) => {
+test('all: a probe before any client makes the handshake at the latest version', async (t) => {
   const { supply } = setup(t, { processSharing: 'all' })
-  // The probe comes first, at its own version, on a process of its own.
   assert.deepEqual(await supply.health(), { ok: true })
   assert.equal(supply.pool.size, 1)
   const probed = [...(supply.pool as any).held][0].process
-  // A client asking for another: answered at it, on a new process, and
-  // the probe's stops; later clients of that version join it.
-  assert.notEqual(V1, DEFAULT_PROTOCOL_VERSION)
+  // A client asking for the latest joins the probe's process.
+  assert.equal(V1, LATEST_PROTOCOL_VERSION)
   const a = client(supply, supply.admitNow('legacy'))
   a.peer.write(initialize(1, V1))
   const ra = await a.answer(1)
   assert.equal(ra.result.protocolVersion, V1)
-  assert.notEqual(pidOf(ra), String(probed.pid))
-  for (let i = 0; i < 100 && supply.pool.size > 1; i++) await delay(5)
+  assert.equal(pidOf(ra), String(probed.pid))
   assert.equal(supply.pool.size, 1)
-  const b = client(supply, supply.admitNow('legacy'))
-  b.peer.write(initialize(1, V1))
-  assert.equal(pidOf(await b.answer(1)), pidOf(ra))
-  // A probe now is answered by that process, at its version, and it stays
-  // the clients' own.
-  assert.deepEqual(await supply.health(), { ok: true })
-  assert.equal(supply.pool.size, 1)
-  const c = client(supply, supply.admitNow('legacy'))
-  c.peer.write(initialize(1, V1))
-  assert.equal(pidOf(await c.answer(1)), pidOf(ra))
-  // A client asking for the probe's version after a probe takes its
-  // process: it is the one that chose it.
-  const fresh = setup(t, { processSharing: 'all' })
-  assert.deepEqual(await fresh.supply.health(), { ok: true })
-  const d = client(fresh.supply, fresh.supply.admitNow('legacy'))
-  d.peer.write(initialize(1, DEFAULT_PROTOCOL_VERSION))
-  const rd = await d.answer(1)
-  const e = client(fresh.supply, fresh.supply.admitNow('legacy'))
-  e.peer.write(initialize(1, V1))
-  assert.notEqual(pidOf(await e.answer(1)), pidOf(rd))
-  assert.equal(fresh.supply.pool.size, 2)
-  for (const each of [a, b, c, d, e]) await each.peer.stop()
+  await a.peer.stop()
 })
 
 test('all: a ping before the initialize is answered, wherever the initialize moves the client', async (t) => {
@@ -639,40 +628,50 @@ function poolOf(settings: Partial<PoolSettings>, shared = true) {
   return { pool, spawned }
 }
 
-test("maxProcesses counts every version's processes with their era's", async () => {
+test("maxProcesses counts every version's processes with their era's; past it a client shares one", async () => {
   const { pool, spawned } = poolOf({ max: 2 })
   // An idle 2026-07-28 process: another era, never counted or stopped.
   pool.share('modern').release(true)
   const base = pool.share('legacy')
   const a = pool.share('legacy:A')
   assert.equal(a.fresh, true)
-  // The era is full: a version with none of its own is refused...
-  assert.throws(
-    () => pool.share('legacy:B'),
-    (error) =>
-      error instanceof PoolBusy &&
-      error.message === 'test: every server process is busy (maxProcesses 2)',
-  )
+  // The era is full: a version with none of its own shares the least busy
+  // of the era (nothing started, nothing re-keyed)...
+  const b = pool.share('legacy:B')
+  assert.equal(b.fresh, false)
+  assert.equal(b.slot, base.slot)
+  assert.equal(base.slot.key, 'legacy')
+  assert.equal(spawned.length, 3)
   // ...and one with its own shares it.
   const again = pool.share('legacy:A')
   assert.equal(again.slot, a.slot)
-  assert.equal(again.fresh, false)
   // Once A's are idle, B takes the place of A's process.
   a.release(true)
   again.release(true)
-  const b = pool.share('legacy:B')
-  assert.equal(b.fresh, true)
+  const b2 = pool.share('legacy:B')
+  assert.equal(b2.fresh, true)
   assert.equal(spawned[2].fake.stopped, true)
   assert.equal(spawned[0].fake.stopped, false)
-  assert.equal(pool.size, 3)
-  // A process no client should join any more doesn't count: its era has
-  // room for another.
-  pool.replace(base.slot)
-  const c = pool.share('legacy:C')
+  // A process held only by the client leaving it makes way for that one.
+  const c = pool.share('legacy:C', undefined, b2.slot)
   assert.equal(c.fresh, true)
+  assert.equal(spawned[3].fake.stopped, true)
+  assert.equal(spawned[1].fake.stopped, false)
   // Another era is not this one's: 2026-07-28 still has its own room.
   assert.equal(pool.share('modern').fresh, true)
   await pool.close()
+  // A process that serves no new client (past processMaxRequests) is not
+  // counted, nor shared.
+  const retiring = poolOf({ max: 1, maxUses: 3 })
+  retiring.pool.share('legacy')
+  retiring.pool.share('legacy').release(true)
+  retiring.pool.share('legacy').release(true)
+  const x = retiring.pool.share('legacy:X')
+  assert.equal(x.fresh, true)
+  retiring.pool.share('legacy:X')
+  // X is busier than the retired one, and still the one shared.
+  assert.equal(retiring.pool.share('legacy:Y').slot, x.slot)
+  await retiring.pool.close()
 })
 
 test("a version's process stops once idle; the era's own, and those minProcesses keeps, stay", async (t) => {

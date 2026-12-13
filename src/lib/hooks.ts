@@ -109,7 +109,12 @@ const sourceFor = (source: ServerSource, client: Client): ServerSource => {
 // with `jwt`, the principal whose token it opened it with.
 const owners = new WeakMap<object, string>()
 
-const ownerOf = (request: object) =>
+/**
+ * Who a request is from, as one string: the partition the serverProcess
+ * hook chose for it, and, with `jwt`, the principal its token is for. The
+ * same for every request without the hook or `jwt`.
+ */
+export const ownerOf = (request: object) =>
   JSON.stringify([partitionOf(request), authOf(request)?.principal.id ?? ''])
 
 /** A request's partition: '' unless the serverProcess hook chose one. */
@@ -148,9 +153,24 @@ export function forClient<S extends ServerSource>(
   source: S,
   request: object,
 ): S {
-  const client = clients.get(request)
+  const client = requestClient(request)
   const chosen = client ? (sourceFor(source, client) as S) : source
   return userSource(chosen, authOf(request)?.principal) as S
+}
+
+/**
+ * Whose processes a request's client may share or reuse. With `jwt`, only
+ * those of the same principal (and the same hook partition, if the hook
+ * chose one), so that a pool that keeps processes (`sequential`) or shares
+ * them (`all`) never gives one user a process another user's client has
+ * used: whatever the server keeps in it is that user's. A process started
+ * for the principal alone gets no env of its own, as without `jwt`.
+ * Without a principal, the hook's choice, as always.
+ */
+const requestClient = (request: object): Client | undefined => {
+  const chosen = clients.get(request)
+  if (!authOf(request)) return chosen
+  return { partition: ownerOf(request), env: chosen?.env ?? {} }
 }
 
 // A source as `principal` reaches it: itself, unless a remote server of it

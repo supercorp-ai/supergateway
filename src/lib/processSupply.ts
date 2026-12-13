@@ -1,4 +1,7 @@
-import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
+import {
+  LATEST_PROTOCOL_VERSION,
+  type JSONRPCMessage,
+} from '@modelcontextprotocol/sdk/types.js'
 import type { JSONRPCMessage as ModernMessage } from './modernSdk.js'
 import type { Response } from 'express'
 import type { Logger } from '../types.js'
@@ -19,7 +22,7 @@ import {
 } from './processPool.js'
 import { memoryOf } from './processMemory.js'
 import { probeServer, type Health } from './serverHealth.js'
-import { SharedProcess } from './sharedProcess.js'
+import { SharedProcess, knownVersion } from './sharedProcess.js'
 import { SharedModernChild, SharedModernProcess } from './sharedModern.js'
 import type { ModernChild } from './upstreamModernChild.js'
 
@@ -177,7 +180,15 @@ export class ProcessSupply {
     } catch {
       return { ok: true }
     }
-    return probeServer(this.peer(admission))
+    // On whichever shared process it was let in to, at that process's
+    // protocol version: a probe starts no process for a version of its own.
+    // A probe that comes before any client makes the process's handshake,
+    // at the latest version, which an up-to-date client asks for.
+    return probeServer(
+      this.peer(admission, false),
+      undefined,
+      this.sharing === 'all' ? LATEST_PROTOCOL_VERSION : undefined,
+    )
   }
 
   /** An admitted client that never got as far as its server. */
@@ -189,9 +200,11 @@ export class ProcessSupply {
   /**
    * A legacy server for one client. Admitted first, or (for a combined
    * server, whose entry admits its client as a whole) let in here, its
-   * messages held until there is room.
+   * messages held until there is room. On a shared process (`all`), at
+   * the protocol version its initialize asks for, unless `versioned` is
+   * false (a health probe).
    */
-  peer(admission: Admission | undefined): StartPeer {
+  peer(admission: Admission | undefined, versioned = true): StartPeer {
     if (this.sharing === 'all')
       return (owner) => {
         let lease: Lease<ServerProcess>
@@ -201,9 +214,52 @@ export class ProcessSupply {
           // A combined server, let in here: its pool has given up.
           return refused(owner, error as Error)
         }
-        return this.sharedOf(lease.slot).join(owner, () => lease.release(true))
+        const join = (taken: Lease<ServerProcess>) =>
+          this.sharedOf(taken.slot).join(owner, () => taken.release(true))
+        const session = join(lease)
+        return versioned
+          ? new VersionedSession(session, lease, join, owner, (on, version) =>
+              this.versionedLease(on, version),
+            )
+          : session
       }
     return (owner) => new LeasedPeer(this, owner, admission)
+  }
+
+  /**
+   * The lease a client asking for protocol `version` needs: the one it was
+   * let in on, if that process speaks it (made its handshake at it, or has
+   * made none), or else, if there is room, one on a process of that
+   * version. A process makes one handshake, so each version asked for may
+   * have processes of its own, shared by the clients asking for it, under
+   * the key `legacy:<version>`; the first version a process (keyed
+   * `legacy`) is asked for is its own. Versions are those the gateway knows
+   * (`knownVersion`), so there are only so many keys; the pool counts a
+   * version's processes with the era's against `maxProcesses`, and stops
+   * them once idle.
+   *
+   * A client is let in before its initialize says which version it wants
+   * (an SSE or WebSocket connection is admitted as it opens), which is why
+   * it moves here rather than being let in on the right one. The process
+   * it is on is idle to the pool if it alone holds it, so a client alone
+   * under a cap of one gets a process of its version in that one's place.
+   * With no room, it stays where it is, answered at that process's version
+   * as before versions were kept apart: a version of its own is never worth
+   * refusing a client for.
+   */
+  private versionedLease(lease: Lease<ServerProcess>, version: string) {
+    if (this.sharedOf(lease.slot).speaks(version)) return lease
+    try {
+      // At the cap, the pool gives it a share of a process of its era.
+      return this.pool.share(
+        `legacy:${knownVersion(version)}`,
+        this.client,
+        lease.slot,
+      )
+    } catch {
+      // The pool has none to give (it has given up, or is closing).
+      return lease
+    }
   }
 
   // The shared process in a slot, as its sessions see it.
@@ -270,6 +326,63 @@ export class ProcessSupply {
   // Requests on it failed when it stopped; new ones get a new slot.
   private lost(slot: Slot<ServerProcess>) {
     this.shared.get(slot)?.lost()
+  }
+}
+
+/**
+ * One legacy client on a shared process (`all`), moved by its initialize to
+ * a process of the protocol version it asks for (see `versionedLease`).
+ * The move is made before the initialize reaches any process, and only an
+ * initialize moves it. Before it, a client may send only pings, which are
+ * answered here: one sent to the process it may be about to leave would
+ * lose its answer, and the gateway, its server, is there to answer. The
+ * process it leaves sees it leave, and its place there is given back.
+ */
+class VersionedSession implements Peer {
+  private initialized = false
+
+  constructor(
+    private session: Peer,
+    private lease: Lease<ServerProcess>,
+    private readonly join: (lease: Lease<ServerProcess>) => Peer,
+    private readonly owner: ChildOwner,
+    private readonly leaseFor: (
+      on: Lease<ServerProcess>,
+      version: string,
+    ) => Lease<ServerProcess>,
+  ) {}
+
+  get gone() {
+    return this.session.gone
+  }
+
+  write(message: JSONRPCMessage) {
+    if (isHandshake(message)) {
+      const lease = this.leaseFor(this.lease, message.params.protocolVersion)
+      if (lease !== this.lease) {
+        void this.session.stop()
+        this.lease = lease
+        this.session = this.join(lease)
+      }
+      this.initialized = true
+    } else if (
+      !this.initialized &&
+      (message as { method?: string }).method === 'ping' &&
+      'id' in message
+    ) {
+      const answer = { jsonrpc: '2.0' as const, id: message.id!, result: {} }
+      queueMicrotask(() => this.owner.message(answer, JSON.stringify(answer)))
+      return
+    }
+    this.session.write(message)
+  }
+
+  end() {
+    this.session.end()
+  }
+
+  stop() {
+    return this.session.stop()
   }
 }
 

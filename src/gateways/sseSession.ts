@@ -1,5 +1,5 @@
 import { ConnectionChild } from '../lib/connectionChild.js'
-import { claim } from '../lib/hooks.js'
+import { claim, ownerOf } from '../lib/hooks.js'
 import type { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js'
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import type express from 'express'
@@ -60,6 +60,7 @@ export class SseSession {
       handoff,
       logger,
       this.label,
+      ownerOf(req),
     )
 
     transport.onmessage = (msg: JSONRPCMessage, extra) => {

@@ -27,14 +27,15 @@ export const PROBE_TIMEOUT_MS = 10_000
 export const HEALTH_INTERVAL_MS = 10_000
 
 /**
- * Starts an instance of the server, initializes it and pings it, then stops
- * it: healthy if it answered both within `timeoutMs`. A server that is up
- * but hung answers neither, which a check of the gateway alone cannot see
- * (#83).
+ * Starts an instance of the server, initializes it (at `protocolVersion`)
+ * and pings it, then stops it: healthy if it answered both within
+ * `timeoutMs`. A server that is up but hung answers neither, which a check
+ * of the gateway alone cannot see (#83).
  */
 export function probeServer(
   start: StartPeer,
   timeoutMs = PROBE_TIMEOUT_MS,
+  protocolVersion = DEFAULT_PROTOCOL_VERSION,
 ): Promise<Health> {
   return new Promise((resolve) => {
     const waiting = new Map<string, () => void>()
@@ -84,7 +85,7 @@ export function probeServer(
         id: 'supergateway-health-initialize',
         method: 'initialize',
         params: {
-          protocolVersion: DEFAULT_PROTOCOL_VERSION,
+          protocolVersion,
           capabilities: {},
           clientInfo: { name: 'supergateway-health', version: getVersion() },
         },

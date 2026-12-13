@@ -19,6 +19,7 @@ import {
   isLoopback,
   OAuthHttpError,
   oauthUrl,
+  printable,
   type OAuthRequestOptions,
 } from './oauthHttp.js'
 import {
@@ -531,18 +532,20 @@ async function codeLogin(run: Run): Promise<LoginResult> {
             : PASSING.has(error)
               ? 'failed'
               : 'refused',
-          `The authorization server ${server.issuer} did not sign you in (${error}${said})`,
+          `The authorization server ${server.issuer} did not sign you in (${printable(error)}${said})`,
           error,
           { redirected: true },
         )
       }
       // RFC 9207: an answer from another server (a mix-up) is refused.
       const iss = params.get('iss')
-      if (iss !== null ? !sameIssuer(iss, server.issuer) : server.sendsIssuer)
+      if (iss !== null ? !sameIssuer(iss, server.issuer) : server.sendsIssuer) {
+        const from = iss === null ? 'an unnamed server' : printable(iss)
         throw new OAuthLoginError(
           'mismatch',
-          `The sign-in came back from ${iss ?? 'an unnamed server'}, not ${server.issuer}${server.issuerFromTokenUrl ? `: if ${iss} is the server configured, set its "issuer" to ${iss}` : ''}`,
+          `The sign-in came back from ${from}, not ${server.issuer}${server.issuerFromTokenUrl ? `: if ${from} is the server configured, set its "issuer" to ${from}` : ''}`,
         )
+      }
       const code = params.get('code')
       if (!code)
         throw new OAuthLoginError(
@@ -1110,6 +1113,4 @@ function stopper(caller: AbortSignal | undefined, timeout: number): Stopper {
 const random = () => randomBytes(32).toString('base64url')
 
 const describe = (text: string | null) =>
-  text === null
-    ? ''
-    : `: ${text.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 200)}`
+  text === null ? '' : `: ${printable(text).slice(0, 200)}`

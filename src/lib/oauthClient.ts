@@ -3,6 +3,7 @@ import {
   busy,
   OAuthBusyError,
   postJson,
+  printable,
   type OAuthRequestOptions,
 } from './oauthHttp.js'
 import {
@@ -332,7 +333,7 @@ async function register(
   ) {
     const said =
       typeof body?.error === 'string'
-        ? `${body.error}`
+        ? printable(body.error)
         : `status ${answer.status}`
     throw new OAuthClientError(
       `The authorization server ${server.issuer} refused to register supergateway (${said}). Register it by hand, and set clientId`,
@@ -341,7 +342,7 @@ async function register(
   const authMethod = authMethodOf(body.token_endpoint_auth_method)
   if (body.token_endpoint_auth_method !== undefined && !authMethod)
     throw new OAuthClientError(
-      `The authorization server ${server.issuer} registered supergateway to authenticate with ${String(body.token_endpoint_auth_method)}, which it cannot do. Register it by hand, and set clientId`,
+      `The authorization server ${server.issuer} registered supergateway to authenticate with ${printable(String(body.token_endpoint_auth_method))}, which it cannot do. Register it by hand, and set clientId`,
     )
   const expires = Number(body.client_secret_expires_at)
   return {

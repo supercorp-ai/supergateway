@@ -36,7 +36,7 @@ export function matrix(
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const plan = JSON.parse(readFileSync(0, 'utf8'))
+  const plan = JSON.parse(readFileSync(process.argv[3], 'utf8'))
   const path = 'mutation-state/plan.json'
   const original =
     process.argv[2] === 'remaining'

@@ -586,7 +586,7 @@ export class SharedSession implements Peer {
 
   /** Whether a log message at `level` is one this session asked for. */
   hears(level: unknown) {
-    // With none set, indexOf(undefined) is -1: every level passes.
+    if (this.level === undefined) return true
     return LEVELS.indexOf(String(level)) >= LEVELS.indexOf(this.level)
   }
 

@@ -209,6 +209,52 @@ test('turned down is `denied`; any other error is `failed`, said safely', async 
   assert.ok(error.message.length < 200)
 })
 
+// Control characters (C0, DEL, C1) and invisible formatting (a direction
+// override, line and paragraph separators): what the issuer writes could
+// otherwise rewrite the log line it is shown in.
+const HIDDEN = '\x1b[2J\x7f\u0085\u202e\u2028\u2029\u200b'
+const hides = (text: string) => /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text)
+
+test('the issuer’s error, its description and its iss are logged printable', async (t) => {
+  const { request } = await setUp(t)
+  const error = await refused(
+    identityOf(
+      request,
+      new URLSearchParams({
+        error: `server${HIDDEN}error`,
+        error_description: `try${HIDDEN}later`,
+      }),
+      CHECK,
+    ),
+    'failed',
+    /did not sign the user in \(server \[2J {6}error: try \[2J {6}later\)$/,
+  )
+  assert.ok(!hides(error.message), JSON.stringify(error.message))
+  // Only so much of the description, too.
+  const long = await refused(
+    identityOf(
+      request,
+      new URLSearchParams({
+        error: 'server_error',
+        error_description: 'x'.repeat(500),
+      }),
+      CHECK,
+    ),
+    'failed',
+    /\(server_error: x{200}\)$/,
+  )
+  assert.ok(long.message.length < 400)
+  const named = await setUp(t, { iss: true })
+  const other = await named.answer()
+  other.set('iss', `https://evil.example/${HIDDEN}`)
+  const mixed = await refused(
+    identityOf(named.request, other, CHECK),
+    'failed',
+    /^The sign-in came back from https:\/\/evil\.example\/ \[2J {6}, not /,
+  )
+  assert.ok(!hides(mixed.message), JSON.stringify(mixed.message))
+})
+
 test('an answer from another server, or one unnamed where the issuer names itself, is refused (RFC 9207)', async (t) => {
   const named = await setUp(t, { iss: true })
   const params = await named.answer()
@@ -220,7 +266,7 @@ test('an answer from another server, or one unnamed where the issuer names itsel
   await refused(
     identityOf(named.request, other, CHECK),
     'failed',
-    /came back from another server/,
+    /came back from https:\/\/evil\.example, not /,
   )
   const unnamed = await named.answer()
   unnamed.delete('iss')

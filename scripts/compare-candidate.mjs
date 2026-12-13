@@ -1,4 +1,4 @@
-// Compare what npm will install. The maintainer checks the soak separately.
+// Compare what npm will install. The soak is checked by scripts/soak-gate.mjs.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'

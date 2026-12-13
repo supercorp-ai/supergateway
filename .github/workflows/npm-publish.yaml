@@ -13,6 +13,11 @@ on:
         type: choice
         options: [next, latest]
         default: next
+      soak_waiver:
+        description: Publish to latest without a 15-hour soak of the candidate, for a hotfix. The reason why, shown in the run summary. Leave empty otherwise
+        required: false
+        type: string
+        default: ''
 
 concurrency:
   group: npm-publish
@@ -80,9 +85,20 @@ jobs:
         run: |
           rc=$(jq -er '.next' "$RUNNER_TEMP/tags-before.json")
           [[ "$rc" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]
-          dir=$(mktemp -d)
+          dir="$RUNNER_TEMP/candidate"
+          mkdir "$dir"
           npm pack "supergateway@$rc" --ignore-scripts --prefer-online --pack-destination "$dir"
           node scripts/compare-candidate.mjs "$dir/supergateway-$rc.tgz" .release/supergateway.tgz "$dir"
+          echo "CANDIDATE=$dir/supergateway-$rc.tgz" >> "$GITHUB_ENV"
+
+      # The soak must have run on the exact RC tarball being promoted, for 15
+      # hours, unless soak_waiver gives a reason. On next, a waiver is
+      # refused, since nothing there needs a soak.
+      - name: Require a 15-hour soak of the candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOAK_WAIVER: ${{ inputs.soak_waiver }}
+        run: node scripts/soak-gate.mjs
 
       - name: Publish through npm trusted publishing
         run: npm publish .release/supergateway.tgz --tag "$CHANNEL"

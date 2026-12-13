@@ -236,7 +236,7 @@ const keptOut = new Set<string>()
  * read (PowerShell missing, or not allowed to run) is let be, as before:
  * refusing every directory there would refuse the default too.
  */
-export async function windowsAccess(dir: string) {
+async function windowsAccess(dir: string) {
   if (keptOut.has(dir)) return
   if (othersWrite((await accessList(dir)) ?? ''))
     throw new OAuthStorageError(

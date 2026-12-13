@@ -43,13 +43,13 @@ Clients in the cluster use `http://mcp-supergateway/fetch/mcp` with a key. The p
 | `apiKey.existingSecret`                   | `""`                                | Or a Secret of your own. Read when a pod starts: after changing it, `kubectl rollout restart deployment/<release>-supergateway`.                                                      |
 | `apiKey.existingSecretKey`                | `api-keys`                          | The key in that Secret, whose value holds the keys, one per line.                                                                                                                     |
 | `extraEnv`                                | `[]`                                | More environment variables, as in a container's `env`.                                                                                                                                |
-| `tokenStorage.enabled`                    | `false`                             | A volume for OAuth sign-ins (see [OAuth sign-ins](#oauth-sign-ins)). Off, they last as long as the pod.                                                                               |
-| `tokenStorage.mountPath`                  | `/var/lib/supergateway`             | Where the volume is mounted. The gateway keeps sign-ins in `oauth` there, given to it as `SUPERGATEWAY_OAUTH_DIR`.                                                                    |
-| `tokenStorage.existingClaim`              | `""`                                | A PersistentVolumeClaim of your own.                                                                                                                                                  |
-| `tokenStorage.volume`                     | `{}`                                | Or any other volume, as in a pod's `volumes` without its name (`nfs: {...}`, for example).                                                                                            |
-| `tokenStorage.storageClassName`           | `""`                                | For the claim the chart makes otherwise, `<release>-supergateway-tokens`. Empty: the cluster's default class; `-`: none.                                                              |
-| `tokenStorage.accessModes`                | `[ReadWriteOnce]`                   | `ReadWriteMany` for more than one replica.                                                                                                                                            |
-| `tokenStorage.size`                       | `100Mi`                             |                                                                                                                                                                                       |
+| `persistence.enabled`                     | `false`                             | A volume for OAuth sign-ins (see [OAuth sign-ins](#oauth-sign-ins)). Off, they last as long as the pod.                                                                               |
+| `persistence.mountPath`                   | `/var/lib/supergateway`             | Where the volume is mounted. The gateway keeps sign-ins in `oauth` there, given to it as `SUPERGATEWAY_OAUTH_DIR`.                                                                    |
+| `persistence.existingClaim`               | `""`                                | A PersistentVolumeClaim of your own.                                                                                                                                                  |
+| `persistence.volume`                      | `{}`                                | Or any other volume, as in a pod's `volumes` without its name (`nfs: {...}`, for example).                                                                                            |
+| `persistence.storageClass`                | `""`                                | For the claim the chart makes otherwise, `<release>-supergateway-tokens`. Empty: the cluster's default class; `-`: none.                                                              |
+| `persistence.accessModes`                 | `[ReadWriteOnce]`                   | `ReadWriteMany` for more than one replica.                                                                                                                                            |
+| `persistence.size`                        | `100Mi`                             |                                                                                                                                                                                       |
 | `strategy`                                | `{}`                                | The Deployment's `strategy`. `type: Recreate` with a ReadWriteOnce token volume on several nodes.                                                                                     |
 | `service.type`, `service.port`            | `ClusterIP`, `80`                   |                                                                                                                                                                                       |
 | `ingress.*`                               | disabled                            | `enabled`, `className`, `annotations`, `hosts` (each with `host` and `paths`), `tls`, as in other charts.                                                                             |
@@ -97,7 +97,7 @@ config:
     linear:
       url: https://mcp.linear.app/mcp
       oauth: {}
-tokenStorage:
+persistence:
   enabled: true # a 100Mi ReadWriteOnce claim, mounted at /var/lib/supergateway
 ```
 
@@ -111,7 +111,7 @@ kubectl exec -it deployment/mcp-supergateway -- \
 - **The gateway makes its own directory**, `oauth`, in the volume, and is given it as `SUPERGATEWAY_OAUTH_DIR`. It keeps tokens only in a directory its user owns that no one else can write to, unless the directory's group is the pod's and it is setgid, as `fsGroup` leaves it. So it can't be the mount itself. Leave `oauthDir` out of `config`: it would take the place of the volume's directory.
 - **The volume must be writable** by the pod's user (1000), or its group (1000) with `fsGroup`. Most storage classes apply `fsGroup`; NFS doesn't, so the export must let user 1000 write.
 - **Not a Secret, ConfigMap or read-only volume.** Their files are root-owned links, and tokens are rewritten each time they refresh.
-- **More than one replica** need a `ReadWriteMany` volume (`tokenStorage.accessModes`, or `existingClaim`/`volume` with NFS, EFS, Azure Files, Filestore), so every pod shares the sign-ins and only one of them refreshes a token at a time. One replica is fine with `ReadWriteOnce`; on a cluster of several nodes, set `strategy.type: Recreate` so an upgrade's new pod isn't left waiting for the old pod's volume.
+- **More than one replica** need a `ReadWriteMany` volume (`persistence.accessModes`, or `existingClaim`/`volume` with NFS, EFS, Azure Files, Filestore), so every pod shares the sign-ins and only one of them refreshes a token at a time. One replica is fine with `ReadWriteOnce`; on a cluster of several nodes, set `strategy.type: Recreate` so an upgrade's new pod isn't left waiting for the old pod's volume.
 - **The chart's claim is deleted with the release.** For sign-ins that outlive it, make the claim yourself and give it as `existingClaim`. Restoring tokens from a backup usually means signing in again: servers that rotate refresh tokens refuse a used one.
 
 ## Good to know
@@ -127,6 +127,6 @@ Each chart is signed with cosign, keyless, by the workflow that publishes the im
 
 ```bash
 cosign verify ghcr.io/supercorp-ai/charts/supergateway:<version> \
-  --certificate-identity-regexp '^https://github.com/supercorp-ai/supergateway/\.github/workflows/docker-publish\.yaml@refs/' \
+  --certificate-identity-regexp '^https://github.com/supercorp-ai/supergateway/\.github/workflows/' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```

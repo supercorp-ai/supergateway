@@ -1,6 +1,6 @@
 {{- $healthPath := include "supergateway.healthPath" . }}
 {{- $apiKeySecret := include "supergateway.apiKeySecret" . }}
-{{- $tokens := include "supergateway.tokenStorage" . }}
+{{- $tokens := include "supergateway.persistence" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -57,7 +57,7 @@ spec:
             {{- if $tokens }}
             {{- /* A directory the gateway makes in the volume, so it owns it, as the gateway requires. */}}
             - name: SUPERGATEWAY_OAUTH_DIR
-              value: {{ printf "%s/oauth" (trimSuffix "/" .Values.tokenStorage.mountPath) | quote }}
+              value: {{ printf "%s/oauth" (trimSuffix "/" .Values.persistence.mountPath) | quote }}
             {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
@@ -103,7 +103,7 @@ spec:
             {{- end }}
             {{- if $tokens }}
             - name: tokens
-              mountPath: {{ .Values.tokenStorage.mountPath | quote }}
+              mountPath: {{ .Values.persistence.mountPath | quote }}
             {{- end }}
       volumes:
         - name: config
@@ -119,11 +119,11 @@ spec:
         {{- end }}
         {{- if $tokens }}
         - name: tokens
-          {{- if .Values.tokenStorage.volume }}
-          {{- toYaml .Values.tokenStorage.volume | nindent 10 }}
+          {{- if .Values.persistence.volume }}
+          {{- toYaml .Values.persistence.volume | nindent 10 }}
           {{- else }}
           persistentVolumeClaim:
-            claimName: {{ .Values.tokenStorage.existingClaim | default (include "supergateway.tokenClaim" .) | quote }}
+            claimName: {{ .Values.persistence.existingClaim | default (include "supergateway.tokenClaim" .) | quote }}
           {{- end }}
         {{- end }}
       {{- with .Values.nodeSelector }}

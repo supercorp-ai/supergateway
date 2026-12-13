@@ -633,6 +633,11 @@ test('all: a ping before the initialize is answered, wherever the initialize mov
   first.peer.write(initialize(1, V1))
   await first.answer(1)
   const other = client(supply, supply.admitNow('legacy'))
+  // A request other than a ping is not answered here: the process it is on
+  // answers it.
+  other.peer.write(call(77) as never)
+  const called = await other.answer(77)
+  assert.equal(called.result.content[0].text, pidOf(await first.answer(1)))
   // A notification before it, and a ping-named notification, pass on.
   other.peer.write({ jsonrpc: '2.0', method: 'notifications/x' } as never)
   other.peer.write({ jsonrpc: '2.0', method: 'ping' } as never)
@@ -647,7 +652,10 @@ test('all: a ping before the initialize is answered, wherever the initialize mov
   assert.equal((await other.answer(1)).result.protocolVersion, V2)
   // After it, a ping goes to the process, which answers.
   other.peer.write({ jsonrpc: '2.0', id: 'p2', method: 'ping' } as never)
-  assert.deepEqual((await other.answer('p2')).result, {})
+  const moved = pidOf(await other.answer(1))
+  assert.deepEqual((await other.answer('p2')).result, {
+    _meta: { pid: Number(moved) },
+  })
   assert.equal(
     other.received.filter((m) => m.id === 'p1').length,
     1,

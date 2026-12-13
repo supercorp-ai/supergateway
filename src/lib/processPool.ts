@@ -214,7 +214,7 @@ export class ProcessPool<P extends PoolProcess> {
   private get full() {
     const { max } = this.settings
     const busy = [...this.held].filter((slot) => slot.holders > 0).length
-    return max !== undefined && busy + this.reserved >= max
+    return busy + this.reserved >= (max ?? Infinity)
   }
 
   private get window() {
@@ -386,7 +386,7 @@ export class ProcessPool<P extends PoolProcess> {
         // Busy and reserved processes are within the cap, so when the pool
         // holds as many as it may, one of them is idle and can go.
         const { max } = this.settings
-        if (max !== undefined && this.held.size >= max) this.evictIdle()
+        if (this.held.size >= (max ?? Infinity)) this.evictIdle()
         return this.take(this.start(key, client), key, true)
       },
       cancel: () => {
@@ -399,7 +399,7 @@ export class ProcessPool<P extends PoolProcess> {
   private idleFor(key: string | undefined, unclaimed: boolean) {
     const idle = [...this.held].filter((slot) => slot.holders === 0)
     return (
-      idle.find((slot) => slot.key !== undefined && slot.key === key) ??
+      idle.find((slot) => slot.key === key) ??
       (unclaimed ? idle.find((slot) => slot.key === undefined) : undefined)
     )
   }

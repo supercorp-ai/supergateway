@@ -511,6 +511,23 @@ test('a client already gone when its process is asked for is not left waiting fo
   await bridge.close()
 })
 
+test('a client refused a process is told so, and no process is started for it anyway', async () => {
+  const s = setup()
+  const bridge = createModernHttp({
+    stdioCmd: 'peer --stdio',
+    supply: {
+      admit: () => Promise.reject(new Error('Shutting down')),
+    } as never,
+    children: s.children,
+    logger: s.logger,
+  })
+  assert.equal(await bridge.handle(s.request, s.response), true)
+  assert.equal(s.httpStatus, 503)
+  assert.equal(JSON.parse(s.body).error.message, 'Shutting down')
+  assert.equal(s.starts, 0)
+  await bridge.close()
+})
+
 for (const reason of ['disconnect', 'shutdown'] as const) {
   test(`${reason} during startup releases a late child without dispatching`, async () => {
     const s = setup()

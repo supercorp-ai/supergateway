@@ -1,5 +1,8 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   startSupergateway,
   type SupergatewayConfig,
@@ -130,6 +133,94 @@ test(
     assert.equal(await pidFor(t, open.url), first)
   },
 )
+
+// Servers combined whose list is the same for every client: a prompt's
+// server is found from the list an earlier request fetched, whoever sent
+// it. Each server writes down the methods it is asked.
+const counted = (dir: string, prompt: string) => ({
+  command: process.execPath,
+  args: ['tests/helpers/stubborn-peer.mjs'],
+  env: {
+    CLEANUP_PIDS: dir,
+    METHODS: join(dir, 'methods.log'),
+    PROMPTS: prompt,
+  },
+})
+
+const modernRequest = (
+  url: string,
+  id: number,
+  method: string,
+  params: Record<string, unknown>,
+  headers: Record<string, string> = {},
+) =>
+  fetch(`${url}/mcp`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      'mcp-protocol-version': '2026-07-28',
+      'mcp-method': method,
+      ...(typeof params.name === 'string' && { 'mcp-name': params.name }),
+      ...headers,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id,
+      method,
+      params: {
+        ...params,
+        _meta: {
+          'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+          'io.modelcontextprotocol/clientInfo': { name: 'lists', version: '1' },
+          'io.modelcontextprotocol/clientCapabilities': {},
+        },
+      },
+    }),
+  })
+
+// With `jwt`, servers neither kept nor shared are the same for every user;
+// without it, with one server kept, they are the same for every client.
+for (const kind of ['jwt', 'kept'] as const)
+  test(
+    `2026-07-28, servers combined (${kind}): a prompt's server is found from a list fetched before`,
+    options,
+    async (t) => {
+      const dir = mkdtempSync(join(tmpdir(), 'sg-lists-'))
+      t.after(() =>
+        rmSync(dir, { recursive: true, force: true, maxRetries: 10 }),
+      )
+      const as = kind === 'jwt' ? await issuerOf(t, '/mcp') : undefined
+      const combined = {
+        mcpServers: {
+          a: {
+            ...counted(dir, 'pa'),
+            ...(kind === 'kept' && { processSharing: 'sequential' }),
+          },
+          b: { ...counted(dir, 'pb'), toolPrefix: 'b_' },
+        },
+      } as SupergatewayServerConfig
+      const { url } = await started(t, combined, as)
+      const headers = as ? bearer(await as.mint({ sub: 'alice' })) : undefined
+      const asked = () =>
+        readFileSync(join(dir, 'methods.log'), 'utf8').trim().split('\n')
+      const listed = await modernRequest(url, 1, 'prompts/list', {}, headers)
+      assert.equal(listed.status, 200, await listed.clone().text())
+      assert.match(await listed.text(), /"pb"/)
+      const before = asked()
+      const got = await modernRequest(
+        url,
+        2,
+        'prompts/get',
+        { name: 'pb', arguments: {} },
+        headers,
+      )
+      assert.equal(got.status, 200, await got.clone().text())
+      assert.match(await got.text(), /"messages"/)
+      // The get alone, to its own server: no list fetched again.
+      assert.deepEqual(asked().slice(before.length), ['prompts/get'])
+    },
+  )
 
 // --- SSE: a server left during initialize goes only to the same user.
 

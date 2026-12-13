@@ -636,3 +636,65 @@ test(
     assert.ok(closed, 'close() waited for the client')
   },
 )
+
+// A server whose client left during initialize is kept for a retry, unless
+// a hook is set that may tell clients apart: then it is stopped at once.
+for (const transport of ['sse', 'ws'] as const)
+  for (const hook of ['onMessage', 'serverProcess'] as const)
+    test(
+      `${transport}, ${hook}: a server whose client left during initialize is stopped, not kept for another`,
+      options,
+      async (t) => {
+        const lines: string[] = []
+        const line = (...args: unknown[]) =>
+          lines.push(args.map(String).join(' '))
+        const exits: unknown[] = []
+        const gateway = await started(
+          t,
+          {
+            stdio: `"${process.execPath}" tests/helpers/slow-start-peer.mjs 3000`,
+            outputTransport: transport,
+            ...local,
+          },
+          {
+            logger: { info: line, error: line },
+            onProcessExit: (exit) => exits.push(exit),
+            ...(hook === 'onMessage'
+              ? { onMessage: () => undefined }
+              : { serverProcess: () => undefined }),
+          },
+        )
+        const url = gateway.servers[0].url!
+        const message = JSON.stringify(initialize())
+        if (transport === 'sse') {
+          const abort = new AbortController()
+          const response = await fetch(url, { signal: abort.signal })
+          const reader = response.body!.getReader()
+          let text = ''
+          while (!/event: endpoint\ndata: .+\n/.test(text))
+            text += Buffer.from((await reader.read()).value!).toString()
+          const endpoint = /event: endpoint\ndata: (.+)\n/.exec(text)![1]
+          const posted = await fetch(new URL(endpoint.trim(), url), {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: message,
+          })
+          assert.equal(posted.status, 202)
+          abort.abort()
+        } else {
+          const ws = new WebSocket(url)
+          await new Promise((resolve, reject) =>
+            ws.once('open', resolve).once('error', reject),
+          )
+          ws.send(message)
+          await delay(100)
+          ws.close()
+        }
+        // Stopped long before the 30 s a kept server waits for a retry.
+        await until(() => exits.length === 1, 'the server stopped at once')
+        assert.ok(
+          !lines.some((each) => /keeping the server/.test(each)),
+          lines.join('\n'),
+        )
+      },
+    )

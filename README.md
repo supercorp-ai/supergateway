@@ -42,7 +42,7 @@ npx -y supergateway --stdio "uvx mcp-server-git"
 
   For example: `supergateway --stdio "…" --port 0 --logFormat json | jq -r --unbuffered 'select(.event == "listening") | .data.servers[0].url'`
 
-- **`--cors`**: Enable CORS (stdio→SSE or stdio→WS mode). Use `--cors` with no values to allow all origins, or supply one or more allowed origins (e.g. `--cors "http://example.com"` or `--cors "/example\\.com$/"` for regex matching). With origins, a web page from any other origin can't open a WebSocket either (`403`); clients that aren't browsers send no origin and are unaffected. Without `--cors` or a key, a page on another site can't open a WebSocket to this machine's loopback address (see [Security](#security)).
+- **`--cors`**: Enable CORS (stdio→SSE or stdio→WS mode). Use `--cors` with no values to allow all origins, or supply one or more allowed origins (e.g. `--cors "http://example.com"` or `--cors "/example\\.com$/"` for regex matching). With origins, a web page from any other origin can't open a WebSocket either (`403`); clients that aren't browsers send no origin and are unaffected. Without `--cors` or a key, a page on another site in this machine's browser can't open a WebSocket to the gateway at a loopback address, or at this machine's own address or local name (see [Security](#security)).
 - **`--healthEndpoint /healthz`**: Register one or more endpoints (every mode but stdio output; can be used multiple times) that respond with `"ok"`
 - **`--healthCheck gateway | server`**: What the health endpoints check (default: `gateway`). `gateway` answers `"ok"` while the gateway is up. `server` also checks the MCP server: it starts one (or, for `--sse`/`--streamableHttp`, opens a session with the remote server), initializes and pings it, and stops it. It answers `"ok"` if the server responded within 10 seconds, and `503` with the reason otherwise (e.g. `unhealthy: the server exited (code=1, signal=null)`). The answer is reused for 10 seconds, so polling every second starts at most one server per 10 seconds. The startup log says when health turns bad and when it recovers
 - **`--toolPrefix "github_"`**: Put this before every tool name the server lists, so `search` becomes `github_search` (all modes). Clients call the tool by that name, and the server still gets its own. It is used as given, so include a separator. Tool names may be letters, digits, `_`, `-` and `.`, at most 128 characters; the gateway warns about a prefix or name outside that
@@ -218,10 +218,12 @@ The defaults keep every existing setup working, so they are open: a gateway list
 
 Two startup warnings on stderr say when one of these is missing, even with `--logLevel none`: `WARNING: No API key is set` (see [Requiring an API key](#requiring-an-api-key)), and, for stdio→WS without `--cors` or a key, `WARNING: Neither --cors nor an API key is set`. Neither changes what the gateway does. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
-Without a key, the gateway also refuses two things a web page in its visitor's browser could try against a gateway on that visitor's own machine. Both apply only to a browser's requests that reach this machine on a loopback address (`127.0.0.1`, `::1`); clients that aren't browsers send no `Origin`, and other machines' connections aren't loopback, so neither is ever affected:
+Without a key, the gateway also refuses two things a web page in its visitor's browser could try against a gateway on that visitor's own machine. Both apply only to a browser's requests from this machine: those that reach it on a loopback address (`127.0.0.1`, `::1`), and those sent to one of its own other addresses (its LAN address, say). Clients that aren't browsers send no `Origin`, and connections from other machines are not checked, so neither is ever affected:
 
-- **DNS rebinding.** A page at a name of its own that now points at this machine, asking same-origin, gets `403` (`Forbidden: host not allowed`), logged once per name. Names of this machine (`localhost`, `*.localhost`, any address) are never refused. If you serve a web page on a public name through a tunnel or proxy on this machine and it uses the gateway on that same name, allow it with `--cors` and its origin (or `--baseUrl` with that name, for SSE).
-- **A page on another site over WebSocket, without `--cors`.** Gets `403` (`Forbidden: origin not allowed`), logged with the `--cors` that would allow it. Pages on this machine or a network it is on (`localhost`, `*.localhost`, a private, `100.64.0.0/10`, link-local or unique local address, or one of this machine's own addresses) and browser extensions still connect. A page served from any other address is another site.
+- **DNS rebinding.** A page at a name of its own that now points at this machine, asking same-origin, gets `403` (`Forbidden: host not allowed`), logged once per name. Names of this machine (`localhost`, `*.localhost`, any address) are never refused. At this machine's other addresses, only a request whose `Host` carries the gateway's own port is refused: a tunnel or proxy on this machine sends its own port or none, so it is not affected there. If you serve a web page on a public name through a tunnel or proxy on this machine that forwards to loopback, and it uses the gateway on that same name, allow it with `--cors` and its origin (or `--baseUrl` with that name, for SSE).
+- **A page on another site over WebSocket, without `--cors`.** Gets `403` (`Forbidden: origin not allowed`), logged with the `--cors` that would allow it. Pages on this machine or a network it is on (`localhost`, `*.localhost`, a private, `100.64.0.0/10`, link-local or unique local address, or one of this machine's own addresses) and browser extensions still connect. A page served from any other address is another site. At this machine's other addresses, this applies only when the page opened the gateway at an address or a local network name (`localhost`, `*.localhost`, `*.local`, `*.lan`, `*.home.arpa`, or a name without a dot); a public name served through a proxy is not affected.
+
+Neither covers browsers on other machines. Nor does the rebinding check, at this machine's other addresses, cover a gateway listening on port 80, since a browser sends no port for it. When other machines can reach the gateway, or it listens on port 80, use `--apiKey` (or `jwt`).
 
 ## Several servers from a config file
 
@@ -341,8 +343,11 @@ These settings change that. They go in a [config file](#several-servers-from-a-c
   - `"all"`: every client of the server shares its processes at once. The process sees one client, the gateway: it is initialized once, with no client capabilities, and each client's `initialize` is answered from that.
     - Each client still sees a server of its own: its request ids, progress, cancellations, subscriptions, log level and tasks stay its own.
     - What the server asks a client during a call (sampling, elicitation, roots) goes to the one client with a call in flight; with none or several, the server is told no client can answer.
+    - A client's cancellation, and the calls of a client that leaves, are passed on to the server as cancellations. For up to 5 s after, unless the server answers first, such a call still counts as in flight: what the server asks then, while another client also has a call in flight, is refused rather than sent to either, and so is a question once its client has left.
+    - Clients asking for different protocol versions in `initialize` get a process for each version while `maxProcesses` leaves room; those count toward it, and stop once idle. Without room, a client shares one of the others, one at its version if there is one, as before; when it is served at another version, the log says so.
     - A process that stops fails the requests it had, and is started again; its clients stay connected. The wait before a restart doubles from 1 s up to 30 s. After 5 restarts within a minute it gives up: the health check (`"healthCheck": "server"`) fails, and new clients get `503`. A process started for a `serverProcess` key or env counts its restarts on its own: when it gives up, only the clients of that key or env get `503`, for a minute.
     - Legacy clients and 2026-07-28 requests use separate shared processes.
+  - With `jwt`, `"sequential"` and `"all"` share and reuse processes only among one user's clients, never between users: with `"all"`, each user has their own shared processes. `maxProcesses` then counts every user's processes together, as for [`serverProcess` keys](#hooks).
 - **`"maxProcesses"`**: the most processes the server runs at once. For `"all"`, how many shared processes (1 by default), with clients spread across them; legacy and 2026-07-28 clients each have up to this many.
   - A stateless or 2026-07-28 request past it waits up to 30 s for a process, then gets `503` with `Retry-After`.
   - A new session past it (SSE, stateful HTTP) gets `503` with `Retry-After` at once; a WebSocket is closed with code 1013 (try again later).
@@ -350,7 +355,9 @@ These settings change that. They go in a [config file](#several-servers-from-a-c
 - **`"processIdleTimeout"`**: ms an idle kept process waits before it is stopped (`"sequential"`). Never below `minProcesses`.
 - **`"processStartTimeout"`**: ms from a process's first request until it says anything. Past it, the request fails and the process is stopped.
 - **`"maxSessions"`**: the most live sessions (SSE, WebSocket, stateful Streamable HTTP) a server's URL takes. Past it, `503` with `Retry-After`, or WebSocket close code 1013.
-- **`"requestTimeout"`**: ms a client's request may take. Past it, the request is cancelled at the server and answered with error `-32001`. Any server, local or remote; `initialize` is left to `processStartTimeout`.
+- **`"requestTimeout"`**: ms a client's request may take. Past it, the request is cancelled at the server and answered with error `-32001`. Any server, local or remote; `initialize` is left to `processStartTimeout`. With `"all"`, only that client's request is cancelled, and it counts as in flight for up to 5 s more, as above.
+
+Restarting a process that fails, the 30 s wait for room past `maxProcesses`, and the 5 s a stopped process has between SIGTERM and SIGKILL are fixed: they have no setting.
 
 A setting that can't do anything where it is set is an error: `processIdleTimeout` without `"sequential"`, `maxSessions` on stateless HTTP, any process setting on a remote server. A top-level setting is a default, so it applies to the servers it can.
 
@@ -396,7 +403,7 @@ npx -y supergateway --streamableHttp https://mcp.example.com/mcp --oauthClientId
 ```
 
 - **`--oauth`** turns it on, as `"oauth": {}`. These [settings](#oauth-settings) have a flag, `--oauth` and its name: `--oauthClientId`, `--oauthClientSecret`, `--oauthClientSecretFile`, `--oauthScopes` (separated by spaces), `--oauthCallbackPort` and `--oauthLoginMethod`. Any of them turns it on; `--oauth=false` turns it off, and the others are then ignored, with a warning. The other settings have no flag: put them in a [config file](#several-servers-from-a-config-file), as above. So does a gateway that is its own account (`grant`).
-- **The client secret** is better kept out of the process list: `SUPERGATEWAY_OAUTH_CLIENT_SECRET` or `SUPERGATEWAY_OAUTH_CLIENT_SECRET_FILE` in the environment, or `--oauthClientSecretFile`. `--oauthClientSecret` works, with a warning that everyone on the machine can read it.
+- **The client secret** is better kept out of the process list: `SUPERGATEWAY_OAUTH_CLIENT_SECRET` or `SUPERGATEWAY_OAUTH_CLIENT_SECRET_FILE` in the environment, or `--oauthClientSecretFile`. `--oauthClientSecret` works, with a warning that everyone on the machine can read it. With a secret, the first sign-in is at the authorization server the remote server names. If the remote server later names another one than this login was made at, the secret is not sent there: the sign-in fails, naming both. If the new one is right, set `"issuer"` in a config file, or run `supergateway oauth logout` (which also removes the earlier login) and sign in again.
 - **`--oauthLoginMethod print`** opens no browser: the address is logged and the callback listens. `--oauthLoginMethod device` signs in with a code. (`supergateway oauth login --oauthLoginMethod paste` also reads the address back, below.)
 - **Beside `--config`** the `--oauth*` flags are ignored, with a warning saying where the setting goes in the file.
 - `--printConfig` prints the `oauth` they stand for, with the secret replaced.
@@ -455,8 +462,8 @@ Every one is optional.
 | Key                                        | What it does                                                                                                                                                                                                 |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `clientId`                                 | A client you registered with the authorization server yourself. Without it, see [`registration`](docs/oauth/README.md)                                                                                       |
-| `clientSecret`, `clientSecretFile`         | Its secret, or a file holding it                                                                                                                                                                             |
-| `clientPrivateKey`, `clientPrivateKeyFile` | Its private key (PEM or JWK), for `private_key_jwt`; needs `clientId`                                                                                                                                        |
+| `clientSecret`, `clientSecretFile`         | Its secret, or a file holding it. Needs `issuer` or `tokenUrl`, so the secret goes only to that server                                                                                                       |
+| `clientPrivateKey`, `clientPrivateKeyFile` | Its private key (PEM or JWK), for `private_key_jwt`; needs `clientId`, and `issuer` or `tokenUrl`                                                                                                            |
 | `tokenEndpointAuthMethod`                  | `none`, `client_secret_basic`, `client_secret_post` or `private_key_jwt`                                                                                                                                     |
 | `clientMetadataUrl`                        | Your own client metadata document (an https URL); its URL is the client id                                                                                                                                   |
 | `registration`                             | How a client is had without `clientId`: `auto` (default), `cimd` or `dcr`. See [docs/oauth](docs/oauth/README.md)                                                                                            |
@@ -656,6 +663,31 @@ await startSupergateway(flags, {
   - A session (SSE, stateful Streamable HTTP) and a 2026-07-28 continuation belong to the key that opened them: a client of another key is told they don't exist. Without a key the env is the key, so if the env varies per request (a short-lived token), give a `key` that doesn't, or a session opened under one env is refused under the next.
   - A client that leaves while its server is still starting doesn't hand it on to the next client, as it does without the hooks.
   - `serverProcess` is synchronous and asked for every request; fetch what it needs in `onRequest`. It returns `{ env?: { [name]: string }, key?: string }`; anything else refuses the request. A remote server has no process to give the env to.
+  - The env reaches the server as its environment, for the server to read there. Start the server with `command` and `args`, and don't name the variable in a `stdio` command line (`"stdio": "server --token $TOKEN"`): a shell command line is no place for a value that came from a client. `${VAR}` in a config file is read when the config loads, from the gateway's environment (the `env` option), never from the hook's.
+
+    ```js
+    await startSupergateway(
+      {
+        config: {
+          mcpServers: {
+            github: {
+              command: 'npx',
+              args: ['-y', '@modelcontextprotocol/server-github'],
+              outputTransport: 'streamableHttp',
+            },
+          },
+        },
+      },
+      {
+        // The server reads GITHUB_PERSONAL_ACCESS_TOKEN from its environment.
+        serverProcess: ({ headers }) => ({
+          env: {
+            GITHUB_PERSONAL_ACCESS_TOKEN: tokenFor(headers.authorization),
+          },
+        }),
+      },
+    )
+    ```
 - **Health endpoints** are never shown to `onRequest` or `serverProcess`: probes aren't clients, and an auth hook mustn't fail them.
 - **A server on stdio output** (a remote one bridged, or servers combined) gets `onMessage` too; it has no HTTP requests, so `onRequest` and `serverProcess` don't apply. A health check's process is started without `serverProcess`: it serves no client.
 

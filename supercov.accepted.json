@@ -514,14 +514,6 @@
     "reason": "Metadata found is returned at once, so a problem pushed for it is never read."
   },
   {
-    "id": "src/lib/oauthDiscovery.ts:342:7-342:26:ConditionalExpression:true",
-    "reason": "found is only set by a look that answered, and a candidate that did not answer either threw or set busyAt, so !answered alone decides."
-  },
-  {
-    "id": "src/lib/oauthDiscovery.ts:342:7-342:36:ConditionalExpression:true",
-    "reason": "found is only set by a look that answered, and a candidate that did not answer either threw or set busyAt, so !answered alone decides."
-  },
-  {
     "id": "src/lib/oauthGrant.ts:278:6-278:35:ConditionalExpression:true",
     "reason": "With no expiry, undefined minus a time is NaN and NaN < anything is false, so the token is used either way.",
     "anchor": "37aa6330cee69021"

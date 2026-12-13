@@ -562,7 +562,7 @@ export class SharedSession implements Peer {
     private readonly owner: ChildOwner,
     private readonly leaveSlot: () => void,
     // A health probe's: its initialize doesn't choose the version.
-    private readonly probe = false,
+    private readonly probe: boolean,
   ) {}
 
   get gone() {

@@ -453,7 +453,13 @@ test(
     const gateway = await started(
       t,
       { stdio: mockCommand, ...local },
-      { logger: { ...logger, event: (...args) => events.push(args) } },
+      // Not in the Logger type: a method of the caller's own, never called.
+      {
+        logger: {
+          ...logger,
+          event: (...args: unknown[]) => events.push(args),
+        } as Logger,
+      },
     )
     assert.deepEqual(events, [])
     assert.ok(
@@ -1298,15 +1304,15 @@ test(
   },
 )
 
-// The older bridges, kept for the dependents that import them, take their
-// process over, so each runs in a child of its own.
+// The bridges dependents import by path take their process over, so each
+// runs in a child of its own.
 for (const [kind, output] of [
   ['sse', 'sse'],
   ['http', 'streamableHttp'],
 ] as const)
   for (const key of [undefined, 'bridge-key'])
     test(
-      `the older ${kind} bridge serves a remote server on stdio${key ? ', with headers' : ''}`,
+      `the deep-imported ${kind} bridge serves a remote server on stdio${key ? ', with headers' : ''}`,
       options,
       async (t) => {
         const upstream: Supergateway = await started(t, {
@@ -1334,6 +1340,15 @@ for (const [kind, output] of [
       },
     )
 
+// What the root exports at run time, exactly: the bridges are imported by
+// path, as dependents always have.
+test('the package root exports startSupergateway and configOf alone', async () => {
+  assert.deepEqual(Object.keys(await import('supergateway')).sort(), [
+    'configOf',
+    'startSupergateway',
+  ])
+})
+
 // Dependents import these by path; a rename must fail here, not for them.
 test('the deep imports dependents use stay where they are', async () => {
   const sse = await import('supergateway/dist/gateways/sseToStdio.js')
@@ -1356,7 +1371,7 @@ test('the deep imports dependents use stay where they are', async () => {
 })
 
 test(
-  'the older Streamable HTTP bridge exits 1 when its server is never reached',
+  'the deep-imported Streamable HTTP bridge exits 1 when its server is never reached',
   options,
   async () => {
     const bridge = spawn(

@@ -350,9 +350,7 @@ export class SharedProcess {
         params: { requestId: id, reason: 'The client left' },
       })
     })
-    this.progress.forEach((entry, token) => {
-      if (entry.session === session) this.progress.delete(token)
-    })
+    // Its progress tokens went with its requests (giveUp).
     this.subscribers.forEach((sessions, uri) => {
       if (sessions.has(session)) this.unsubscribed(session, uri)
     })

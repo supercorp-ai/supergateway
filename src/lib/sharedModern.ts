@@ -143,11 +143,6 @@ export class SharedModernProcess {
     })
   }
 
-  /** Whether a request still waits for anything from the process. */
-  owes(child: SharedModernChild) {
-    return [...this.outbound.values()].some((entry) => entry.child === child)
-  }
-
   private fromProcess(message: Message) {
     // An answer.
     if (message.id !== undefined && !('method' in message)) {

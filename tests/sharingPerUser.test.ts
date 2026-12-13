@@ -4,12 +4,22 @@ import { resolve } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
 import express from 'express'
-import { SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/sdk/types.js'
+import {
+  LATEST_PROTOCOL_VERSION,
+  SUPPORTED_PROTOCOL_VERSIONS,
+} from '@modelcontextprotocol/sdk/types.js'
 import { JwtGuard, type InboundJwt } from '../src/lib/inboundAuth.js'
 import { forClient, hookedMount, ownerOf } from '../src/lib/hooks.js'
 import { OwnedChildProcesses } from '../src/lib/ownedChildProcesses.js'
 import { supplyOf, type Admission } from '../src/lib/processSupply.js'
-import { GIVEN_UP_MS, SharedProcess } from '../src/lib/sharedProcess.js'
+import { SharedProcess } from '../src/lib/sharedProcess.js'
+import {
+  ProcessPool,
+  PoolBusy,
+  type PoolProcess,
+  type PoolSettings,
+} from '../src/lib/processPool.js'
+import { DEFAULT_PROTOCOL_VERSION } from '../src/lib/childInitialization.js'
 import {
   SharedModernChild,
   SharedModernProcess,
@@ -26,7 +36,7 @@ import { enableFakeTimers } from './helpers/fake-timers.js'
 // `jwt`, a pool keeps each user's processes to that user; on a process
 // every client shares, what the process asks or logs for a request its
 // client gave up on reaches no other client; and each client of a shared
-// process gets the protocol version it asked for.
+// process gets the protocol version it asked for, within the cap.
 
 type Message = { [key: string]: any }
 const quiet = { info() {}, error() {} }
@@ -217,7 +227,7 @@ for (const processSharing of ['sequential', 'all'] as const)
 
 // ---------------------------------------------------------------------------
 // A3: a request given up on keeps its session the one the process is
-// talking to, until the process answers it or GIVEN_UP_MS passes.
+// talking to, until the process answers it; the process is not told.
 
 class FakeProcess {
   written: Message[] = []
@@ -290,12 +300,12 @@ test('all: what the process asks or logs during a cancelled call reaches no othe
   a.send(call(1))
   const sent = process.last('tools/call')
   a.send(cancel(1))
-  // Cancelling twice changes nothing more.
+  // Cancelling twice changes nothing more; the process is told neither.
   a.send(cancel(1))
   assert.equal(
     process.written.filter((m) => m.method === 'notifications/cancelled')
       .length,
-    1,
+    0,
   )
   // a alone is still busy with it: the process is asking a.
   process.say({ jsonrpc: '2.0', id: 70, method: 'elicitation/create' })
@@ -319,30 +329,34 @@ test('all: what the process asks or logs during a cancelled call reaches no othe
   assert.equal(b.heard('elicitation/create').length, 1)
 })
 
-test('all: a session that left with a call in flight keeps it from another session until the wait is over', async (t) => {
+test('all: a server that never answers a call given up on never has another session asked in its place', async (t) => {
   const { process, shared, a, b } = await sharedReady()
   enableFakeTimers(t)
   a.send(call(1))
+  const aCall = process.last('tools/call')
   await a.peer.stop()
   b.send(call(2))
-  // The process asks for a's call: a has left, so no one is asked, and b
-  // never in a's place; its log goes to no one either.
+  // a left, and the process was not told: it may still be at a's call.
+  assert.equal(process.last('notifications/cancelled'), undefined)
+  // What it asks or logs may be for a's call: a has left, so no one is
+  // asked, and b never in a's place; its log goes to no one either.
   process.say({ jsonrpc: '2.0', id: 80, method: 'sampling/createMessage' })
   assert.equal(process.refusal(80)!.error.code, -32603)
   assert.match(process.refusal(80)!.error.message, /no single client to ask/)
   process.say(log)
   assert.equal(b.received.length, 1, 'only its own initialize answer')
-  t.mock.timers.tick(GIVEN_UP_MS - 1)
+  // However long it takes: there is no time limit to run out.
+  t.mock.timers.tick(3_600_000)
   process.say({ jsonrpc: '2.0', id: 81, method: 'sampling/createMessage' })
   assert.ok(process.refusal(81))
-  // Past the wait, a's call stops counting: b is the one busy.
-  t.mock.timers.tick(1)
+  process.say(log)
+  assert.equal(b.received.length, 1)
+  // Once it answers a's call, which reaches no one, b is the one busy.
+  process.say({ jsonrpc: '2.0', id: aCall.id, result: {} })
   process.say({ jsonrpc: '2.0', id: 82, method: 'sampling/createMessage' })
   assert.equal(b.heard('sampling/createMessage').length, 1)
-  assert.equal(GIVEN_UP_MS, 30_000)
   // A process that stops forgets what was given up: nothing is left over
   // for the one started in its place.
-  a.send(call(3))
   const c = sessionOf(shared)
   c.send(call(4))
   await c.peer.stop()
@@ -390,17 +404,25 @@ test('2026-07-28 all: what the process says during a call given up on reaches no
   assert.equal(a.received.length, 1)
   process.say(log)
   assert.equal(b.received.length, 1)
-  // A request that closes with a call in flight: what the process says
-  // reaches neither it nor another, until the wait is over.
+  // A request that closes with a call in flight, which the server never
+  // answers: what the process says reaches neither it nor another, for as
+  // long as that lasts, and the process is not told.
   enableFakeTimers(t)
   const c = await request()
   await c.child.send(call(3) as never)
+  const cCall = process.written.at(-1)!
   await c.child.close()
-  process.say({ jsonrpc: '2.0', id: sent.id, result: {} })
+  process.say(log)
+  t.mock.timers.tick(3_600_000)
   process.say(log)
   assert.equal(b.received.length, 1)
-  t.mock.timers.tick(GIVEN_UP_MS)
-  // c's call no longer counts: b alone is in flight.
+  assert.equal(
+    process.written.filter((m) => m.method === 'notifications/cancelled')
+      .length,
+    0,
+  )
+  // Answered: c's call no longer counts, and b alone is in flight.
+  process.say({ jsonrpc: '2.0', id: cCall.id, result: {} })
   process.say(log)
   assert.equal(b.received.length, 2)
   // A process that stops forgets what was given up.
@@ -494,6 +516,239 @@ test('all: a client whose version has no process to be had is told why', async (
   assert.equal(other.received.length, 0)
   other.peer.end()
   await first.peer.stop()
+})
+
+test('all: a version no one knows is answered at the latest, by its processes: asking for others starts none', async (t) => {
+  const { supply } = setup(t, { processSharing: 'all' })
+  const base = client(supply, supply.admitNow('legacy'))
+  base.peer.write(initialize(1, DEFAULT_PROTOCOL_VERSION))
+  const first = await base.answer(1)
+  const asked: string[] = []
+  for (const version of ['x1', 'x2', '9999-01-01', LATEST_PROTOCOL_VERSION]) {
+    const each = client(supply, supply.admitNow('legacy'))
+    each.peer.write(initialize(1, version))
+    const answer = await each.answer(1)
+    assert.equal(answer.result.protocolVersion, LATEST_PROTOCOL_VERSION)
+    asked.push(pidOf(answer))
+  }
+  // One process at the latest for all four, beside the first's.
+  assert.equal(new Set(asked).size, 1)
+  assert.notEqual(asked[0], pidOf(first))
+  assert.equal(supply.pool.size, 2)
+})
+
+test('all: a probe before any client never decides the version of the process clients get', async (t) => {
+  const { supply } = setup(t, { processSharing: 'all' })
+  // The probe comes first, at its own version, on a process of its own.
+  assert.deepEqual(await supply.health(), { ok: true })
+  assert.equal(supply.pool.size, 1)
+  const probed = [...(supply.pool as any).held][0].process
+  // A client asking for another: answered at it, on a new process, and
+  // the probe's stops; later clients of that version join it.
+  assert.notEqual(V1, DEFAULT_PROTOCOL_VERSION)
+  const a = client(supply, supply.admitNow('legacy'))
+  a.peer.write(initialize(1, V1))
+  const ra = await a.answer(1)
+  assert.equal(ra.result.protocolVersion, V1)
+  assert.notEqual(pidOf(ra), String(probed.pid))
+  for (let i = 0; i < 100 && supply.pool.size > 1; i++) await delay(5)
+  assert.equal(supply.pool.size, 1)
+  const b = client(supply, supply.admitNow('legacy'))
+  b.peer.write(initialize(1, V1))
+  assert.equal(pidOf(await b.answer(1)), pidOf(ra))
+  // A probe now is answered by that process, at its version, and it stays
+  // the clients' own.
+  assert.deepEqual(await supply.health(), { ok: true })
+  assert.equal(supply.pool.size, 1)
+  const c = client(supply, supply.admitNow('legacy'))
+  c.peer.write(initialize(1, V1))
+  assert.equal(pidOf(await c.answer(1)), pidOf(ra))
+  // A client asking for the probe's version after a probe takes its
+  // process: it is the one that chose it.
+  const fresh = setup(t, { processSharing: 'all' })
+  assert.deepEqual(await fresh.supply.health(), { ok: true })
+  const d = client(fresh.supply, fresh.supply.admitNow('legacy'))
+  d.peer.write(initialize(1, DEFAULT_PROTOCOL_VERSION))
+  const rd = await d.answer(1)
+  const e = client(fresh.supply, fresh.supply.admitNow('legacy'))
+  e.peer.write(initialize(1, V1))
+  assert.notEqual(pidOf(await e.answer(1)), pidOf(rd))
+  assert.equal(fresh.supply.pool.size, 2)
+  for (const each of [a, b, c, d, e]) await each.peer.stop()
+})
+
+test('all: a ping before the initialize is answered, wherever the initialize moves the client', async (t) => {
+  const { supply } = setup(t, { processSharing: 'all' })
+  const first = client(supply, supply.admitNow('legacy'))
+  first.peer.write(initialize(1, V1))
+  await first.answer(1)
+  const other = client(supply, supply.admitNow('legacy'))
+  // A notification before it, and a ping-named notification, pass on.
+  other.peer.write({ jsonrpc: '2.0', method: 'notifications/x' } as never)
+  other.peer.write({ jsonrpc: '2.0', method: 'ping' } as never)
+  other.peer.write({ jsonrpc: '2.0', id: 'p1', method: 'ping' } as never)
+  // Moved by its initialize to a process of its version.
+  other.peer.write(initialize(1, V2))
+  assert.deepEqual(await other.answer('p1'), {
+    jsonrpc: '2.0',
+    id: 'p1',
+    result: {},
+  })
+  assert.equal((await other.answer(1)).result.protocolVersion, V2)
+  // After it, a ping goes to the process, which answers.
+  other.peer.write({ jsonrpc: '2.0', id: 'p2', method: 'ping' } as never)
+  assert.deepEqual((await other.answer('p2')).result, {})
+  assert.equal(
+    other.received.filter((m) => m.id === 'p1').length,
+    1,
+    'answered once',
+  )
+  await first.peer.stop()
+  await other.peer.stop()
+})
+
+// ---------------------------------------------------------------------------
+// The pool: protocol versions within the cap, idle ones stopped, and the
+// processes started up front used by partitions that need no env.
+
+class Fake implements PoolProcess {
+  static next = 1
+  readonly pid = Fake.next++
+  stopped = false
+  private readonly listeners: (() => void)[] = []
+  onExit(listener: () => void) {
+    this.listeners.push(listener)
+  }
+  async stop() {
+    if (this.stopped) return
+    this.stopped = true
+    this.listeners.forEach((listener) => listener())
+  }
+}
+
+function poolOf(settings: Partial<PoolSettings>, shared = true) {
+  const spawned: { fake: Fake; env?: Record<string, string> }[] = []
+  const pool = new ProcessPool<Fake>({
+    spawn: (env) => {
+      const fake = new Fake()
+      spawned.push({ fake, env })
+      return fake
+    },
+    shared,
+    reuse: !shared,
+    settings: { min: 0, queueTimeout: 1000, restart: false, ...settings },
+    logger: quiet,
+    label: 'test',
+    replaced: () => {},
+    lost: () => {},
+  })
+  return { pool, spawned }
+}
+
+test("maxProcesses counts every version's processes with their era's", async () => {
+  const { pool, spawned } = poolOf({ max: 2 })
+  // An idle 2026-07-28 process: another era, never counted or stopped.
+  pool.share('modern').release(true)
+  const base = pool.share('legacy')
+  const a = pool.share('legacy:A')
+  assert.equal(a.fresh, true)
+  // The era is full: a version with none of its own is refused...
+  assert.throws(
+    () => pool.share('legacy:B'),
+    (error) =>
+      error instanceof PoolBusy &&
+      error.message === 'test: every server process is busy (maxProcesses 2)',
+  )
+  // ...and one with its own shares it.
+  const again = pool.share('legacy:A')
+  assert.equal(again.slot, a.slot)
+  assert.equal(again.fresh, false)
+  // Once A's are idle, B takes the place of A's process.
+  a.release(true)
+  again.release(true)
+  const b = pool.share('legacy:B')
+  assert.equal(b.fresh, true)
+  assert.equal(spawned[2].fake.stopped, true)
+  assert.equal(spawned[0].fake.stopped, false)
+  assert.equal(pool.size, 3)
+  // A process no client should join any more doesn't count: its era has
+  // room for another.
+  pool.replace(base.slot)
+  const c = pool.share('legacy:C')
+  assert.equal(c.fresh, true)
+  // Another era is not this one's: 2026-07-28 still has its own room.
+  assert.equal(pool.share('modern').fresh, true)
+  await pool.close()
+})
+
+test("a version's process stops once idle; the era's own, and those minProcesses keeps, stay", async (t) => {
+  enableFakeTimers(t)
+  const { pool, spawned } = poolOf({ min: 1, idleTimeout: 10 })
+  pool.prestart()
+  // The process started up front, claimed by a version: stopped once idle,
+  // and another started up front in its place.
+  pool.share('legacy:A').release(true)
+  t.mock.timers.tick(9)
+  assert.equal(spawned[0].fake.stopped, false)
+  t.mock.timers.tick(1)
+  assert.equal(spawned[0].fake.stopped, true)
+  assert.equal(spawned.length, 2)
+  // The era's own process, idle, is kept as always.
+  pool.share('legacy').release(true)
+  t.mock.timers.tick(60_000)
+  assert.equal(spawned[1].fake.stopped, false)
+  // A version's process taken again before then stays.
+  const b = pool.share('legacy:B')
+  b.release(true)
+  t.mock.timers.tick(5)
+  const again = pool.share('legacy:B')
+  t.mock.timers.tick(10)
+  assert.equal(again.slot, b.slot)
+  assert.equal(spawned[2].fake.stopped, false)
+  await pool.close()
+})
+
+test('a partition that needs no env of its own uses a process started up front; one that does, never', async (t) => {
+  enableFakeTimers(t)
+  const user = { partition: 'user:alice', env: {} }
+  const hooked = { partition: 'env:x', env: { WHO: 'x' } }
+  // Shared: a client of the hook's env gets a process started with it...
+  const shared = poolOf({ min: 1, max: 2 })
+  shared.pool.prestart()
+  const theirs = shared.pool.share('legacy', hooked)
+  assert.equal(theirs.fresh, true)
+  assert.deepEqual(shared.spawned[1].env, { WHO: 'x' })
+  // ...and the user the warm one, kept to her from then on.
+  const hers = shared.pool.share('legacy', user)
+  assert.equal(hers.fresh, false)
+  assert.equal(hers.slot.process, shared.spawned[0].fake)
+  const twice = shared.pool.share('legacy', user)
+  assert.equal(twice.slot, hers.slot)
+  // Hers now: once idle, it stops as a partition's does, and once fewer
+  // than minProcesses run, a new one is started up front.
+  theirs.release(true)
+  hers.release(true)
+  twice.release(true)
+  t.mock.timers.tick(60_000)
+  assert.equal(shared.spawned[0].fake.stopped, true)
+  assert.equal(shared.spawned[1].fake.stopped, true)
+  assert.equal(shared.spawned.length, 3)
+  assert.equal(shared.spawned[2].env, undefined)
+  // Leased (sequential): the same.
+  const leased = poolOf({ min: 1, max: 2 }, false)
+  leased.pool.prestart()
+  const theirs = (await leased.pool.reserve()).bind('h', hooked)
+  assert.equal(theirs.fresh, true)
+  assert.deepEqual(leased.spawned[1].env, { WHO: 'x' })
+  const mine = (await leased.pool.reserve()).bind('h', user)
+  assert.equal(mine.fresh, false)
+  assert.equal(mine.slot.process, leased.spawned[0].fake)
+  mine.release(true)
+  // Kept for her handshake, and hers alone.
+  const back = (await leased.pool.reserve()).bind('h', user)
+  assert.equal(back.slot, mine.slot)
+  await shared.pool.close()
+  await leased.pool.close()
 })
 
 // ---------------------------------------------------------------------------

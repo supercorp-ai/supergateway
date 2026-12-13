@@ -174,8 +174,10 @@ const within = (key: string | undefined, client?: PoolClient) =>
 // protocol version its processes made their handshake at
 // (`legacy:<version>`). A version's processes are its era's: they count
 // with it against `max`, and stop once idle.
-const eraOf = (key: string | undefined) => String(key).split(':')[0]
-const isVersion = (key: string | undefined) => String(key).includes(':')
+// A partition's name may hold anything, so only what follows it is read.
+const ownKey = (key: string | undefined) => String(key).split('\0').at(-1)!
+const eraOf = (key: string | undefined) => ownKey(key).split(':')[0]
+const isVersion = (key: string | undefined) => ownKey(key).includes(':')
 
 // Whether a client may claim a process started up front that no client has
 // claimed: anyone without a partition, as always, and a partition's client

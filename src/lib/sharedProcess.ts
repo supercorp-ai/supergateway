@@ -22,14 +22,18 @@ import { getVersion } from './getVersion.js'
  *   for a request that isn't its own goes nowhere;
  * - what the process asks a client goes to the one session with a request
  *   in flight, which is the session it is asking during a call; with none or
- *   several, the process is told no client can answer. Its pings are
- *   answered here;
+ *   several, the process is told no client can answer. A request its session
+ *   cancelled, or left behind, still counts until the process answers it or
+ *   GIVEN_UP_MS passes: the process may still be working on it, and what it
+ *   asks meanwhile is that session's, so it never goes to another. If that
+ *   session has left, the process is told no client can answer. Its pings
+ *   are answered here;
  * - resource subscriptions are counted: the process is subscribed while any
  *   session is, and an update goes to the sessions subscribed to it;
  * - each session's log level is its own: the process sends at the most
  *   verbose any session asked for, and a log message, which says nothing of
- *   whom it is for, goes to the one session with a request in flight, at its
- *   level, or to none;
+ *   whom it is for, goes to the one session with a request in flight (by
+ *   the same count), at its level, or to none;
  * - list changes go to every session; tasks belong to the session that
  *   started them;
  * - when the process stops, every request in flight fails; once it is
@@ -53,6 +57,19 @@ const LEVELS = [
 ]
 
 const INTERNAL_ERROR = -32603
+
+/**
+ * How long a request its session gave up on (cancelled, or left with) still
+ * counts as that session's request in flight, unless the process answers
+ * it first. A server that honours a cancellation answers or stops within
+ * moments; one that finishes its step first is given as long as the
+ * gateway gives a slow client elsewhere (the handoff window, the queue
+ * wait), 30 s. The cost of a longer wait is that, meanwhile, what the
+ * process asks while another session is busy finds no single client and is
+ * refused; it holds no process or place in the pool. Past it, a server
+ * that never answers stops counting against anyone.
+ */
+export const GIVEN_UP_MS = 30_000
 const LIST_CHANGES = new Set([
   'notifications/tools/list_changed',
   'notifications/prompts/list_changed',
@@ -74,6 +91,12 @@ export class SharedProcess {
   private next = 0
   private readonly sessions = new Set<SharedSession>()
   private readonly outbound = new Map<string, Outbound>()
+  // Requests given up on, by the process's id: their sessions, still busy
+  // with them (see GIVEN_UP_MS).
+  private readonly givenUp = new Map<
+    string,
+    { session: SharedSession; timer: NodeJS.Timeout }
+  >()
   private readonly progress = new Map<
     string,
     { session: SharedSession; token: Id }
@@ -90,7 +113,8 @@ export class SharedProcess {
   private handshaken?: (answer: Message) => void
   // Stopped, and not yet started again: nothing is written to it.
   private down = false
-  // The version the handshake asks for: the first session's.
+  // The version the handshake asks for: the first session's, which every
+  // session on this process asked for (see `speaks`).
   private version?: string
   private initialized?: Message
   private ready = false
@@ -128,6 +152,17 @@ export class SharedProcess {
     const session = new SharedSession(this, owner, leave)
     this.sessions.add(session)
     return session
+  }
+
+  /**
+   * Whether a session asking for protocol `version` can be answered from
+   * this process's handshake: it was made, or will be, at that version, or
+   * none has been asked for yet. A process makes one handshake, so a
+   * session asking for another version is moved to a process of its own
+   * version (see processSupply.ts).
+   */
+  speaks(version: string) {
+    return this.version === undefined || this.version === version
   }
 
   /**
@@ -207,7 +242,6 @@ export class SharedProcess {
     if (message.method === 'resources/subscribe')
       entry.subscribe = (params ?? {}).uri
     this.outbound.set(id, entry)
-    session.inFlight++
     this.send({ ...message, id, params })
   }
 
@@ -220,17 +254,27 @@ export class SharedProcess {
     )
     if (!found) return
     const [id, entry] = found
-    // A cancelled request may never be answered: it is over now.
-    this.settle(id, entry)
+    // A cancelled request may never be answered: it is over for its
+    // session, though the process may still be at it.
+    this.giveUp(id, entry)
     this.send({ ...message, params: { ...message.params, requestId: id } })
   }
 
   // A request of a session's that is over, answered or not.
   private settle(id: string, entry: Outbound) {
     this.outbound.delete(id)
-    entry.session.inFlight--
     if (entry.progressToken !== undefined)
       this.progress.delete(String(entry.progressToken))
+  }
+
+  // A request its session gave up on: over for it, so its answer and
+  // progress reach no one, but its session stays busy with it until the
+  // process answers it or GIVEN_UP_MS passes.
+  private giveUp(id: string, entry: Outbound) {
+    this.settle(id, entry)
+    const timer = setTimeout(() => this.givenUp.delete(id), GIVEN_UP_MS)
+    timer.unref()
+    this.givenUp.set(id, { session: entry.session, timer })
   }
 
   /** A session's answer to what the process asked it. */
@@ -299,7 +343,7 @@ export class SharedProcess {
     this.sessions.delete(session)
     this.outbound.forEach((entry, id) => {
       if (entry.session !== session) return
-      this.outbound.delete(id)
+      this.giveUp(id, entry)
       this.send({
         jsonrpc: '2.0',
         method: 'notifications/cancelled',
@@ -319,10 +363,15 @@ export class SharedProcess {
     )
   }
 
-  // The single session with a request in flight, if exactly one has any.
+  // The single session with a request in flight, if exactly one has any:
+  // counting those given up on, and sessions that have left.
   private busySession() {
-    const busy = [...this.sessions].filter((session) => session.inFlight > 0)
-    return busy.length === 1 ? busy[0] : undefined
+    const busy = new Set(
+      [...this.outbound.values(), ...this.givenUp.values()].map(
+        ({ session }) => session,
+      ),
+    )
+    return busy.size === 1 ? [...busy][0] : undefined
   }
 
   private fromProcess(received: Message) {
@@ -338,7 +387,13 @@ export class SharedProcess {
         return
       }
       const entry = this.outbound.get(id)
-      if (!entry) return
+      if (!entry) {
+        // Given up on, and answered after all: for no one, and no longer
+        // keeping its session busy.
+        clearTimeout(this.givenUp.get(id)?.timer)
+        this.givenUp.delete(id)
+        return
+      }
       this.settle(id, entry)
       if (entry.subscribe !== undefined && 'result' in message) {
         const sessions = this.subscribers.get(entry.subscribe) ?? new Set()
@@ -368,7 +423,9 @@ export class SharedProcess {
         return
       }
       const session = this.busySession()
-      if (!session) {
+      // None, several, or one that has left with a request it gave up on:
+      // there is no client to ask, and never another in its place.
+      if (!session || !this.sessions.has(session)) {
         this.send({
           jsonrpc: '2.0',
           id: message.id,
@@ -442,7 +499,6 @@ export class SharedProcess {
     if (this.ready) this.handshake = undefined
     this.ready = false
     this.outbound.forEach((entry) => {
-      entry.session.inFlight--
       entry.session.deliver({
         jsonrpc: '2.0',
         id: entry.id,
@@ -453,6 +509,10 @@ export class SharedProcess {
       })
     })
     this.outbound.clear()
+    // Nor will what was given up on be answered; a new process's questions
+    // are its own.
+    this.givenUp.forEach(({ timer }) => clearTimeout(timer))
+    this.givenUp.clear()
     this.progress.clear()
     this.asked.clear()
     this.own.clear()
@@ -485,7 +545,6 @@ export class SharedProcess {
 
 /** One session's view of a shared process, as a peer. */
 export class SharedSession implements Peer {
-  inFlight = 0
   level?: string
   private initializing?: Id
   private left = false

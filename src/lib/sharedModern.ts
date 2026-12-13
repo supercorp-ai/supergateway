@@ -2,6 +2,7 @@ import type { JSONRPCMessage } from './modernSdk.js'
 import type { ModernChild } from './upstreamModernChild.js'
 import type { ServerProcess } from './serverProcess.js'
 import type { Logger } from '../types.js'
+import { GIVEN_UP_MS } from './sharedProcess.js'
 
 /**
  * One server process that every 2026-07-28 request of an entry shares
@@ -15,7 +16,10 @@ import type { Logger } from '../types.js'
  *   `subscriptions/listen`, the subscription id its notifications carry;
  * - a cancellation is translated, and reaches only the request it names;
  * - a log message, which says nothing of whom it is for, goes to the one
- *   request in flight, or to none;
+ *   request in flight, or to none. A request cancelled, or closed with
+ *   calls in flight, still counts while the process may be at them, until
+ *   it answers or GIVEN_UP_MS passes (see sharedProcess.ts), so what it
+ *   says meanwhile never goes to another request;
  * - when the process stops, every request on it fails.
  *
  * The one place this gives up transparency: the server sees the gateway's
@@ -34,6 +38,12 @@ interface Outbound {
 export class SharedModernProcess {
   private next = 0
   private readonly outbound = new Map<string, Outbound>()
+  // Calls given up on, by the process's id: the requests still busy with
+  // them (see GIVEN_UP_MS).
+  private readonly givenUp = new Map<
+    string,
+    { child: SharedModernChild; timer: NodeJS.Timeout }
+  >()
   private readonly progress = new Map<
     string,
     { child: SharedModernChild; token: string | number }
@@ -93,7 +103,7 @@ export class SharedModernProcess {
       )
       // Only a request of its own can be cancelled.
       if (!found) return Promise.resolve()
-      this.settle(found[0], found[1])
+      this.giveUp(found[0], found[1])
       message = {
         ...message,
         params: { ...message.params, requestId: found[0] },
@@ -108,12 +118,21 @@ export class SharedModernProcess {
       this.progress.delete(entry.progressToken)
   }
 
+  // A call its request gave up on: owed nothing more, but its request stays
+  // busy with it until the process answers it or GIVEN_UP_MS passes.
+  private giveUp(id: string, entry: Outbound) {
+    this.settle(id, entry)
+    const timer = setTimeout(() => this.givenUp.delete(id), GIVEN_UP_MS)
+    timer.unref()
+    this.givenUp.set(id, { child: entry.child, timer })
+  }
+
   /** A request over: whatever it still had in flight is cancelled. */
   leave(child: SharedModernChild) {
     this.children.delete(child)
     this.outbound.forEach((entry, id) => {
       if (entry.child !== child) return
-      this.settle(id, entry)
+      this.giveUp(id, entry)
       void this.process
         .write({
           jsonrpc: '2.0',
@@ -133,7 +152,13 @@ export class SharedModernProcess {
     // An answer.
     if (message.id !== undefined && !('method' in message)) {
       const entry = this.outbound.get(String(message.id))
-      if (!entry) return
+      if (!entry) {
+        // Given up on, and answered after all: for no one, and no longer
+        // keeping its request busy.
+        clearTimeout(this.givenUp.get(String(message.id))?.timer)
+        this.givenUp.delete(String(message.id))
+        return
+      }
       this.settle(String(message.id), entry)
       entry.child.deliver({ ...message, id: entry.id })
       return
@@ -160,13 +185,20 @@ export class SharedModernProcess {
       return
     }
     // Anything else says nothing of whom it is for: the one request in
-    // flight, or none.
-    const busy = [...this.children].filter((child) => this.owes(child))
-    if (busy.length === 1) busy[0].deliver(message)
+    // flight, counting calls given up on, or none. One that has closed
+    // hears nothing, and no other in its place.
+    const busy = new Set(
+      [...this.outbound.values(), ...this.givenUp.values()].map(
+        ({ child }) => child,
+      ),
+    )
+    if (busy.size === 1) [...busy][0].deliver(message)
   }
 
   private stopped(error: Error) {
     this.outbound.clear()
+    this.givenUp.forEach(({ timer }) => clearTimeout(timer))
+    this.givenUp.clear()
     this.progress.clear()
     this.children.forEach((child) => child.failed(error))
   }

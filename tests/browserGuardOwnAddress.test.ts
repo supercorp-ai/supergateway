@@ -18,17 +18,23 @@ import { verifyWebSocket } from '../src/lib/websocketOrigin.js'
 const LAN = '192.168.1.5'
 const PORT = 8000
 
+// A socket: `remoteAddress: undefined` stays undefined, as on a closed one.
 const request = (
   headers: Record<string, string>,
-  {
-    localAddress = LAN,
-    localPort = PORT,
-    remoteAddress = LAN as string | undefined,
+  socket: {
+    localAddress?: string
+    localPort?: number
+    remoteAddress?: string | undefined
   } = {},
 ) =>
   ({
     headers,
-    socket: { localAddress, localPort, remoteAddress },
+    socket: {
+      localAddress: LAN,
+      localPort: PORT,
+      remoteAddress: LAN,
+      ...socket,
+    },
   }) as unknown as IncomingMessage
 
 /** This machine's addresses, counting how often they are read. */

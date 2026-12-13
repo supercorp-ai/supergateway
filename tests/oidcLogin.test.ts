@@ -253,6 +253,14 @@ test('the issuer’s error, its description and its iss are logged printable', a
     /^The sign-in came back from https:\/\/evil\.example\/ \[2J {6}, not /,
   )
   assert.ok(!hides(mixed.message), JSON.stringify(mixed.message))
+  // Only so much of the iss, too.
+  const longer = await named.answer()
+  longer.set('iss', `https://evil.example/${'x'.repeat(500)}`)
+  await refused(
+    identityOf(named.request, longer, CHECK),
+    'failed',
+    /^The sign-in came back from https:\/\/evil\.example\/x{179}, not /,
+  )
 })
 
 test('an answer from another server, or one unnamed where the issuer names itself, is refused (RFC 9207)', async (t) => {

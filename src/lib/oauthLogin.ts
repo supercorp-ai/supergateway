@@ -948,7 +948,8 @@ async function deviceLogin(run: Run): Promise<LoginResult> {
           { ...context.request, signal },
         )
       } catch (error) {
-        if (signal.aborted) throw signal.reason
+        // Stopped meanwhile, the request fails as one the server could not
+        // answer: the wait before the next poll throws the stop.
         const failure = (error as OAuthTokenError).failure
         if (failure === 'slowDown') interval += 5
         // Not approved yet, or the server could not answer: ask again.

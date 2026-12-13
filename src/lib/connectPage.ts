@@ -262,7 +262,6 @@ export class ConnectPage {
     const known = this.live.get(key)
     if (known && (await this.found<LinkValue>(site.storage, 'link', known.id)))
       return this.made(site, known, false)
-    this.live.delete(key)
     const lock: OAuthRecord = {
       kind: 'link',
       key: { server: site.server, principal: login.principal.id },

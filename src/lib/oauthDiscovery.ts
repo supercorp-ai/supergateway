@@ -346,7 +346,9 @@ async function firstGuessed<R>(
     answered = true
     return got
   })
-  if (found === undefined && busyAt && !answered) throw busyAt
+  // Only a look that answered finds anything, and one that did not answer
+  // could not answer now (anything else is thrown): busyAt is set.
+  if (!answered) throw busyAt
   return found
 }
 

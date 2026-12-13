@@ -391,24 +391,41 @@ export class JwtGuard {
     return 'auth' in verdict ? verdict.auth : undefined
   }
 
-  /** The middleware: on to the routes, or the refusal answered. */
+  /**
+   * The middleware: on to the routes, or the refusal answered. Anything
+   * that fails on the way is answered 500 (or, with the answer begun, the
+   * connection ended), never left to end the process.
+   */
   readonly require: RequestHandler = (req, res, next) => {
-    void this.verdict(req).then((verdict) => {
-      if (!('refusal' in verdict)) return next()
-      this.refuse(req, verdict.refusal)
-      const { status, headers, body } = this.answer(verdict.refusal)
-      res.writeHead(status, headers).end(body)
-    })
+    void this.verdict(req)
+      .then((verdict) => {
+        if (!('refusal' in verdict)) return next()
+        this.refuse(req, verdict.refusal)
+        const { status, headers, body } = this.answer(verdict.refusal)
+        res.writeHead(status, headers).end(body)
+      })
+      .catch((error: unknown) => {
+        this.logger.error('Could not answer a request:', error)
+        if (res.headersSent) return void res.destroy()
+        const { status, headers, body } = this.answer(UNANSWERED)
+        res.writeHead(status, headers).end(body)
+      })
   }
 
   /** The same for a WebSocket upgrade, which `ws` answers. */
   readonly verifyClient: VerifyClientCallbackAsync = ({ req }, done) => {
-    void this.verdict(req).then((verdict) => {
-      if (!('refusal' in verdict)) return done(true)
-      this.refuse(req, verdict.refusal)
-      const { status, headers, body } = this.answer(verdict.refusal)
-      done(false, status, body, headers)
-    })
+    void this.verdict(req)
+      .then((verdict) => {
+        if (!('refusal' in verdict)) return done(true)
+        this.refuse(req, verdict.refusal)
+        const { status, headers, body } = this.answer(verdict.refusal)
+        done(false, status, body, headers)
+      })
+      .catch((error: unknown) => {
+        this.logger.error('Could not answer a request:', error)
+        const { status, headers, body } = this.answer(UNANSWERED)
+        done(false, status, body, headers)
+      })
   }
 
   // The path only, and the reason: never the token, nor anything in it.
@@ -451,7 +468,9 @@ export class JwtGuard {
    * `WWW-Authenticate` (RFC 6750 §3, RFC 9728 §5.1): where the metadata is,
    * the scopes needed, and what was wrong with a token sent. Every value is
    * the gateway's own: a URL it built, scopes it was configured with (no
-   * `"` or `\`, checked when read), and fixed words.
+   * `"` or `\`, checked when read), and fixed words. The reason can hold
+   * `"` (and a claim's configured name): `error_description` keeps only the
+   * characters RFC 6750 §3 allows it.
    */
   challenge({ reason, error }: Refusal) {
     const scope = this.jwt.requiredScopes.join(' ')
@@ -459,10 +478,26 @@ export class JwtGuard {
       'Bearer realm="supergateway"',
       `resource_metadata="${this.jwt.metadataUrl}"`,
       ...(scope ? [`scope="${scope}"`] : []),
-      ...(error ? [`error="${error}"`, `error_description="${reason}"`] : []),
+      ...(error
+        ? [`error="${error}"`, `error_description="${described(reason)}"`]
+        : []),
     ].join(', ')
   }
 }
+
+// How a request is answered when answering it failed.
+const UNANSWERED: Refusal = {
+  status: 500,
+  reason: 'the request could not be answered',
+}
+
+/**
+ * A reason as `error_description` may hold it (RFC 6750 §3): %x20-21,
+ * %x23-5B and %x5D-7E only, so no `"`, `\`, control or non-ASCII
+ * character; any other is left out.
+ */
+const described = (reason: string) =>
+  reason.replace(/[^\x20-\x21\x23-\x5b\x5d-\x7e]/g, '')
 
 /** A server's check, if it has a `jwt`. */
 export const jwtGuardOf = (

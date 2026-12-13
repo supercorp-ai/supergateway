@@ -12,6 +12,11 @@ name: Channel health
 # with a message, until supergateway is in them (docs/packaging.md); so are
 # the Debian image tags until a release has published them.
 #
+# The OAuth client metadata documents are checked here too: every shipped
+# release signs in as one of their URLs, so each must keep answering 200
+# itself, with the exact client_id (.github/workflows/client-metadata.yaml
+# publishes them).
+#
 # A channel that fails gets one open issue, "Channel health: <channel>"
 # labelled channel-health. Each later failure comments on it, and the first
 # run where the channel passes again closes it.
@@ -195,12 +200,14 @@ jobs:
             docker run --rm -p '{port}:{port}' -v "$dir:$dir" "$image"
 
   # brew install supercorp-ai/tap/supergateway: the standalone executable on
-  # Apple Silicon and Linux, the npm package on Intel Macs.
+  # Apple Silicon and Linux, the npm package on Intel Macs. Intel used to
+  # take three minutes, then ran out of 30 every day from 2026-12-10 (a job
+  # that runs out of time is cancelled), so it gets 120.
   tap:
     name: Homebrew tap on ${{ matrix.runner }}
     needs: latest
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.runner == 'macos-15-intel' && 120 || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -393,13 +400,52 @@ jobs:
           expected=$(node scripts/channel-check.mjs --expected "$served" "$LATEST" "$PUBLISHED" "$THEIR_GRACE_HOURS")
           node scripts/channel-check.mjs "$expected" "$RUNNER_TEMP/channel-check" "$gateway"
 
+  # Each URL of docs/oauth/v<n>/client.json, as authorization servers fetch
+  # it: no redirects followed, 200, JSON, and its client_id exactly the URL.
+  # A few tries, a minute apart, so one network blip opens no issue.
+  client-metadata:
+    name: OAuth client metadata documents
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Each URL serves its own document
+        run: |
+          set -euo pipefail
+          node scripts/client-metadata-site.mjs docs/oauth "$RUNNER_TEMP/site" > "$RUNNER_TEMP/urls.txt"
+          failed=0
+          while read -r url; do
+            for attempt in 1 2 3; do
+              answer=$(curl -sS -o "$RUNNER_TEMP/body.json" -w '%{http_code} %{content_type}' \
+                -H 'Accept: application/json' "$url" </dev/null || echo 000)
+              if [[ "$answer" == '200 application/json'* ]] && URL="$url" node -e '
+                const doc = JSON.parse(require("node:fs").readFileSync(process.env.RUNNER_TEMP + "/body.json", "utf8"))
+                if (doc.client_id !== process.env.URL) process.exit(1)
+              ' </dev/null; then
+                echo "$url: 200, client_id matches"
+                continue 2
+              fi
+              echo "$url: $answer, attempt $attempt"
+              [ "$attempt" = 3 ] || sleep 60
+            done
+            echo "::error::$url does not answer 200 with its own client_id"
+            failed=1
+          done < "$RUNNER_TEMP/urls.txt"
+          exit "$failed"
+
   # One issue per channel, found by its exact title and label, so a channel
-  # that keeps failing keeps one issue. Only a failed job counts: a skipped or
-  # cancelled one changes nothing.
+  # that keeps failing keeps one issue. A failed job counts, and so does a
+  # cancelled one: a job that runs out of time is cancelled. A skipped one
+  # changes nothing. If the whole run is cancelled, this doesn't run.
   report:
     name: Open, update or close the channel issues
-    if: always()
-    needs: [latest, npm, docker-hub, ghcr, tap, homebrew-core, winget, scoop]
+    if: ${{ !cancelled() }}
+    needs: [latest, npm, docker-hub, ghcr, tap, homebrew-core, winget, scoop, client-metadata]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -420,6 +466,7 @@ jobs:
             homebrew-core|${{ needs.homebrew-core.result }}
             winget|${{ needs.winget.result }}
             Scoop|${{ needs.scoop.result }}
+            OAuth client documents|${{ needs.client-metadata.result }}
         run: |
           set -euo pipefail
           gh label create channel-health --color B60205 \
@@ -430,13 +477,18 @@ jobs:
             issue=$(gh issue list --label channel-health --state open --limit 100 --json number,title \
               --jq ".[] | select(.title == \"$title\") | .number" | head -1)
             echo "$channel: $result${issue:+ (open issue #$issue)}"
-            if [ "$result" = failure ]; then
+            if [ "$result" = failure ] || [ "$result" = cancelled ]; then
+              if [ "$channel" = 'OAuth client documents' ]; then
+                what="It fetches each \`docs/oauth/v<n>/client.json\` URL as an authorization server does, and checks it answers 200 itself, without a redirect, with its exact \`client_id\`. See \`.github/workflows/channels.yaml\` and \`.github/workflows/client-metadata.yaml\`."
+              else
+                what="It installs supergateway from the channel on a clean runner, checks that \`--version\` is npm's \`latest\` (within the hours the channel has to follow a release), and holds a real MCP session through it. See \`.github/workflows/channels.yaml\` and \`scripts/channel-check.mjs\`."
+              fi
               if [ -n "$issue" ]; then
-                gh issue comment "$issue" --body "Failed again: $RUN_URL"
+                gh issue comment "$issue" --body "Failed again ($result): $RUN_URL"
               else
                 gh issue create --title "$title" --label channel-health --body "$(printf '%s\n\n%s\n\n%s' \
-                  "The daily channel health check failed for **$channel**: $RUN_URL" \
-                  "It installs supergateway from the channel on a clean runner, checks that \`--version\` is npm's \`latest\` (within the hours the channel has to follow a release), and holds a real MCP session through it. See \`.github/workflows/channels.yaml\` and \`scripts/channel-check.mjs\`." \
+                  "The daily channel health check failed for **$channel** ($result): $RUN_URL" \
+                  "$what" \
                   "Each later failure comments here; the first run where $channel passes again closes this issue.")"
               fi
             elif [ "$result" = success ] && [ -n "$issue" ]; then

@@ -148,7 +148,8 @@ jobs:
           git push
 
   # A formula that passes `brew audit` can still install nothing; only an
-  # install shows it works. Apple Silicon, Intel (the npm path) and Linux.
+  # install shows it works. Apple Silicon and Linux here; Intel (the npm
+  # path) below.
   homebrew-verify:
     name: Install from the tap on ${{ matrix.runner }}
     needs: homebrew
@@ -157,7 +158,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-latest, macos-15-intel, ubuntu-latest]
+        runner: [macos-latest, ubuntu-latest]
     steps:
       - name: Install and run
         env:
@@ -171,6 +172,72 @@ jobs:
           brew install supercorp-ai/tap/supergateway
           test "$(supergateway --version)" = "$version"
           brew test supercorp-ai/tap/supergateway
+
+  # Intel Macs, which install the npm package. Their runners are scarce and
+  # slow: the daily channel check's Intel install ran out of 30 minutes on
+  # 2026-12-10, 11 and 12, where it had taken three. So it gets about two
+  # hours and doesn't fail the release: its result goes in the run's summary
+  # (homebrew-intel-result), to check before telling Intel Mac users the
+  # formula works.
+  #
+  # The time limit and continue-on-error are on the install step, not the
+  # job: a job that runs out of time is cancelled, which continue-on-error
+  # doesn't cover, and that would turn the release run red. A step that runs
+  # out of time fails, which continue-on-error absorbs. The job's limit is
+  # above the step's, so the job still ends normally. The summary goes by
+  # the step's outcome, which says failure even where continue-on-error
+  # makes its conclusion success.
+  homebrew-verify-intel:
+    name: Install from the tap on macos-15-intel (does not fail the release)
+    needs: homebrew
+    runs-on: macos-15-intel
+    timeout-minutes: 125
+    outputs:
+      outcome: ${{ steps.install.outcome }}
+      installed: ${{ steps.install.outputs.installed }}
+    steps:
+      - name: Install and run
+        id: install
+        timeout-minutes: 115
+        continue-on-error: true
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ env.TAG }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAP_TOKEN:-}" ]; then
+            echo "No tap token, so the tap was not updated."
+            echo "installed=no-token" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          version="${VERSION#v}"
+          brew install supercorp-ai/tap/supergateway
+          test "$(supergateway --version)" = "$version"
+          brew test supercorp-ai/tap/supergateway
+          echo "installed=yes" >> "$GITHUB_OUTPUT"
+
+  homebrew-intel-result:
+    name: Intel Homebrew result
+    needs: homebrew-verify-intel
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Into the run summary
+        env:
+          OUTCOME: ${{ needs.homebrew-verify-intel.outputs.outcome }}
+          INSTALLED: ${{ needs.homebrew-verify-intel.outputs.installed }}
+          RESULT: ${{ needs.homebrew-verify-intel.result }}
+        run: |
+          case "$OUTCOME:$INSTALLED" in
+            success:yes) line="Intel Mac (macos-15-intel): installed from the tap, version and \`brew test\` passed." ;;
+            success:no-token) line="Intel Mac (macos-15-intel): not checked, no tap token, so the tap was not updated." ;;
+            *)
+              line="**Intel Mac (macos-15-intel): the install from the tap did not pass** (step outcome: ${OUTCOME:-none}, job result: $RESULT; the step times out at 115 minutes). This run doesn't fail for it. Check the job's log, or run \`brew install supercorp-ai/tap/supergateway\` on an Intel Mac, before telling Intel Mac users the formula works."
+              echo "::warning::Intel Homebrew install did not pass (step outcome: ${OUTCOME:-none}, job result: $RESULT)" ;;
+          esac
+          echo "$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
 
   # winget (microsoft/winget-pkgs) for a stable release, with Komac: it
   # copies the last version's manifests, points them at this release's

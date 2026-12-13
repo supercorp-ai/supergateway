@@ -117,12 +117,13 @@ export interface Sources {
 
 /**
  * What a command line asks for, with the config file's warnings: an error,
- * a config to print (`--printConfig`), a file found valid
- * (`--checkConfig`), or servers to run.
+ * a config to print (`--printConfig`, with what a start would refuse its
+ * `jwt` for, if anything), a file found valid (`--checkConfig`), or servers
+ * to run.
  */
 export type Resolution = { warnings: string[] } & (
   | { error: string }
-  | { print: Config }
+  | { print: Config; problem?: string }
   | { check: { file: string; config: Config } }
   | { run: Invocation }
 )
@@ -158,12 +159,39 @@ function withoutConfig(
         ...(oauth && { oauth, oauthAsWritten }),
         ...(jwt && { jwt }),
       }),
+      ...(jwt &&
+        jwtProblem([{ name: 'default', path: '/', argv: { ...cli, jwt } }])),
     }
   }
   if (auth.oauth) cli.signIn = auth.oauth
   if (auth.jwt) cli.jwt = auth.jwt
   return { warnings, run: { argv: cli, notes: [] } }
 }
+
+/**
+ * What a start would refuse a `jwt` for, as `checkRun` checks it (its
+ * `baseUrl` or `resource`, its output, Node), for `--printConfig` to say
+ * beside the config it prints. Asked only of a config with a `jwt`, so that
+ * every other prints as it always has.
+ */
+function jwtProblem(served: Served[]): { problem?: string } {
+  const reads = served.map(({ argv }) => inboundJwtOf(argv))
+  const failed = reads.findIndex((read) => 'error' in read)
+  if (failed === -1) return {}
+  const { error } = reads[failed] as { error: string }
+  return {
+    // Named as a start's log line names it, among several.
+    problem:
+      served.length > 1
+        ? `Error: ${served[failed].name}: ${error.slice('Error: '.length)}`
+        : error,
+  }
+}
+
+// Whether any of a config's entries has a `jwt`, its own or the top level's.
+const hasJwt = (config: Config) =>
+  config.defaults.jwt !== undefined ||
+  config.entries.some((entry) => entry.jwt !== undefined)
 
 // The file `--config` names, read and checked, with its warnings whether or
 // not it holds an error.
@@ -273,8 +301,13 @@ export function resolveInvocation(
   if ('error' in read) return { warnings, error: read.error }
   const overridden = overrideFromCli(read.config, cli, given)
   const { config, notes } = overridden
-  if (cli.printConfig) return { warnings, print: config }
   const several = config.entries.length > 1
+  if (cli.printConfig)
+    return {
+      warnings,
+      print: config,
+      ...(hasJwt(config) ? jwtProblem(servedEntries(overridden, several)) : {}),
+    }
   const served = servedEntries(overridden, several)
   const portError = unusablePort(config.gateway.port, served, given, file)
   if (portError) return { warnings, error: portError }
@@ -309,7 +342,15 @@ export function invocation(
     resolved.warnings.unshift(VISIBLE_SECRET)
   for (const warning of resolved.warnings) logger.error(`Warning: ${warning}`)
   if ('error' in resolved) exitWithError(logger, resolved.error)
-  if ('print' in resolved) return printAndExit(printableConfig(resolved.print))
+  if ('print' in resolved) {
+    printAndExit(printableConfig(resolved.print))
+    if (resolved.problem === undefined) return undefined
+    // As --checkConfig refuses a file: said, and exit 1; once the config is
+    // out, so that a pipe still takes all of it.
+    logger.error(resolved.problem)
+    process.exitCode = 1
+    return undefined
+  }
   if ('check' in resolved)
     return reportValid(resolved.check.file, resolved.check.config)
   return resolved.run

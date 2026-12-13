@@ -271,12 +271,6 @@ export function resolveInvocation(
   sources: Sources,
 ): Resolution {
   const given = givenOptions(args)
-  // As a file's "oauthDir": "" is refused, not the current directory.
-  if (cli.oauthDir === '')
-    return {
-      warnings: [],
-      error: 'Error: --oauthDir: Expected a non-empty string',
-    }
   if (!cli.config) return withoutConfig(cli, given, sources.env)
   const file = cli.config
   // The `oauth` and `jwt` flags are new: beside --config they are ignored,

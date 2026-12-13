@@ -524,20 +524,17 @@ test('--oauthResource and --oauthDir are unknown options, as on 4.4.0: warned ab
     assert.ok('print' in shown, flag)
     assert.equal(shown.print.gateway.oauthDir, undefined, flag)
   }
+  // Empty, as on 4.4.0: ignored too, not refused.
+  const empty = [...remote, '--oauthDir=']
+  assert.ok('run' in resolve(empty))
+  assert.deepEqual(unknownArguments(empty, parseCli(empty)), [
+    'Ignored unknown option --oauthDir (see --help)',
+  ])
   // The library refuses a flag it doesn't know.
   for (const name of ['oauthResource', 'oauthDir'])
     assert.deepEqual(argsOf({ sse: 'https://r.example/sse', [name]: 'x' }), {
       error: `Error: Unknown flag --${name} (see --help)`,
     })
-})
-
-// Left to invocation.ts, which still reads cli.oauthDir: only the empty
-// value, which no 4.4.0 command line gives, is refused.
-test('an empty --oauthDir= is refused', () => {
-  assert.deepEqual(resolve([...remote, '--oauthDir=']), {
-    warnings: [],
-    error: 'Error: --oauthDir: Expected a non-empty string',
-  })
 })
 
 test('--oauth takes no value: one after it is warned about, as after any switch', () => {

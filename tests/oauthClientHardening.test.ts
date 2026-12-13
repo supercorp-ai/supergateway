@@ -357,16 +357,9 @@ test("a sign-in names a server given by its URL without the URL's query, which c
   const tokens = join(directory(t), 'tokens')
   let said = ''
   const code = await runOAuthCommand(
-    [
-      'login',
-      `${mcp.origin}/mcp?k=hidden`,
-      '--oauthDir',
-      tokens,
-      '--oauthClientId',
-      'gw',
-    ],
+    ['login', `${mcp.origin}/mcp?k=hidden`, '--oauthClientId', 'gw'],
     {
-      env: {},
+      env: { SUPERGATEWAY_OAUTH_DIR: tokens },
       stdin: Object.assign(new PassThrough(), { isTTY: false }),
       stderr: { write: (text: string) => (said += text) },
       readFile: (path) => readFileSync(path, 'utf8'),

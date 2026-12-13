@@ -230,23 +230,32 @@ export class ProcessSupply {
    * it moves here rather than being let in on the right one. The process
    * it is on is idle to the pool if it alone holds it, so a client alone
    * under a cap of one gets a process of its version in that one's place.
-   * With no room, it stays where it is, answered at that process's version
-   * as before versions were kept apart: a version of its own is never worth
-   * refusing a client for.
+   * With no room, it shares a process of its era that speaks its version,
+   * or else the least busy one, answered at that process's version as
+   * before versions were kept apart: a version of its own is never worth
+   * refusing a client for. That it is served at another version is logged.
    */
   private versionedLease(lease: Lease<ServerProcess>, version: string) {
-    if (this.sharedOf(lease.slot).speaks(version)) return lease
+    const speaks = (slot: Slot<ServerProcess>) =>
+      this.sharedOf(slot).speaks(version)
+    if (speaks(lease.slot)) return lease
+    let served = lease
     try {
       // At the cap, the pool gives it a share of a process of its era.
-      return this.pool.share(
+      served = this.pool.share(
         `legacy:${knownVersion(version)}`,
         this.client,
         lease.slot,
+        speaks,
       )
     } catch {
       // The pool has none to give (it has given up, or is closing).
-      return lease
     }
+    if (!speaks(served.slot))
+      this.logger.info(
+        `Server: no server process at protocol version ${knownVersion(version)} could be started (maxProcesses); a client asking for it shares one at another version`,
+      )
+    return served
   }
 
   // The shared process in a slot, as its sessions see it.

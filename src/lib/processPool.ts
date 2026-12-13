@@ -258,12 +258,15 @@ export class ProcessPool<P extends PoolProcess> {
   /**
    * A shared process for one more client: one started up front and not yet
    * claimed, a new one while there are fewer than `max` (one by default) for
-   * this handshake, or else the least busy of them.
+   * this handshake, or else the least busy of them. When none is of this
+   * handshake and none can be started, it shares one of its era, one that
+   * `fits` it if any does.
    */
   share(
     given: string | undefined,
     client?: PoolClient,
     leaving?: Slot<P>,
+    fits?: (slot: Slot<P>) => boolean,
   ): Lease<P> {
     const key = within(given, client)
     if (this.closed) throw new PoolAborted('Shutting down')
@@ -302,7 +305,7 @@ export class ProcessPool<P extends PoolProcess> {
       if (this.stopIdle(leaving, key))
         return this.take(this.start(key), key, true)
       // The era is full of busy processes: the client shares one of them.
-      return this.take(this.leastOfEra(key)!, undefined, false)
+      return this.take(this.leastOfEra(key, fits)!, undefined, false)
     }
     // With them, max counts every process of the server: room comes from an
     // idle one, or this client shares its partition's least busy (of its
@@ -310,7 +313,7 @@ export class ProcessPool<P extends PoolProcess> {
     if (this.roomForOne(leaving))
       return this.take(this.start(key, client), key, true)
     if (open.length > 0) return this.take(least(), key, false)
-    const kin = this.leastOfEra(key)
+    const kin = this.leastOfEra(key, fits)
     if (kin) return this.take(kin, undefined, false)
     throw new PoolBusy(
       `${this.options.label}: every server process is busy (maxProcesses ${this.settings.max})`,
@@ -349,11 +352,17 @@ export class ProcessPool<P extends PoolProcess> {
     return true
   }
 
-  // The least busy process of the key's era (and partition), if any.
-  private leastOfEra(key: string | undefined) {
+  // The least busy process of the key's era (and partition), if any: of
+  // those that `fits`, if any does.
+  private leastOfEra(
+    key: string | undefined,
+    fits?: (slot: Slot<P>) => boolean,
+  ) {
     const kin = [...this.held].filter((slot) => eraOf(slot.key) === eraOf(key))
-    return kin.length
-      ? kin.reduce((a, b) => (b.holders < a.holders ? b : a))
+    const fitting = fits ? kin.filter(fits) : []
+    const among = fitting.length ? fitting : kin
+    return among.length
+      ? among.reduce((a, b) => (b.holders < a.holders ? b : a))
       : undefined
   }
 

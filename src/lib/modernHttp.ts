@@ -78,8 +78,8 @@ export function createModernHttp(
         /** Its processes' pool, when its settings keep, share or limit them. */
         supply?: ProcessSupply
         /**
-         * The server as one request's client gets it, when the library's
-         * serverProcess hook may choose: its own command and pool.
+         * The server as one request's client gets it (see forClient): its
+         * own command and pool.
          */
         local?: (req: Request) => Local
         upstream?: undefined
@@ -89,8 +89,8 @@ export function createModernHttp(
     | {
         combined: CombinedModernEntry
         /**
-         * The servers as one request's client gets them, when the library's
-         * serverProcess hook may choose, or a server signs in each user.
+         * The servers as one request's client gets them, when they may
+         * differ per client (see modernRelayFor).
          */
         combinedFor?: (req: Request) => CombinedModernEntry
         stdioCmd?: undefined
@@ -268,17 +268,17 @@ export function modernRelayFor(
       stdioCmd: source.stdioCmd,
       processes: source.processes,
       supply: supplyOf(source, children, logger, source.queue),
-      // Only the library's serverProcess hook chooses per client.
-      ...(source.hooks?.serverProcess && {
-        local: (req: Request) => {
-          const own = forClient(source, req)
-          return {
-            stdioCmd: own.stdioCmd!,
-            processes: own.processes,
-            supply: supplyOf(own as typeof source, children, logger, own.queue),
-          }
-        },
-      }),
+      // The library's serverProcess hook, and `jwt`, choose per client (see
+      // forClient); for a request neither sets apart, this is the server
+      // itself.
+      local: (req: Request) => {
+        const own = forClient(source, req)
+        return {
+          stdioCmd: own.stdioCmd!,
+          processes: own.processes,
+          supply: supplyOf(own as typeof source, children, logger, own.queue),
+        }
+      },
       ...common,
     })
   if (source.combined) {
@@ -295,15 +295,28 @@ export function modernRelayFor(
     })
     const entry = entryOf(source.combined, new Map())
     const eachUser = remotesOf(source).some(signsInEachUser)
+    const perClient = source.hooks?.serverProcess || eachUser
+    // A server whose processes are kept or shared is, with `jwt`, kept to
+    // each user (see forClient).
+    const pooled = source.combined.members.some(
+      ({ processes }: { processes?: ProcessOptions }) =>
+        (processes?.processSharing ?? 'none') !== 'none',
+    )
     return createModernHttp({
       combined: entry,
-      // Only the library's serverProcess hook, or a server that signs in
-      // each user, makes them differ per client: each client's servers
-      // start with its env, or send its user's grant, and its tools are
-      // found from its own servers' lists, which may differ.
-      ...((source.hooks?.serverProcess || eachUser) && {
-        combinedFor: (req: Request) =>
-          entryOf(forClient(source, req).combined!, new Map()),
+      // Only the library's serverProcess hook, a server that signs in each
+      // user, or `jwt` with kept or shared processes, makes them differ per
+      // client: each client's servers start with its env, or send its
+      // user's grant, or are its user's own, and its tools are found from
+      // its own servers' lists, which may differ.
+      ...((perClient || pooled) && {
+        combinedFor: (req: Request) => {
+          const own = forClient(source, req)
+          // Pooled, for a request no user sets apart: the shared entry.
+          return perClient || own !== source
+            ? entryOf(own.combined!, new Map())
+            : entry
+        },
       }),
       eachUser,
       ...common,

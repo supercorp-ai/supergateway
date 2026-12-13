@@ -1,4 +1,8 @@
 name: Published release soak
+# The inputs publishing to npm latest checks (scripts/soak-gate.mjs reads
+# this name back from the runs API, which returns no inputs). Change both
+# together.
+run-name: Published release soak, ${{ inputs.duration }}, sha256 ${{ inputs.sha256 }}
 
 on:
   workflow_dispatch:
@@ -167,6 +171,9 @@ jobs:
 
   # Phases do not depend on each other's success, so the campaign's result
   # is here: it fails if any phase failed or was cancelled, and lists them.
+  # It also fails unless every phase the duration implies ran and passed: a
+  # skipped phase is not a pass, so a five-hour run can't go green as a
+  # 15-hour one.
   verdict:
     needs: [canary, first, second, third, fourth, fifth, sixth, seventh, eighth, ninth, tenth]
     if: ${{ always() }}
@@ -175,7 +182,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Every phase that ran passed
+      - name: Every phase the duration needs ran and passed
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: node scripts/soak-verdict.mjs
+          DURATION: ${{ inputs.duration }}
+        run: node scripts/soak-verdict.mjs "$DURATION"

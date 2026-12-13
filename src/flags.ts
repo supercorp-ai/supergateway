@@ -103,9 +103,12 @@ const shown = (value: unknown) =>
   typeof value === 'string' ? JSON.stringify(value) : String(value)
 
 // The flags whose values are secrets: an error about one never repeats it.
-// --apiKey is a list, and an error about a list never repeats a value;
-// --header is one too, but `misread` can name it.
-const SECRET = new Set(['oauth2Bearer', 'header', 'oauthClientSecret'])
+const SECRET = new Set([
+  'apiKey',
+  'oauth2Bearer',
+  'header',
+  'oauthClientSecret',
+])
 const received = (name: string, value: unknown) =>
   SECRET.has(name) ? '' : `, received: ${shown(value)}`
 

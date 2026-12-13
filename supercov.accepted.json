@@ -131,9 +131,8 @@
     "reason": "Number.isInteger is false for anything that is not a number, so the typeof check adds nothing."
   },
   {
-    "id": "src/flags.ts:109:3-109:11:StringLiteral:empty",
-    "anchor": "5b5497060c5329df",
-    "reason": "apiKey is declared as an array, and an array flag's errors never show its value, so this entry of the secret list is never consulted."
+    "id": "src/flags.ts:107:3-107:11:StringLiteral:empty",
+    "reason": "apiKey is declared as an array, and an array flag's errors never show its value, so no path reads this entry today. It stays so that the list of secret flags is complete: a later use of the list must not repeat an API key."
   },
   {
     "id": "src/flags.ts:137:26-137:28:ArrayDeclaration:[\"Stryker was here\"]",

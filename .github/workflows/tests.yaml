@@ -2,7 +2,9 @@ name: Tests
 
 on:
   # Dispatch once on main after batching merges. Pull requests run lint
-  # and the full instrumented suite, including its per-file coverage gate.
+  # and the full instrumented suite, including its per-file coverage gate,
+  # and, when they touch src/ or package*.json, the side-by-side checks
+  # against every release (versions).
   workflow_dispatch: {}
   pull_request:
 
@@ -110,6 +112,40 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
+
+  # Whether a pull request touches src/ or package*.json, for the jobs that
+  # run on pull requests only then (versions). A renamed file counts by both
+  # names. A dispatched run runs everything.
+  changes:
+    name: What the change touches
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      source: ${{ steps.files.outputs.source }}
+    steps:
+      - name: Does it touch src/ or package*.json
+        id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            echo "source=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
+            --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/files.txt"
+          if grep -Eq '^(src/|package[^/]*\.json$)' "$RUNNER_TEMP/files.txt"; then
+            source=true
+          else
+            source=false
+          fi
+          echo "Touches src/ or package*.json: $source"
+          echo "source=$source" >> "$GITHUB_OUTPUT"
 
   # Ten seconds, and it found nine real defects the suite never did — the three
   # `transport.send()` crashes users reported, three `transport.close()` calls
@@ -489,8 +525,13 @@ jobs:
   # 2.8.3, 3.4.3 and 4.0.0 come from before these checks. For them, this
   # build must work with each, as bridge and gateway, exactly as the latest
   # release does. 4.0.0's own tests run too; 2.x and 3.x published none.
+  #
+  # A pull request that touches src/ or package*.json runs these too (11
+  # Linux jobs, about ten minutes), and needs them to pass: they are what
+  # catches a change existing clients would see, before it is merged.
   versions:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: changes
+    if: needs.changes.outputs.source == 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
     name: Side by side with ${{ matrix.release }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -959,6 +1000,7 @@ jobs:
     name: Tests passed
     if: always()
     needs:
+      - changes
       - test
       - lint
       - coverage
@@ -984,8 +1026,10 @@ jobs:
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # versions only when the change touches src/ or package*.json.
             echo "$RESULTS" | jq -e '
-              [.lint, .coverage, .["coverage-gate"]] | all(.result == "success")
+              ([.changes, .lint, .coverage, .["coverage-gate"]] | all(.result == "success"))
+              and (.changes.outputs.source == "false" or .versions.result == "success")
             ' > /dev/null
           else
             test "$GITHUB_REF" = refs/heads/main

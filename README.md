@@ -522,6 +522,8 @@ Every one is optional.
 | `principalClaim`        | The claim that names a user instead of `sub`, or `{ "accessToken": …, "idToken": … }`. Set it before users sign in         |
 | `oidc`                  | `{ clientId, clientSecret? or clientSecretFile? }`: the gateway's own client at the issuer, for the connect page (below)   |
 
+Pick a `principalClaim` users can't change. `sub` (the default), Microsoft Entra's `oid` and Okta's `uid` are stable. A claim users can edit themselves, such as Entra's `email`, lets one user become another by setting it to the other's value.
+
 `jwt` is an endpoint setting like `apiKey`: top-level for every server, or on one. Unlike `oauth`, a `jwt` that is wrong stops the gateway at startup. It needs `baseUrl` or `resource`, a listening output (not stdio), and Node 20 or later.
 
 Without a config file, two keys have a flag (4.5.0): `--jwtIssuer` and `--jwtAudience`, each of which can be repeated. The other keys have no flag: put them in a [config file](#several-servers-from-a-config-file). A mistake names the flag: `Error: --jwtIssuer[1]: …`. `--jwtIssuer` with `--oauth` is refused: whose account the remote server sees ([`tokenSharing`](#each-users-own-account-tokensharing-user)) is set in a config file.

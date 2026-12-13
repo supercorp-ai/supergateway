@@ -338,21 +338,27 @@ test('the whole way: proven at the issuer, then signed in to the server, in one 
     `${BASE}/.supergateway/oauth/callback?code=upstream-code&state=up-1`,
   ])
   // The browser's cookie: one per sign-in, renewed once proven, then gone.
+  // At an https baseUrl, a `__Host-` one: Secure, for the whole origin, no
+  // Domain, so no other host can set or overwrite it.
   const cookies = setup.browser.setCookies
   assert.equal(cookies.length, 3)
   const name = cookies[0].split('=')[0]
-  assert.match(name, /^sg-connect-[\w-]{43}$/)
+  assert.match(name, /^__Host-sg-connect-[\w-]{43}$/)
   assert.ok(cookies.every((cookie) => cookie.startsWith(`${name}=`)))
   assert.match(
     cookies[0],
-    /^sg-connect-[\w-]{43}=[\w-]{43}; Path=\/\.supergateway; Max-Age=900; HttpOnly; SameSite=Lax; Secure$/,
+    /^__Host-sg-connect-[\w-]{43}=[\w-]{43}; Path=\/; Max-Age=900; HttpOnly; SameSite=Lax; Secure$/,
   )
   assert.notEqual(cookies[0].split(';')[0], cookies[1].split(';')[0])
-  assert.match(cookies[1], /; HttpOnly; SameSite=Lax; Secure$/)
+  assert.match(
+    cookies[1],
+    /; Path=\/; Max-Age=900; HttpOnly; SameSite=Lax; Secure$/,
+  )
   assert.match(
     cookies[2],
-    /=; Path=\/\.supergateway; Max-Age=0; HttpOnly; SameSite=Lax; Secure$/,
+    /=; Path=\/; Max-Age=0; HttpOnly; SameSite=Lax; Secure$/,
   )
+  assert.ok(cookies.every((cookie) => !/domain=/i.test(cookie)))
   assert.equal(setup.browser.cookies('gw.example').size, 0)
   // The issuer was asked for who it is with openid, a nonce and PKCE.
   const asked = new URL(visit.visited[1]).searchParams
@@ -408,6 +414,77 @@ test('under a base path, on loopback http: the cookie is scoped there, and not S
   )
 })
 
+test('at an https baseUrl, a cookie counts only under its `__Host-` name, which no other host can set', async (t) => {
+  const setup = await setUp(t)
+  const answer = await toServerAnswer(setup)
+  const [[name, value]] = [...setup.browser.cookies('gw.example')]
+  assert.match(name, /^__Host-sg-connect-[\w-]{43}$/)
+  // The server's answer, with the cookie's value under the name an http
+  // page's would have, as another host could have set it: not this one's.
+  const unprefixed = await fetch(setup.rewrite(answer), {
+    headers: { cookie: `${name.slice('__Host-'.length)}=${value}` },
+    redirect: 'manual',
+  })
+  assert.equal(unprefixed.status, 400)
+  assert.match(await unprefixed.text(), /not a sign-in the gateway is waiting/)
+  assert.deepEqual(setup.answers, [])
+  // Under its own name it is.
+  assert.equal((await setup.browser.request(answer)).status, 200)
+  assert.equal(setup.answers.length, 1)
+  // The cookie that asks the issuer to let the user choose, the same way.
+  for (const [cookie, prompt] of [
+    ['sg-other-account=1', null],
+    ['__Host-sg-other-account=1', 'select_account'],
+  ] as const) {
+    const { url } = await setup.connect.link(setup.login())
+    const pressed = await fetch(setup.rewrite(url), {
+      method: 'POST',
+      headers: { origin: BASE, cookie },
+      redirect: 'manual',
+    })
+    assert.equal(pressed.status, 303)
+    assert.equal(
+      new URL(pressed.headers.get('location')!).searchParams.get('prompt'),
+      prompt,
+      cookie,
+    )
+  }
+})
+
+test('the issuer’s keys are where its `jwt.jwksUrl` says, if it says', async (t) => {
+  // The issuer's metadata names no keys: only the configured URL has them.
+  const setup = await setUp(t, {
+    idp: {
+      metadataChange: (metadata) => {
+        delete metadata.jwks_uri
+      },
+    },
+  })
+  const site = (jwksUrl?: string) =>
+    setup.page.site({
+      server: 'files',
+      baseUrl: BASE,
+      jwt: {
+        issuers: [setup.idp.issuer],
+        ...(jwksUrl && { jwksUrl }),
+        algorithms: ['ES256'],
+        clockSkew: 60_000,
+      },
+      oauthDir: setup.dir,
+      start: (...args) => setup.start(...args),
+    })
+  const visit = async (connect: Connect) =>
+    setup.browser.connect((await connect.link(setup.login())).url)
+  const without = await visit(site())
+  assert.equal(without.response.status, 502, without.body)
+  assert.match(setup.lines.join('\n'), /metadata names no jwks_uri/)
+  const configured = await visit(
+    site(`${setup.idp.issuer.replace(/\/$/, '')}/jwks`),
+  )
+  assert.equal(configured.response.status, 200, configured.body)
+  assert.match(configured.body, /You are signed in to files/)
+})
+
 test('a link someone else opens is refused, and used up', async (t) => {
   const setup = await setUp(t)
   const link = await setup.connect.link(setup.login('alice'))
@@ -437,11 +514,11 @@ test('a link someone else opens is refused, and used up', async (t) => {
   // The cookie went with the sign-in; this browser is to choose next time.
   assert.deepEqual(
     [...setup.browser.cookies('gw.example')],
-    [['sg-other-account', '1']],
+    [['__Host-sg-other-account', '1']],
   )
   assert.match(
     setup.browser.setCookies.at(-1)!,
-    /^sg-other-account=1; Path=\/\.supergateway; Max-Age=600; HttpOnly; SameSite=Lax; Secure$/,
+    /^__Host-sg-other-account=1; Path=\/; Max-Age=600; HttpOnly; SameSite=Lax; Secure$/,
   )
   assert.equal((await setup.browser.request(link.url)).status, 404)
   // Alice asks again, is asked which account, and gets on.
@@ -463,7 +540,10 @@ test('a link someone else opens is refused, and used up', async (t) => {
     setup.rewrite((await setup.connect.link(setup.login('alice'))).url),
     {
       method: 'POST',
-      headers: { origin: BASE, cookie: 'theme=dark; sg-other-account=1' },
+      headers: {
+        origin: BASE,
+        cookie: 'theme=dark; __Host-sg-other-account=1',
+      },
       redirect: 'manual',
     },
   )
@@ -569,41 +649,41 @@ test('which issuers are known to name each user differently to each app, and the
 test('the issuer’s answer is taken once, and only in the browser that started it', async (t) => {
   const setup = await setUp(t)
   const answer = await toIssuerAnswer(setup)
-  // Replayed elsewhere: another browser has no cookie for it, and the
-  // sign-in is ended, so the replay costs the user only a retry.
+  const [[name, value]] = [...setup.browser.cookies('gw.example')]
+  const id = name.slice('__Host-sg-connect-'.length)
+  // Replayed elsewhere: another browser has no cookie for it.
   const other = new Browser((url) => url.replace(BASE, setup.local))
   const stolen = await other.request(answer)
   assert.equal(stolen.status, 400)
   assert.match(await stolen.text(), /was started in another browser/)
-  const late = await setup.browser.request(answer)
-  assert.equal(late.status, 400)
-  assert.match(await late.text(), /not a sign-in the gateway is waiting for/)
-  assert.equal(setup.starts, 0)
-
   // A cookie with the right name and another value is no better.
-  const second = await toIssuerAnswer(setup)
-  const [name] = [...setup.browser.cookies('gw.example').keys()].slice(-1)
-  const forged = await other.request(second, {
+  const forged = await other.request(answer, {
     headers: { cookie: `${name}=${'x'.repeat(43)}` },
   })
   assert.equal(forged.status, 400)
   // As is the right value under another name: the cookie is the flow's.
-  const fourth = await toIssuerAnswer(setup)
-  const [[ownName, ownValue]] = [...setup.browser.cookies('gw.example')].slice(
-    -1,
-  )
-  const renamed = await other.request(fourth, {
-    headers: { cookie: `sg-connect-${'0'.repeat(43)}=${ownValue}` },
-  })
-  assert.equal(renamed.status, 400, ownName)
-  assert.match(await renamed.text(), /was started in another browser/)
-
-  // Proven once, a replay finds nothing.
-  const third = await toIssuerAnswer(setup)
-  const proven = await setup.browser.request(third)
+  for (const renamed of [
+    `__Host-sg-connect-${'0'.repeat(43)}`,
+    // An https page's sign-in takes its cookie only as a `__Host-` one,
+    // which no other host can have set.
+    `sg-connect-${id}`,
+  ]) {
+    const response = await other.request(answer, {
+      headers: { cookie: `${renamed}=${value}` },
+    })
+    assert.equal(response.status, 400, renamed)
+    assert.match(await response.text(), /was started in another browser/)
+  }
+  // None of them ended it: knowing its state is not enough to cancel the
+  // sign-in of the browser that holds its cookie.
+  assert.equal(setup.starts, 0)
+  const proven = await setup.browser.request(answer)
   assert.equal(proven.status, 303)
-  const replay = await setup.browser.request(third)
+  assert.equal(setup.starts, 1)
+  // Proven once, a replay finds nothing.
+  const replay = await setup.browser.request(answer)
   assert.equal(replay.status, 400)
+  assert.match(await replay.text(), /not a sign-in the gateway is waiting for/)
   assert.equal(setup.starts, 1)
 })
 
@@ -2011,10 +2091,11 @@ test('a sign-in that ends gives its place back, and a user’s record goes once 
   )
   assert.equal(visit.response.status, 200)
   // Ended: another can start at once.
+  setup.idp.signedIn = 'mallory'
   const answer = await toIssuerAnswer(setup)
-  // Her link gone by its time; her sign-in ended in another browser.
+  // Her link gone by its time; her sign-in ended, someone else signed in.
   now += LIMITS.linkLife
-  assert.equal((await new Browser(setup.rewrite).request(answer)).status, 400)
+  assert.equal((await setup.browser.request(answer)).status, 403)
   assert.equal(await storeOf(setup).read(user), undefined)
 })
 
@@ -2107,12 +2188,15 @@ test('what expires before the store is listed again is no longer counted', async
 test('a sign-in ended in a gateway that never counted any gives its place back', async (t) => {
   const setup = await setUp(t, { limits: { flowsPerUser: 1 } })
   const there = await replica(t, setup)
+  setup.idp.signedIn = 'mallory'
   const answer = await toIssuerAnswer(setup)
-  // Replayed at the other, from a browser without its cookie: ended there.
-  const stolen = await new Browser((url) =>
-    url.replace(BASE, there.local),
-  ).request(answer)
-  assert.equal(stolen.status, 400)
+  // Taken at the other, where someone else signed in: ended there.
+  const [[name, value]] = [...setup.browser.cookies('gw.example')]
+  const ended = await fetch(answer.replace(BASE, there.local), {
+    headers: { cookie: `${name}=${value}` },
+    redirect: 'manual',
+  })
+  assert.equal(ended.status, 403)
   assert.equal(
     (await press(setup, (await setup.connect.link(setup.login())).url)).status,
     303,
@@ -2533,10 +2617,11 @@ test('servers kept in one directory share its store, and its limits; another dir
 
 test('the cookie’s path is the page’s as a browser resolves it', async (t) => {
   const setup = await setUp(t)
-  // A baseUrl whose last segment is a dot: the page is at /team//.
+  // At an http baseUrl (an https one's cookies are for the whole origin)
+  // whose last segment is a dot: the page is at /team//.
   const odd = setup.page.site({
     server: 'odd',
-    baseUrl: `${BASE}/team//.`,
+    baseUrl: `${setup.local}/team//.`,
     jwt: { issuers: [setup.idp.issuer], algorithms: ['ES256'], clockSkew: 0 },
     oauthDir: setup.dir,
     start: setup.start,
@@ -2546,13 +2631,19 @@ test('the cookie’s path is the page’s as a browser resolves it', async (t) =
   assert.ok(at.startsWith('/team//.supergateway/login/'), at)
   // Served at the gateway's own path: a proxy took /team/ off.
   const browser = new Browser((url) =>
-    url.startsWith(BASE)
+    url.startsWith(setup.local)
       ? setup.local + new URL(url).pathname.replace(/^\/team\/+/, '/')
       : url,
   )
-  const posted = await press(setup, link.url, browser)
+  const posted = await browser.request(link.url, {
+    method: 'POST',
+    headers: { origin: setup.local },
+  })
   assert.equal(posted.status, 303)
-  assert.match(browser.setCookies[0], /; Path=\/team\/\/\.supergateway; /)
+  assert.match(
+    browser.setCookies[0],
+    /^sg-connect-[\w-]{43}=[\w-]{43}; Path=\/team\/\/\.supergateway; /,
+  )
 })
 
 test('a link this process kept is let go of once it expires', async (t) => {
@@ -2617,10 +2708,11 @@ test('a sign-in that ends gives back its own place, not the user’s others', as
       }
     ).signins.map(({ id }) => id)
   const first = await toIssuerAnswer(setup)
+  // The second signed in at the issuer as someone else: it ends.
+  setup.idp.signedIn = 'mallory'
   const second = await toIssuerAnswer(setup)
   assert.equal((await placed()).length, 2)
-  // Ended, replayed in another browser.
-  assert.equal((await new Browser(setup.rewrite).request(second)).status, 400)
+  assert.equal((await setup.browser.request(second)).status, 403)
   assert.deepEqual(await placed(), [new URL(first).searchParams.get('state')])
 })
 
@@ -2637,7 +2729,7 @@ test('the page and the login wake each other as soon as either writes', async (t
   setup.outcome = () => new Promise<void>((resolve) => (finish = resolve))
   const back = await toServerAnswer(setup)
   const [flow] = [...setup.browser.cookies('gw.example').keys()]
-  const waiting = `outcome:${flow.slice('sg-connect-'.length)}`
+  const waiting = `outcome:${flow.slice('__Host-sg-connect-'.length)}`
   const visit = setup.browser.request(back)
   // The login took the answer; the page waits to be woken by how it ends.
   const ready = () => finish !== undefined && wakers.listenerCount(waiting) > 0
@@ -2718,7 +2810,7 @@ test('a login the gateway’s stopping ends is kept as failed, for a page anothe
   const proven = await setup.browser.request(await toIssuerAnswer(setup))
   assert.equal(proven.status, 303)
   const [name] = [...setup.browser.cookies('gw.example').keys()]
-  const flow = name.slice('sg-connect-'.length)
+  const flow = name.slice('__Host-sg-connect-'.length)
   const kept = once(setup.page['wakers'], `outcome:${flow}`)
   setup.page.close()
   await promptly(kept)
@@ -2755,7 +2847,7 @@ test('a login that ends after its sign-in went keeps nothing, and says nothing',
   const [name] = [...setup.browser.cookies('gw.example').keys()]
   const record: OAuthRecord = {
     kind: 'signin',
-    key: { signin: name.slice('sg-connect-'.length) },
+    key: { signin: name.slice('__Host-sg-connect-'.length) },
   }
   const store = storeOf(setup)
   await store.remove(record, (await store.read(record))!.generation)

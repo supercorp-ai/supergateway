@@ -15,6 +15,20 @@ export const redactUrl = (url: URL): string => {
 }
 
 /**
+ * A remote server named by its URL, as a sign-in shows it (the command
+ * line's, which has no entry name): redacted as `redactUrl` does, and its
+ * query shown as `?…`, since a key in it can go by any name. What is sent
+ * (the URL, the `resource`) keeps the query.
+ */
+export const signInName = (url: URL): string => {
+  const shown = new URL(redactUrl(url))
+  if (!shown.search) return shown.href
+  shown.search = ''
+  shown.hash = ''
+  return `${shown.href}?…`
+}
+
+/**
  * The URL as `--printConfig` shows it: the whole query replaced. That output
  * gets pasted into issues, and a key goes by any name (`?k=`, `?access=`) or
  * by none (`?<the key>`). A URL with no query is returned as it was written.

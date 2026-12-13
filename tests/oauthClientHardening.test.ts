@@ -219,6 +219,25 @@ test('a client secret from the command line goes only to the authorization serve
     (await tried(secret, [at(old), at(as.issuer)])).outcome,
     'signed in',
   )
+  // Only the gateway's own logins to this resource count: one at another
+  // server for another resource, or for a user, does not.
+  assert.equal(
+    (
+      await tried(secret, [
+        at(old, { resource: 'https://other.example/mcp' }),
+        at(old, { principal: 'user:5f1d' }),
+      ])
+    ).outcome,
+    'signed in',
+  )
+  // Signed in at more than one before: each is named.
+  const older = 'https://older.example'
+  const said = String((await tried(secret, [at(old), at(older)])).outcome)
+  assert.ok(
+    said.includes(` at ${old}, ${older} before`) ||
+      said.includes(` at ${older}, ${old} before`),
+    said,
+  )
   // A private key is held back the same way.
   const keyed = await tried(
     { clientId: 'gw', clientPrivateKey: key as string },

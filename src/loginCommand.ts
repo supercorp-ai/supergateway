@@ -244,8 +244,9 @@ export async function runLoginCommand(
   }
   // One user's logins, by their id: as the gateway names them.
   const principal = user && userId(user[0], user[1])
-  if (principal !== undefined && parsed.all)
-    return logoutUser(storage, principal, undefined, say, io.signal)
+  // --all comes only with --user: checked with the other options.
+  if (parsed.all)
+    return logoutUser(storage, principal!, undefined, say, io.signal)
   // A URL's sign-in, as a gateway run with these flags has it.
   const flags = oauthWritten(parsed, new Set(oauthFlags), io.env)
   if (oauthFlags.includes('oauthClientSecret'))

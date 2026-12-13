@@ -28,6 +28,7 @@ import {
   OAuthStorageError,
   type OAuthStorage,
 } from '../src/lib/oauthStorage.js'
+import { revokeGrant } from '../src/lib/upstreamAuth.js'
 import {
   startOAuthServer,
   type OAuthServerOptions,
@@ -822,6 +823,35 @@ test('a grant is refreshed by its own client: the one configured, the document, 
   const again = await grantClient(authServer, {}, deviceOnly.clientId, storage)
   await again.forget!()
   assert.equal((await storage.list('client')).length, 0)
+})
+
+test('a metadata document’s grant is refreshed and revoked as that client without reading the registrations kept', async (t) => {
+  const { as, authServer } = await setUp(t)
+  // A store whose registrations cannot be read just now.
+  const unreadable = {
+    list: () => Promise.reject(new Error('the store is not readable')),
+  } as unknown as OAuthStorage
+  const settings = { clientMetadataUrl: 'https://c.example/id' }
+  assert.deepEqual(
+    await grantClient(authServer, settings, 'https://c.example/id', unreadable),
+    { client: { clientId: 'https://c.example/id', authMethod: 'none' } },
+  )
+  await revokeGrant(
+    authServer,
+    {
+      clientId: 'https://c.example/id',
+      tokenType: 'Bearer',
+      accessToken: 'at',
+      refreshToken: 'rt',
+      issuedAt: Date.now(),
+    },
+    settings,
+    unreadable,
+  )
+  assert.deepEqual(
+    as.revocations.map((one) => one.token),
+    ['rt', 'at'],
+  )
 })
 
 test('status names the way the client got in: registered in advance, a metadata document, or registered here', () => {

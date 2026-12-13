@@ -162,12 +162,12 @@ test(
         return sent
       }
     }
-    // A call that is never answered holds the one process.
-    const holder = leave({
+    // A call answered after a while holds the one process.
+    const holder = post(`${base}/mcp`, {
       jsonrpc: '2.0',
       id: 1,
       method: 'tools/call',
-      params: { name: 'hang', arguments: {} },
+      params: { name: 'slow', arguments: {} },
     })
     for (let i = 0; i < 200 && startedIn(dir) < 1; i++) await delay(25)
     assert.equal(startedIn(dir), 1)
@@ -177,8 +177,9 @@ test(
     await left()
     // Room is freed: the next request is served by the process started for
     // it, and none was started for the one that left.
-    await delay(100)
-    await holder()
+    const held = await holder
+    assert.equal(held.status, 200)
+    assert.match(await held.text(), /pong/)
     const next = await post(`${base}/mcp`, initialize(3))
     assert.equal(next.status, 200)
     await next.text()

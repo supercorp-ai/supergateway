@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -135,13 +135,12 @@ test(
 )
 
 // Servers combined whose list is the same for every client: a tool's
-// server is found from the list an earlier request fetched, whoever sent it.
-// A server leaves a file per process it starts, so a list fetched again
-// shows as processes started for it.
+// server is found from the list an earlier request fetched, whoever sent
+// it. Each server writes down the methods it is asked.
 const counted = (dir: string) => ({
   command: process.execPath,
   args: ['tests/helpers/stubborn-peer.mjs'],
-  env: { CLEANUP_PIDS: dir },
+  env: { CLEANUP_PIDS: dir, METHODS: join(dir, 'methods.log') },
 })
 
 const modernRequest = (
@@ -176,13 +175,9 @@ const modernRequest = (
     }),
   })
 
-for (const [kind, expected] of [
-  // With `jwt`, servers neither kept nor shared are the same for every
-  // user: the call starts only its own server's process.
-  ['jwt', 1],
-  // Without it, one server kept: the call reuses its process.
-  ['kept', 0],
-] as const)
+// With `jwt`, servers neither kept nor shared are the same for every user;
+// without it, with one server kept, they are the same for every client.
+for (const kind of ['jwt', 'kept'] as const)
   test(
     `2026-07-28, servers combined (${kind}): a call's server is found from a list fetched before`,
     options,
@@ -203,10 +198,12 @@ for (const [kind, expected] of [
       } as SupergatewayServerConfig
       const { url } = await started(t, combined, as)
       const headers = as ? bearer(await as.mint({ sub: 'alice' })) : undefined
+      const asked = () =>
+        readFileSync(join(dir, 'methods.log'), 'utf8').trim().split('\n')
       const listed = await modernRequest(url, 1, 'tools/list', {}, headers)
       assert.equal(listed.status, 200, await listed.clone().text())
       assert.match(await listed.text(), /b_ping/)
-      const before = readdirSync(dir).length
+      const before = asked()
       const called = await modernRequest(
         url,
         2,
@@ -216,7 +213,8 @@ for (const [kind, expected] of [
       )
       assert.equal(called.status, 200)
       assert.match(await called.text(), /pong/)
-      assert.equal(readdirSync(dir).length - before, expected)
+      // The call alone, to its own server: no list fetched again.
+      assert.deepEqual(asked().slice(before.length), ['tools/call'])
     },
   )
 

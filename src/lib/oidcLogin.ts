@@ -92,6 +92,11 @@ export async function identityOf(
     clockSkew: number
     /** The claim naming the user, if not `sub`. */
     principalClaim?: string
+    /**
+     * The issuer's keys, as `jwt.jwksUrl` says, if it says: where the
+     * access tokens' keys are, so the ID token's too.
+     */
+    jwksUrl?: string
   },
 ): Promise<Identity> {
   const { server, client } = request
@@ -130,7 +135,7 @@ export async function identityOf(
       'failed',
       `${server.issuer} sent no ID token: it may not be an OpenID Connect provider`,
     )
-  const keys = await keysOf(server)
+  const keys = await keysOf(server, check.jwksUrl)
   const bare = server.issuer.replace(/\/$/, '')
   let payload: Awaited<ReturnType<typeof jwtVerify>>['payload']
   try {
@@ -180,12 +185,18 @@ export async function identityOf(
 }
 
 // The issuer's published keys, fetched for this sign-in: one is rare
-// enough not to keep them.
-async function keysOf(server: AuthServer) {
+// enough not to keep them. Configured, they are where `jwksUrl` says
+// (checked as OAuth's URLs are when the config was read), as for access
+// tokens; else where its metadata says.
+async function keysOf(server: AuthServer, jwksUrl: string | undefined) {
   try {
-    if (server.jwksUri === undefined)
-      throw new Error('its metadata names no jwks_uri')
-    const url = oauthUrl(server.jwksUri, 'jwks_uri', new URL(server.issuer))
+    let url: URL
+    if (jwksUrl !== undefined) url = new URL(jwksUrl)
+    else {
+      if (server.jwksUri === undefined)
+        throw new Error('its metadata names no jwks_uri')
+      url = oauthUrl(server.jwksUri, 'jwks_uri', new URL(server.issuer))
+    }
     const answer = await getJson(url, 'JWKS')
     if (answer.status !== 200 || !Array.isArray(answer.body?.keys))
       throw new Error(`${url.href} answered ${answer.status} without a key set`)

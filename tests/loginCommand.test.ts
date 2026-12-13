@@ -1107,12 +1107,13 @@ test('a server that cannot be asked has the logins kept for its URL removed, unr
   for (const one of [...mine, ...others])
     await setup.storage.write(one, grant, 0)
   const env = { SUPERGATEWAY_OAUTH_DIR: setup.tokens }
-  // Its query is not part of what it is (and its value is not said).
+  // Its query is not part of what it is (and is not said: a key there can
+  // go by any name).
   const out = run(['logout', `${url}?session=1`], { env })
   assert.equal(await out.code, EXIT.done, out.said())
   assert.equal(
     out.said(),
-    `Warning: The MCP server at ${origin} answered 503: try again later: the logins kept for ${url} are removed without being revoked\nLogged out of ${url}?session=redacted\n`,
+    `Warning: The MCP server at ${origin} answered 503: try again later: the logins kept for ${url} are removed without being revoked\nLogged out of ${url}?…\n`,
   )
   for (const one of mine)
     assert.equal(await setup.storage.read(one), undefined, one.kind)

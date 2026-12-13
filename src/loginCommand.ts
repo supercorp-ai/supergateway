@@ -39,7 +39,11 @@ import {
   signOut,
   UpstreamAuth,
 } from './lib/upstreamAuth.js'
-import { parseUpstreamUrl, redactUrl } from './lib/urlCredentials.js'
+import {
+  parseUpstreamUrl,
+  redactUrl,
+  signInName,
+} from './lib/urlCredentials.js'
 import { userId } from './lib/principal.js'
 import type { Logger } from './types.js'
 
@@ -385,7 +389,7 @@ export function targetOf(
       headers: {},
       oauth: {
         ...block,
-        server: redactUrl(url),
+        server: signInName(url),
         oauthDir: config?.gateway.oauthDir,
       },
     }

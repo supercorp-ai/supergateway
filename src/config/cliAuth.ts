@@ -1,5 +1,5 @@
 import type { Cli } from '../cli.js'
-import { redactUrl } from '../lib/urlCredentials.js'
+import { signInName } from '../lib/urlCredentials.js'
 import type { EntryOAuth } from './cliForEntry.js'
 import { checkSharing } from './configFile.js'
 import type { Fail } from './configTypes.js'
@@ -127,7 +127,7 @@ class CliAuthError extends Error {}
 // as the gateway starts; meanwhile it is named as given.
 const serverName = (url: string) => {
   try {
-    return redactUrl(new URL(url))
+    return signInName(new URL(url))
   } catch {
     return url
   }

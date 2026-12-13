@@ -73,6 +73,13 @@ export interface JwtSettings {
    *
    * Users' ids follow it: set once, before users sign in, as changing it
    * makes everyone sign in to their servers again.
+   *
+   * Name a claim the user can't change: `sub` (the default), Entra's `oid`
+   * or Okta's `uid` are stable. A claim users can edit themselves (Entra's
+   * `email`, which a user can set to any address) lets one user become
+   * another, by setting it to theirs.
+   *
+   * A name is printable ASCII, without spaces or dots (a top-level claim).
    */
   principalClaim?: string | PrincipalClaims
 }
@@ -299,11 +306,15 @@ function principalClaim(value: unknown, path: Path, fail: Fail) {
   }
 }
 
-// A top-level claim's name.
+// A top-level claim's name: printable ASCII with no space or dot, so that
+// it is safe wherever it is said (a refusal's challenge header, a log).
 function claimName(value: unknown, path: Path, fail: Fail) {
   const name = nonEmpty(value, path, fail)
-  if (name !== name.trim() || name.includes('.'))
-    fail(path, 'Expected the name of a top-level claim, such as "oid"')
+  if (!/^[!-\-/-~]+$/.test(name))
+    fail(
+      path,
+      'Expected the name of a top-level claim, such as "oid": printable ASCII, without spaces or dots',
+    )
 }
 
 // One value or a non-empty list of them, each checked where it is.

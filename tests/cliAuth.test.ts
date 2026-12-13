@@ -393,7 +393,8 @@ test('a URL that cannot be read is named as given, and refused as the gateway st
   const auth = read(['--streamableHttp', 'not a url', '--oauth'])
   assert.ok(!('error' in auth))
   assert.equal(auth.oauth!.server, 'not a url')
-  // With its user name and password left out of its name.
+  // With its user name and password left out of its name, and its query:
+  // a key there can go by any name.
   const named = read([
     '--streamableHttp',
     'https://me:pw@mcp.example/mcp?token=x',
@@ -402,8 +403,15 @@ test('a URL that cannot be read is named as given, and refused as the gateway st
   assert.ok(!('error' in named))
   assert.equal(
     named.oauth!.server,
-    'https://redacted:redacted@mcp.example/mcp?token=redacted',
+    'https://redacted:redacted@mcp.example/mcp?…',
   )
+  const plain = read([
+    '--streamableHttp',
+    'https://mcp.example/mcp#top',
+    '--oauth',
+  ])
+  assert.ok(!('error' in plain))
+  assert.equal(plain.oauth!.server, 'https://mcp.example/mcp#top')
 })
 
 test('the command line warns that --oauthClientSecret is in the process list; a file or the environment is not', async () => {

@@ -737,8 +737,8 @@ test('a partition that needs no env of its own uses a process started up front; 
   // Leased (sequential): the same.
   const leased = poolOf({ min: 1, max: 2 }, false)
   leased.pool.prestart()
-  const theirs = (await leased.pool.reserve()).bind('h', hooked)
-  assert.equal(theirs.fresh, true)
+  const hooks = (await leased.pool.reserve()).bind('h', hooked)
+  assert.equal(hooks.fresh, true)
   assert.deepEqual(leased.spawned[1].env, { WHO: 'x' })
   const mine = (await leased.pool.reserve()).bind('h', user)
   assert.equal(mine.fresh, false)

@@ -355,7 +355,7 @@ test('--oauthLoginMethod browser or print is used over the method the file sets'
   assert.ok(await grantOf(setup))
 })
 
-test('--oauthLoginMethod auto means what it does on the gateway: a browser, the address said too, with no terminal and over the method the file sets', async (t) => {
+test('unset, the method is a browser, the address said too, with no terminal; --oauthLoginMethod browser is that over the method the file sets', async (t) => {
   for (const loginMethod of [undefined, 'device', 'paste']) {
     const setup = await setUp(t)
     writeFileSync(
@@ -376,8 +376,7 @@ test('--oauthLoginMethod auto means what it does on the gateway: a browser, the 
       'remote',
       '--config',
       setup.config,
-      '--oauthLoginMethod',
-      'auto',
+      ...(loginMethod ? ['--oauthLoginMethod', 'browser'] : []),
     ])
     assert.equal(await one.code, EXIT.done, one.said())
     assert.equal(one.opened.length, 1, String(loginMethod))
@@ -409,9 +408,10 @@ test('a login that needs an address pasted back, with no terminal, exits 3 havin
         },
       }),
     )
-    // So is a browser, by auto, sent back to another machine.
-    const auto = 'redirectUrl' in oauth ? [['--oauthLoginMethod', 'auto']] : []
-    for (const flags of [[], ...auto]) {
+    // So is a browser, asked for, sent back to another machine.
+    const browser =
+      'redirectUrl' in oauth ? [['--oauthLoginMethod', 'browser']] : []
+    for (const flags of [[], ...browser]) {
       const one = run(['login', 'remote', '--config', setup.config, ...flags])
       assert.equal(await one.code, EXIT.needsTerminal, JSON.stringify(oauth))
       assert.match(
@@ -750,9 +750,15 @@ test('what the command line gets wrong is said with how to use it', async (t) =>
       ['logout', 'a', '--oauthLoginMethod', 'paste'],
       '--oauthLoginMethod is for oauth login',
     ],
+    // 4.5.0 release candidates' "auto" (now the default, unset) and
+    // "hosted" (the connect page's own) are not taken.
+    [
+      ['login', 'a', '--oauthLoginMethod', 'auto'],
+      '--oauthLoginMethod takes browser, paste, print or device',
+    ],
     [
       ['login', 'a', '--oauthLoginMethod', 'hosted'],
-      '--oauthLoginMethod takes auto, browser, paste, print or device',
+      '--oauthLoginMethod takes browser, paste, print or device',
     ],
     [['login', 'a', '--noBrowser'], 'Unknown option --noBrowser'],
     [['login', 'a', '--deviceCode'], 'Unknown option --deviceCode'],

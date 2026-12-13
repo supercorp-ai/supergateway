@@ -57,10 +57,9 @@ import type { Logger } from './types.js'
  * authorization server refused (the user, or the request); 75 the server
  * could not be reached or answer, so try again later; 1 anything else.
  */
-// The ways `oauth login --oauthLoginMethod` signs in: `hosted` is the gateway's
-// connect page. `auto` is the gateway's default, and means here what it
-// does there: a browser, the address printed either way.
-const LOGIN_METHODS = ['auto', 'browser', 'paste', 'print', 'device']
+// The ways `oauth login --oauthLoginMethod` signs in. Unset, it is a
+// browser, the address printed either way, as on the gateway.
+const LOGIN_METHODS = ['browser', 'paste', 'print', 'device']
 
 export const EXIT = {
   done: 0,
@@ -100,13 +99,12 @@ Logins are kept where the gateway keeps them: the file's "oauthDir", else
 SUPERGATEWAY_OAUTH_DIR, else a directory in your user config.
 
   --oauthLoginMethod
-                login: how to sign in, as the gateway's flag says: auto
-                (as there, a browser), browser, paste (open nothing: print
-                the address, and read back the one the browser ends at;
-                needs a terminal), print (open nothing, and wait for the
-                browser to come back) or device (a code entered on the
-                server's own page). Unless given, as the file says, else
-                browser
+                login: how to sign in, as the gateway's flag says: browser,
+                paste (open nothing: print the address, and read back the
+                one the browser ends at; needs a terminal), print (open
+                nothing, and wait for the browser to come back) or device
+                (a code entered on the server's own page). Unless given, as
+                the file says, else browser
   --prune       logout: remove the logins of every server not in the file
   --user        logout: remove one user's logins, kept for a server that
                 signs in each user, and their links on the connect page:
@@ -182,7 +180,7 @@ export async function runLoginCommand(
       : logoutOnly.length
         ? `--${logoutOnly[0]} is for oauth logout`
         : method !== undefined && !LOGIN_METHODS.includes(method)
-          ? '--oauthLoginMethod takes auto, browser, paste, print or device'
+          ? '--oauthLoginMethod takes browser, paste, print or device'
           : oauthFlags.length && parsed.config !== undefined
             ? `--${oauthFlags[0]} is for a URL signed in to without --config: set "oauth" in the file instead`
             : oauthFlags.length && someone
@@ -470,15 +468,11 @@ function methodOf(
   parsed: Record<string, unknown>,
   oauth: EntryOAuth,
 ): LoginMethod {
-  if (parsed.oauthLoginMethod === 'auto') return 'browser'
-  if (parsed.oauthLoginMethod !== undefined)
-    return parsed.oauthLoginMethod as LoginMethod
-  const configured = oauth.settings.loginMethod
-  return configured === 'device' ||
-    configured === 'paste' ||
-    configured === 'print'
-    ? configured
-    : 'browser'
+  return (
+    (parsed.oauthLoginMethod as LoginMethod | undefined) ??
+    oauth.settings.loginMethod ??
+    'browser'
+  )
 }
 
 // Whether the login can only be completed by pasting an address back: no

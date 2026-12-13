@@ -526,9 +526,10 @@ jobs:
   # build must work with each, as bridge and gateway, exactly as the latest
   # release does. 4.0.0's own tests run too; 2.x and 3.x published none.
   #
-  # A pull request that touches src/ or package*.json runs these too (11
+  # A pull request that touches src/ or package*.json runs these too (12
   # Linux jobs, about ten minutes), and needs them to pass: they are what
-  # catches a change existing clients would see, before it is merged.
+  # catches a change existing clients would see, before it is merged. That
+  # includes the current stable, 4.4.0, against this build.
   versions:
     needs: changes
     if: needs.changes.outputs.source == 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
@@ -538,9 +539,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 4.4.0 runs once in the Linux Node 24 package job below. It uses
-        # the same fresh npx install as the package checks.
-        release: ['2.8.3', '3.4.3', '4.0.0', '4.1.0', '4.2.0', '4.2.1', '4.2.2', '4.2.3', '4.2.4', '4.3.0', '4.3.1']
+        # The Linux Node 24 package job below also runs 4.4.0 beside the
+        # candidate as a fresh npx install resolves it, which this build's
+        # lockfile does not show.
+        release: ['2.8.3', '3.4.3', '4.0.0', '4.1.0', '4.2.0', '4.2.1', '4.2.2', '4.2.3', '4.2.4', '4.3.0', '4.3.1', '4.4.0']
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

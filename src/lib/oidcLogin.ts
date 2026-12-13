@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from 'jose'
 import { sameIssuer, type AuthServer } from './oauthDiscovery.js'
-import { getJson, oauthUrl } from './oauthHttp.js'
+import { getJson, oauthUrl, printable } from './oauthHttp.js'
 import { requestTokens, type OAuthClientInfo } from './oauthTokens.js'
 import { userId } from './principal.js'
 
@@ -100,18 +100,21 @@ export async function identityOf(
   },
 ): Promise<Identity> {
   const { server, client } = request
+  // What the issuer sent is logged: shown as `printable`, and only so much.
   const error = params.get('error')
-  if (error !== null)
+  if (error !== null) {
+    const description = params.get('error_description')
     throw new IdentityError(
       error === 'access_denied' ? 'denied' : 'failed',
-      `${server.issuer} did not sign the user in (${error.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 100)})`,
+      `${server.issuer} did not sign the user in (${printable(error).slice(0, 100)}${description === null ? '' : `: ${printable(description).slice(0, 200)}`})`,
     )
+  }
   // RFC 9207: an answer from another server (a mix-up) is refused.
   const iss = params.get('iss')
   if (iss !== null ? !sameIssuer(iss, server.issuer) : server.sendsIssuer)
     throw new IdentityError(
       'failed',
-      `The sign-in came back from ${iss === null ? 'an unnamed server' : 'another server'}, not ${server.issuer}`,
+      `The sign-in came back from ${iss === null ? 'an unnamed server' : printable(iss).slice(0, 200)}, not ${server.issuer}`,
     )
   const code = params.get('code')
   if (!code)

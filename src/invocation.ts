@@ -175,18 +175,17 @@ function withoutConfig(
  * every other prints as it always has.
  */
 function jwtProblem(served: Served[]): { problem?: string } {
-  for (const { name, argv } of served) {
-    const read = inboundJwtOf(argv)
-    if ('error' in read)
-      return {
-        // Named as a start's log line names it, among several.
-        problem:
-          served.length > 1
-            ? `Error: ${name}: ${read.error.slice('Error: '.length)}`
-            : read.error,
-      }
+  const reads = served.map(({ argv }) => inboundJwtOf(argv))
+  const failed = reads.findIndex((read) => 'error' in read)
+  if (failed === -1) return {}
+  const { error } = reads[failed] as { error: string }
+  return {
+    // Named as a start's log line names it, among several.
+    problem:
+      served.length > 1
+        ? `Error: ${served[failed].name}: ${error.slice('Error: '.length)}`
+        : error,
   }
-  return {}
 }
 
 // Whether any of a config's entries has a `jwt`, its own or the top level's.

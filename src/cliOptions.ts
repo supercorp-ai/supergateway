@@ -154,7 +154,7 @@ export const cli = (args: string[]) =>
     .option('config', {
       type: 'string',
       description:
-        'Read servers and settings from a JSON or JSONC file. It uses "mcpServers" like Claude Desktop, so one of those files works as-is. Gateway-wide flags (--port, --host, --logLevel, --logFormat, --exitWithProcess, --healthEndpoint, --apiKey, --apiKeyFile, --oauthDir) override it.',
+        'Read servers and settings from a JSON or JSONC file. It uses "mcpServers" like Claude Desktop, so one of those files works as-is. Gateway-wide flags (--port, --host, --logLevel, --logFormat, --exitWithProcess, --healthEndpoint, --apiKey, --apiKeyFile) override it.',
     })
     .option('printConfig', {
       type: 'boolean',
@@ -177,7 +177,7 @@ export const cli = (args: string[]) =>
     .option('oauth', {
       type: 'boolean',
       description:
-        '(SSE→stdio, Streamable HTTP→stdio) Sign in to the remote server with OAuth when it answers 401, and keep the login in --oauthDir. Any --oauth<Field> flag turns it on. Not --oauth2Bearer, which sends a fixed token',
+        '(SSE→stdio, Streamable HTTP→stdio) Sign in to the remote server with OAuth when it answers 401, and keep the login in SUPERGATEWAY_OAUTH_DIR, else a directory in your user config. Any --oauth<Field> flag turns it on. Not --oauth2Bearer, which sends a fixed token',
     })
     .option('oauthClientId', {
       type: 'string',
@@ -203,20 +203,10 @@ export const cli = (args: string[]) =>
       type: 'string',
       description: 'OAuth: the scopes to ask for, separated by spaces',
     })
-    .option('oauthResource', {
-      type: 'string',
-      description:
-        "OAuth: the resource to ask tokens for, if not the server's own; false to name none (Microsoft Entra)",
-    })
     .option('oauthCallbackPort', {
       type: 'number',
       description:
         'OAuth: the port of the default redirect URI; any free one unless set',
-    })
-    .option('oauthDir', {
-      type: 'string',
-      description:
-        'Where OAuth logins are kept: SUPERGATEWAY_OAUTH_DIR unless set, else a directory in your user config. Also beside --config',
     })
     .option('jwtIssuer', {
       type: 'string',

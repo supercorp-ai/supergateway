@@ -1,7 +1,7 @@
 {{- $claim := include "supergateway.tokenClaim" . }}
 {{- if $claim }}
-{{- $storage := .Values.tokenStorage }}
-{{- $class := $storage.storageClassName | default "" }}
+{{- $storage := .Values.persistence }}
+{{- $class := $storage.storageClass | default "" }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

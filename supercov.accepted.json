@@ -986,7 +986,7 @@
   {
     "id": "src/loginCommand.ts:258:7-258:30:ConditionalExpression:true",
     "anchor": "79fb0de222b6b966",
-    "reason": "The usage check before it already refuses --all without --user or --principal, so the principal is always set where this is read."
+    "reason": "The usage check before it already refuses --all without --user, so the principal is always set where this is read."
   },
   {
     "id": "src/loginCommand.ts:267:63-267:65:ArrayDeclaration:[\"Stryker was here\"]",

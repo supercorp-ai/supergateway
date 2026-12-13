@@ -4,6 +4,7 @@ import {
   OAuthHttpError,
   OAuthRedirectError,
   oauthUrl,
+  printable,
   type OAuthRequestOptions,
 } from './oauthHttp.js'
 
@@ -127,7 +128,11 @@ export async function discover(
       throw new OAuthDiscoveryError(
         `No authorization server metadata at ${url.href} (it answered ${found.status})`,
       )
-    const authServer = describe(found.body, String(found.body.issuer), url)
+    const authServer = describe(
+      found.body,
+      printable(String(found.body.issuer)),
+      url,
+    )
     if (pins && !pins.some((pin) => sameIssuer(authServer.issuer, pin)))
       throw mismatch('issuer', pins.join(' or '), authServer.issuer, url)
     return {
@@ -261,7 +266,9 @@ async function resourceMetadata(
         : withoutFragment(server)
     if (!covers(body.resource, expected))
       throw mismatch('resource', expected, body.resource, url)
-    const servers = strings(body.authorization_servers)
+    // Issuers are shown in what is said of them: never with what could
+    // rewrite the terminal. Metadata must then name the one shown.
+    const servers = strings(body.authorization_servers)?.map(printable)
     if (!servers?.length)
       throw new OAuthDiscoveryError(
         `The resource metadata at ${url.href} names no authorization server`,
@@ -492,5 +499,5 @@ const strings = (value: unknown) =>
 
 const mismatch = (what: string, expected: string, found: string, at: URL) =>
   new OAuthDiscoveryError(
-    `The metadata at ${at.href} is for the ${what} ${found}, not ${expected}; it is not used`,
+    `The metadata at ${at.href} is for the ${what} ${printable(found)}, not ${expected}; it is not used`,
   )

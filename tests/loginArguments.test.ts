@@ -22,18 +22,16 @@ test('after oauth, login or logout is the command only first, and with nothing a
     ['login', 'myname', '--config', 'c.json'],
     ['login', 'https://r.example/mcp', '--config', 'f.json'],
     ['login', 'x', '--config', 'f'],
-    ['login', 'x', '--oauthLoginMethod', 'paste', '--oauthDir', 'd'],
-    ['login', 'x', '--oauth-login-method=device', '--oauth-dir=d'],
+    ['login', 'x', '--oauthLoginMethod', 'paste'],
+    ['login', 'x', '--oauth-login-method=device'],
     ['logout', '--prune', '--config', 'f'],
     ['login', '-h'],
     ['login', '--help'],
     ['logout', '-h'],
-    ['logout', '--prune', '--config=f', '--oauthDir', 'd'],
+    ['logout', '--prune', '--config=f'],
     // One user's logins, of a server or of every one.
     ['logout', 'x', '--user', 'https://idp.example', 'alice'],
     ['logout', '--all', '--user', 'https://idp.example', 'alice'],
-    ['logout', '--all', '--principal', 'user:00', '--oauthDir', 'd'],
-    ['logout', 'x', '--principal=user:00', '--config', 'f'],
     ['logout', '--all'],
     // A URL's login takes the gateway's --oauth flags, numbers too.
     ['login', 'https://r.example/mcp', '--oauthCallbackPort', '8765'],
@@ -50,15 +48,23 @@ test('after oauth, login or logout is the command only first, and with nothing a
     ['logout'],
     ['login', '--config', 'c.json'],
     ['login', '--config=c.json'],
-    ['logout', '--config', 'c.json', '--oauthDir', 'd'],
+    ['logout', '--config', 'c.json'],
     ['login', '--oauthLoginMethod', 'paste'],
     // Not login's: unknown options, so the gateway's command line.
     ['login', 'x', '--noBrowser'],
     ['login', 'x', '--deviceCode'],
     ['login', 'x', '--oauthTokenUrl', 'https://as.example/token'],
-    // The old name of --oauthDir, unknown as any other.
+    // An old name of the directory, unknown as any other.
     ['login', 'x', '--tokenDir', 'd'],
     ['logout', '--prune', '--config', 'f', '--token-dir=d'],
+    // Not flags: SUPERGATEWAY_OAUTH_DIR or the file's "oauthDir" says
+    // where logins are kept, and --user names a user.
+    ['login', 'x', '--oauthDir', 'd'],
+    ['login', 'x', '--oauth-dir=d'],
+    ['logout', '--prune', '--config', 'f', '--oauthDir', 'd'],
+    ['logout', '--all', '--principal', 'user:00'],
+    ['logout', 'x', '--principal=user:00', '--config', 'f'],
+    ['login', 'https://r.example/mcp', '--oauthResource', 'false'],
     // --prune is logout's; so is --all.
     ['login', '--prune', '--config', 'c.json'],
     ['login', '--all', '--user', 'https://idp.example', 'alice'],
@@ -92,7 +98,7 @@ test('after oauth, login or logout is the command only first, and with nothing a
 test('oauth first is the command: login or logout as they take it, or nothing but words, or -h; anything else is the gateway’s command line', () => {
   const command = [
     ['oauth', 'login', 'remote'],
-    ['oauth', 'logout', '--prune', '--config', 'f', '--oauthDir', 'd'],
+    ['oauth', 'logout', '--prune', '--config', 'f'],
     ['oauth', 'login', '-h'],
     // Only words: the gateway's command line could only fail (no server).
     ['oauth'],
@@ -118,6 +124,8 @@ test('oauth first is the command: login or logout as they take it, or nothing bu
     // An option login does not take, or nothing named with one.
     ['oauth', 'login', 'x', '--port', '0'],
     ['oauth', 'login', 'x', '--tokenDir', 'd'],
+    ['oauth', 'login', 'x', '--oauthDir', 'd'],
+    ['oauth', 'logout', 'x', '--principal', 'user:00'],
     ['oauth', 'login', '--config', 'f'],
     ['oauth', 'status', '--config', 'f'],
     ['oauth', '--stdio', 'node x.js'],

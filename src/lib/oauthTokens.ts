@@ -3,6 +3,7 @@ import type { AuthServer } from './oauthDiscovery.js'
 import {
   oauthUrl,
   postForm,
+  printable,
   type OAuthRequestOptions,
   type OAuthResponse,
 } from './oauthHttp.js'
@@ -303,7 +304,7 @@ export async function startDeviceLogin(
   // Both are shown to the user, in a terminal or by a program that opens
   // the page: a code that could rewrite the terminal, or a page that is no
   // web address, is not shown.
-  if (/[\x00-\x1f\x7f]/.test(userCode))
+  if (printable(userCode) !== userCode)
     throw new OAuthTokenError(
       'rejected',
       `The device login answer from ${server.issuer} has a user_code with control characters`,
@@ -427,7 +428,7 @@ function tokenSet(answer: OAuthResponse): TokenSet {
   if (type.toLowerCase() !== 'bearer')
     throw new OAuthTokenError(
       'rejected',
-      `The token endpoint at ${answer.url.origin} granted a ${type} token; only Bearer tokens are supported`,
+      `The token endpoint at ${answer.url.origin} granted a ${printable(type)} token; only Bearer tokens are supported`,
     )
   const lifetime = seconds(body.expires_in)
   const refreshLifetime = seconds(body.refresh_token_expires_in)
@@ -461,9 +462,11 @@ function failIfError(answer: OAuthResponse, what: string) {
   if (code === undefined && answer.status < 300) return
   const description =
     typeof body.error_description === 'string'
-      ? `: ${body.error_description.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 200)}`
+      ? `: ${printable(body.error_description).slice(0, 200)}`
       : ''
-  const said = code ? `${code}${description}` : `status ${answer.status}`
+  const said = code
+    ? `${printable(code)}${description}`
+    : `status ${answer.status}`
   const message = `The ${what} at ${answer.url.origin} was refused (${said})`
   throw new OAuthTokenError(failureOf(code, answer.status), message, code, {
     status: answer.status,

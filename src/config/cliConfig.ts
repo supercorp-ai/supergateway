@@ -24,7 +24,6 @@ export const GATEWAY_FLAGS = [
   'healthEndpoint',
   'apiKey',
   'apiKeyFile',
-  'oauthDir',
 ] as const
 
 const CONFIG_FLAGS = ['config', 'printConfig', 'checkConfig']
@@ -46,14 +45,14 @@ export function entryFlagBesideConfig(given: Set<string>) {
 // Settings are read, and so printed, in the order listed here.
 type FromCli<T> = { [K in keyof T]-?: (argv: Cli) => T[K] }
 
-const GATEWAY_FROM_CLI: FromCli<GatewaySettings> = {
+// `oauthDir` is a file's only: SUPERGATEWAY_OAUTH_DIR serves a command line.
+const GATEWAY_FROM_CLI: FromCli<Omit<GatewaySettings, 'oauthDir'>> = {
   port: (argv) => argv.port,
   host: (argv) => argv.host,
   logLevel: (argv) => argv.logLevel as GatewaySettings['logLevel'],
   logFormat: (argv) => argv.logFormat as GatewaySettings['logFormat'],
   exitWithProcess: (argv) => argv.exitWithProcess,
   healthEndpoint: (argv) => (argv.healthEndpoint as unknown[]).map(String),
-  oauthDir: (argv) => argv.oauthDir,
 }
 
 // `--healthEndpoint` is the gateway's own, so it is read above.

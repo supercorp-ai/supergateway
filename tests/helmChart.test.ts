@@ -489,7 +489,7 @@ test(
       minimal(
         {},
         {
-          tokenStorage: { enabled: true, storageClassName: 'fast' },
+          persistence: { enabled: true, storageClass: 'fast' },
           strategy: { type: 'Recreate' },
         },
       ),
@@ -523,7 +523,7 @@ test(
       minimal(
         {},
         {
-          tokenStorage: {
+          persistence: {
             enabled: true,
             existingClaim: 'kept',
             mountPath: '/data/',
@@ -547,7 +547,7 @@ test(
     ])
     const nfs = { server: 'nfs.example.com', path: '/exports/gw' }
     const shared = render(
-      minimal({}, { tokenStorage: { enabled: true, volume: { nfs } } }),
+      minimal({}, { persistence: { enabled: true, volume: { nfs } } }),
     )
     assert.deepEqual(
       one(shared, 'Deployment').spec.template.spec.volumes.find(
@@ -565,9 +565,9 @@ test(
         minimal(
           {},
           {
-            tokenStorage: {
+            persistence: {
               enabled: true,
-              storageClassName: '-',
+              storageClass: '-',
               accessModes: ['ReadWriteMany'],
               size: '1Gi',
             },
@@ -586,7 +586,7 @@ test(
         minimal(
           {},
           {
-            tokenStorage: {
+            persistence: {
               enabled: true,
               existingClaim: 'kept',
               volume: { nfs },
@@ -594,7 +594,7 @@ test(
           },
         ),
       ),
-      /Set tokenStorage.existingClaim or tokenStorage.volume, not both/,
+      /Set persistence.existingClaim or persistence.volume, not both/,
     )
     // Tokens are rewritten as they refresh: never a Secret.
     assert.match(
@@ -602,14 +602,14 @@ test(
         minimal(
           {},
           {
-            tokenStorage: {
+            persistence: {
               enabled: true,
               volume: { secret: { secretName: 'tokens' } },
             },
           },
         ),
       ),
-      /tokenStorage/,
+      /persistence/,
     )
   },
 )
@@ -618,6 +618,15 @@ test('a misspelt value is refused', { skip: !ENABLED }, () => {
   assert.match(refused(minimal({}, { replicas: 2 })), /replicas/)
   assert.match(refused(minimal({}, { image: { varient: 'uvx' } })), /varient/)
   assert.match(refused(minimal({}, { apiKey: { key: ['k'] } })), /key/)
+  // The volume's values are Helm's usual `persistence`, by their usual names.
+  assert.match(
+    refused(minimal({}, { tokenStorage: { enabled: true } })),
+    /tokenStorage/,
+  )
+  assert.match(
+    refused(minimal({}, { persistence: { storageClassName: 'fast' } })),
+    /storageClassName/,
+  )
 })
 
 test('the chart passes helm lint', { skip: !ENABLED }, () => {

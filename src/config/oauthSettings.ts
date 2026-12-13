@@ -146,6 +146,11 @@ const RESERVED_PARAMS = new Set([
   'request_uri',
 ])
 
+// The blocks read from a config file's entries, as against the top level
+// (which can't hold a secret) and the command line (which can't name an
+// issuer): a file that gives a client secret or key names where it goes.
+const entryBlocks = new WeakSet<OAuthBlock>()
+
 /**
  * Reads an `oauth` value. Unknown fields are warned about (with the name
  * meant, where another client's is recognised); everything else wrong is a
@@ -190,7 +195,11 @@ export function readOAuth(
       problems.push(
         `${at('authorizationParams')} cannot set ${name}; supergateway sets it`,
       )
-  return { settings: s, problems }
+  const block = { settings: s, problems }
+  // A file's entry is under "mcpServers"; the top level and the command
+  // line read `oauth` itself.
+  if (path.length > 1) entryBlocks.add(block)
+  return block
 }
 
 /**
@@ -218,7 +227,7 @@ export function mergeOAuth(
       ...defaults.problems,
       ...misplaced,
       ...own.problems,
-      ...conflicts(settings),
+      ...conflicts(settings, entryBlocks.has(own)),
     ],
   }
 }
@@ -226,8 +235,11 @@ export function mergeOAuth(
 /**
  * What the settings ask for together that cannot be done, once the top
  * level's and the entry's are one: a login for the entry reports it.
+ * `inFile`: they are a config file entry's, which names the server its
+ * secret or key goes to. The command line can't; its login checks the
+ * server against the one signed in to before instead (UpstreamAuth).
  */
-export function conflicts(s: OAuthSettings): string[] {
+export function conflicts(s: OAuthSettings, inFile = false): string[] {
   const problems: string[] = []
   const secret =
     s.clientSecret !== undefined || s.clientSecretFile !== undefined
@@ -279,6 +291,18 @@ export function conflicts(s: OAuthSettings): string[] {
     )
   if (s.tokenUrl !== undefined && [s.issuer ?? []].flat().length > 1)
     problems.push('With tokenUrl, issuer names the one server: give one')
+  // Unpinned, a secret or key would go to whatever server the resource
+  // names. A client that is its own account says so below.
+  if (
+    inFile &&
+    (key || secret) &&
+    s.issuer === undefined &&
+    s.tokenUrl === undefined &&
+    s.grant !== 'client_credentials'
+  )
+    problems.push(
+      'A client secret or private key needs issuer or tokenUrl, so it goes only to the server meant',
+    )
   if (s.grant === 'client_credentials') {
     // Unpinned, the secret would go to whatever server the resource names.
     if (s.issuer === undefined && s.tokenUrl === undefined)

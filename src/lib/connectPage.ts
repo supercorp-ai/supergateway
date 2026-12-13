@@ -51,8 +51,10 @@ import { CONNECT_PATH } from './serve.js'
  * - each sign-in sends its own state, nonce (OpenID Connect) and PKCE, and
  *   each answer is taken only for the state it was sent with, once, and
  *   only from the browser that started it (a cookie, HttpOnly, SameSite=Lax,
- *   Secure off loopback, scoped to the page's path, renewed once the user
- *   is proven);
+ *   renewed once the user is proven; at an https `baseUrl` a `__Host-`
+ *   one, Secure, for the whole origin, so no other host can set or
+ *   overwrite it; at an http one, scoped to the page's path); a sign-in is
+ *   ended only from that browser, never by whoever has its state;
  * - the pages repeat nothing from a request, are never cached, framed or
  *   given a Referer, and load nothing (CSP `default-src 'none'`);
  * - links and sign-ins under way are bounded, per user and in all.
@@ -105,7 +107,12 @@ export class ConnectPage {
     baseUrl: string
     jwt: Pick<
       InboundJwt,
-      'issuers' | 'oidc' | 'algorithms' | 'clockSkew' | 'principalClaims'
+      | 'issuers'
+      | 'jwksUrl'
+      | 'oidc'
+      | 'algorithms'
+      | 'clockSkew'
+      | 'principalClaims'
     >
     oauthDir?: string
     start: ConnectSite['start']
@@ -124,6 +131,7 @@ export class ConnectPage {
       algorithms: jwt.algorithms,
       clockSkew: jwt.clockSkew,
       ...(jwt.principalClaims && { principalClaims: jwt.principalClaims }),
+      jwksUrl: jwt.jwksUrl,
       dir,
       storage,
       start,
@@ -403,7 +411,7 @@ export class ConnectPage {
     flows.set(flow, { expiresAt, generation: 1 })
     // This browser signed in as someone else last time: the issuer is
     // asked to let the user choose, once.
-    const choose = chosenOther(req)
+    const choose = chosenOther(req, site)
     redirect(res, identityUrl(request, choose), [
       cookie(site, flow, secret, this.limits),
       ...(choose ? [otherCleared(site)] : []),
@@ -444,10 +452,10 @@ export class ConnectPage {
     if (!flow?.value.proving) return void page(res, 400, { lines: [NOT_THIS] })
     const { site, value, generation } = flow
     if (await this.refused(req, res, site)) return
-    if (!fromBrowser(req, state, value.cookie)) {
-      await this.end(flow)
+    // Left as it is: whoever has the state alone (from a log, a history)
+    // must not end the sign-in of the browser that has the cookie.
+    if (!fromBrowser(req, site, state, value.cookie))
       return void page(res, 400, { lines: [OTHER_BROWSER] })
-    }
     // Each state is answered once, in whichever process it reaches first.
     const proving = value.proving!
     const taken = { ...value, proving: undefined }
@@ -630,10 +638,14 @@ export class ConnectPage {
     // (browsers send cookies oldest first).
     let flow: Found<SigninValue> | undefined
     const newest = [...browserFlows(req)].slice(-this.limits.flowsPerUser)
-    for (const [id, value] of newest) {
+    for (const [name, value] of newest) {
+      const id = name.slice(name.indexOf(COOKIE_PREFIX) + COOKIE_PREFIX.length)
       const one = await this.lookUp<SigninValue>('signin', id)
       if (
         one?.value.upstream?.state === state &&
+        // Under the name its site's cookies have: an https one's only as a
+        // `__Host-` cookie, which no other host could have set.
+        name === flowCookie(one.site, id) &&
         sameCookie(value, one.value.cookie)
       ) {
         flow = one
@@ -1012,6 +1024,8 @@ interface ConnectSite {
   base: string
   /** The issuers the server's `jwt` takes, as configured. */
   issuers: string[]
+  /** Their keys, if `jwt.jwksUrl` says where: ID tokens are checked by them. */
+  jwksUrl?: string
   /** The gateway's own client at the issuer, if registered in advance. */
   oidc?: OidcSettings
   /** As the server's `jwt` checks access tokens: ID tokens are too. */
@@ -1387,23 +1401,47 @@ function fromPage(req: IncomingMessage, base: string) {
 
 const COOKIE_PREFIX = 'sg-connect-'
 
-// The sign-ins a request's cookies name, in the order sent, with the value
-// each holds.
+// At an https `baseUrl`, the cookies' names start with `__Host-`: a
+// browser takes such a cookie only Secure, for the whole origin (`Path=/`)
+// and with no `Domain`, so no other host under the same name (a sibling
+// subdomain, an http page) can set or overwrite one (RFC 6265bis §4.1.3.2).
+const HOST_PREFIX = '__Host-'
+
+const secure = (site: ConnectSite) => new URL(site.base).protocol === 'https:'
+
+// A cookie's name at the site.
+const cookieName = (site: ConnectSite, name: string) =>
+  secure(site) ? `${HOST_PREFIX}${name}` : name
+
+// The cookie of sign-in `flow` at the site.
+const flowCookie = (site: ConnectSite, flow: string) =>
+  cookieName(site, `${COOKIE_PREFIX}${flow}`)
+
+// The sign-in cookies a request carries, by name (either kind of site's),
+// in the order sent, with the value each holds.
 function browserFlows(req: IncomingMessage) {
   const flows = new Map<string, string>()
   ;(req.headers.cookie ?? '').split(';').forEach((part) => {
     const at = part.indexOf('=')
     const name = part.slice(0, at).trim()
-    if (name.startsWith(COOKIE_PREFIX))
-      flows.set(name.slice(COOKIE_PREFIX.length), part.slice(at + 1).trim())
+    if (
+      name.startsWith(COOKIE_PREFIX) ||
+      name.startsWith(`${HOST_PREFIX}${COOKIE_PREFIX}`)
+    )
+      flows.set(name, part.slice(at + 1).trim())
   })
   return flows
 }
 
 // Whether the request carries the cookie of the browser that started
 // sign-in `flow`.
-const fromBrowser = (req: IncomingMessage, flow: string, hash: string) => {
-  const value = browserFlows(req).get(flow)
+const fromBrowser = (
+  req: IncomingMessage,
+  site: ConnectSite,
+  flow: string,
+  hash: string,
+) => {
+  const value = browserFlows(req).get(flowCookie(site, flow))
   return value !== undefined && sameCookie(value, hash)
 }
 
@@ -1416,13 +1454,15 @@ function lostRace(error: unknown) {
 const sameCookie = (value: string, hash: string) =>
   timingSafeEqual(digest(value), Buffer.from(hash, 'hex'))
 
-const cookieAttributes = (site: ConnectSite) => [
-  // The page's path as a browser has it, dot segments resolved.
-  `Path=${new URL(`${site.base}${CONNECT_PATH}`).pathname}`,
-  'HttpOnly',
-  'SameSite=Lax',
-  ...(new URL(site.base).protocol === 'https:' ? ['Secure'] : []),
-]
+const cookieAttributes = (site: ConnectSite) =>
+  secure(site)
+    ? ['Path=/', 'HttpOnly', 'SameSite=Lax', 'Secure']
+    : [
+        // The page's path as a browser has it, dot segments resolved.
+        `Path=${new URL(`${site.base}${CONNECT_PATH}`).pathname}`,
+        'HttpOnly',
+        'SameSite=Lax',
+      ]
 
 function cookie(
   site: ConnectSite,
@@ -1432,7 +1472,7 @@ function cookie(
 ) {
   const [path, ...rest] = cookieAttributes(site)
   return [
-    `${COOKIE_PREFIX}${flow}=${value}`,
+    `${flowCookie(site, flow)}=${value}`,
     path,
     `Max-Age=${Math.ceil(limits.flowLife / 1000)}`,
     ...rest,
@@ -1442,7 +1482,7 @@ function cookie(
 // The sign-in's cookie, gone.
 const cleared = (site: ConnectSite, flow: string) => {
   const [path, ...rest] = cookieAttributes(site)
-  return [`${COOKIE_PREFIX}${flow}=`, path, 'Max-Age=0', ...rest].join('; ')
+  return [`${flowCookie(site, flow)}=`, path, 'Max-Age=0', ...rest].join('; ')
 }
 
 // Set where a browser signed in at the issuer as someone other than the
@@ -1454,7 +1494,7 @@ const OTHER_COOKIE = 'sg-other-account'
 const otherChosen = (site: ConnectSite, limits: ConnectLimits) => {
   const [path, ...rest] = cookieAttributes(site)
   return [
-    `${OTHER_COOKIE}=1`,
+    `${cookieName(site, OTHER_COOKIE)}=1`,
     path,
     `Max-Age=${Math.ceil(limits.linkLife / 1000)}`,
     ...rest,
@@ -1463,13 +1503,18 @@ const otherChosen = (site: ConnectSite, limits: ConnectLimits) => {
 
 const otherCleared = (site: ConnectSite) => {
   const [path, ...rest] = cookieAttributes(site)
-  return [`${OTHER_COOKIE}=`, path, 'Max-Age=0', ...rest].join('; ')
+  return [
+    `${cookieName(site, OTHER_COOKIE)}=`,
+    path,
+    'Max-Age=0',
+    ...rest,
+  ].join('; ')
 }
 
-const chosenOther = (req: IncomingMessage) =>
+const chosenOther = (req: IncomingMessage, site: ConnectSite) =>
   (req.headers.cookie ?? '')
     .split(';')
-    .some((part) => part.trim() === `${OTHER_COOKIE}=1`)
+    .some((part) => part.trim() === `${cookieName(site, OTHER_COOKIE)}=1`)
 
 const STYLE =
   'body{font:16px/1.5 system-ui,sans-serif;max-width:36em;margin:4em auto;padding:0 1em}button{font:inherit;padding:.5em 1.5em}'

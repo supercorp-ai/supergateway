@@ -21,6 +21,12 @@ import {
  * would. Everything that is not that request (clients that aren't browsers,
  * tunnels forwarding a public Host, other machines, a key) is served as
  * before.
+ *
+ * The same request at this machine's own LAN address is refused too when
+ * `Host` names the gateway's port, as a browser talking straight to it sends.
+ * A proxy or tunnel here forwarding to that address sends a `Host` with no
+ * port or its own, and is served. Other machines can't be reached from a
+ * test; their requests come from an address that isn't this machine's.
  */
 
 const options = { timeout: gatewayTimeout(60000) }
@@ -163,13 +169,36 @@ for (const [name, output] of Object.entries(outputs)) {
   )
 
   test(
-    `${name}: from another machine, the same request is served`,
+    `${name}: at this machine's own LAN address, the same request is refused; a proxy's here is served`,
     { ...options, skip: noLan },
     async (t) => {
-      const { port } = await start(t, [...output.args])
-      assert.equal(
-        (await ask(port, output, rebinding(port), lanAddress)).status,
-        200,
+      const { port, gateway } = await start(t, [...output.args])
+      assert.deepEqual(await ask(port, output, rebinding(port), lanAddress), {
+        status: 403,
+        body: refusal,
+      })
+      // A proxy or tunnel on this machine forwarding to its LAN address.
+      for (const host of ['evil.test', 'evil.test:443'])
+        assert.equal(
+          (
+            await ask(
+              port,
+              output,
+              { host, 'sec-fetch-site': 'same-origin' },
+              lanAddress,
+            )
+          ).status,
+          200,
+          host,
+        )
+      await gateway.waitFor(
+        () =>
+          gateway
+            .output()
+            .includes(
+              "Refused a web page's request for evil.test, which reached this machine from one of its own addresses (DNS rebinding).",
+            ),
+        'the refusal to be logged',
       )
     },
   )
@@ -271,7 +300,7 @@ const upgrade = (
   })
 
 test(
-  'WS without --cors: a page on another site is refused on loopback, served from another machine',
+  "WS without --cors: a page on another site is refused on loopback and at this machine's LAN address, served through a proxy here",
   options,
   async (t) => {
     const { port, gateway } = await start(t, ['--outputTransport', 'ws'])
@@ -299,11 +328,31 @@ test(
       }),
       403,
     )
-    if (lanAddress)
+    if (lanAddress) {
+      // At the LAN address itself, as a page opening it there would.
       assert.equal(
         await upgrade(port, { origin: 'https://evil.test' }, lanAddress),
+        403,
+      )
+      // Through a proxy here forwarding its public name to that address.
+      assert.equal(
+        await upgrade(
+          port,
+          { origin: 'https://evil.test', host: 'mcp.example' },
+          lanAddress,
+        ),
         101,
       )
+      await gateway.waitFor(
+        () =>
+          gateway
+            .output()
+            .includes(
+              "Refused a WebSocket connection from https://evil.test: a web page on another site, from one of this machine's own addresses, and no --cors.",
+            ),
+        'the refusal at the LAN address to be logged',
+      )
+    }
     await gateway.waitFor(
       () =>
         gateway

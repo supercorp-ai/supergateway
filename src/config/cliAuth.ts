@@ -1,5 +1,5 @@
 import type { Cli } from '../cli.js'
-import { redactUrl } from '../lib/urlCredentials.js'
+import { signInName } from '../lib/urlCredentials.js'
 import type { EntryOAuth } from './cliForEntry.js'
 import { checkSharing } from './configFile.js'
 import type { Fail } from './configTypes.js'
@@ -22,7 +22,6 @@ export const OAUTH_FLAGS = {
   oauthClientSecretFile: 'clientSecretFile',
   oauthLoginMethod: 'loginMethod',
   oauthScopes: 'scopes',
-  oauthResource: 'resource',
   oauthCallbackPort: 'callbackPort',
 } as const
 
@@ -67,15 +66,11 @@ export function oauthWritten(
   const written: Record<string, unknown> = {}
   for (const flag of fields) {
     const value = argv[flag]
-    // A resource is a URL, so `false` can only mean "name none", as in a
-    // file. A number yargs could not read is NaN, which JSON prints as null:
+    // A number yargs could not read is NaN, which JSON prints as null:
     // printed as "NaN", the file fails the login as the run does.
-    written[OAUTH_FLAGS[flag as keyof typeof OAUTH_FLAGS]] =
-      flag === 'oauthResource' && value === 'false'
-        ? false
-        : Number.isNaN(value)
-          ? 'NaN'
-          : value
+    written[OAUTH_FLAGS[flag as keyof typeof OAUTH_FLAGS]] = Number.isNaN(value)
+      ? 'NaN'
+      : value
   }
   // A flag for the secret, either one, leaves the environment's alone.
   if (
@@ -132,7 +127,7 @@ class CliAuthError extends Error {}
 // as the gateway starts; meanwhile it is named as given.
 const serverName = (url: string) => {
   try {
-    return redactUrl(new URL(url))
+    return signInName(new URL(url))
   } catch {
     return url
   }
@@ -192,11 +187,8 @@ export function authFromCli(
     block.problems = flagProblems(block.problems)
     return {
       warnings,
-      oauth: {
-        ...block,
-        server: serverName(remote),
-        oauthDir: argv.oauthDir,
-      },
+      // Kept where SUPERGATEWAY_OAUTH_DIR says, else in the user's config.
+      oauth: { ...block, server: serverName(remote) },
       oauthAsWritten: written,
     }
   } catch (error) {

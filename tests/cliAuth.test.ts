@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { givenOptions, parseCli, unknownArguments } from '../src/cli.js'
-import { declaredFlags } from '../src/flags.js'
+import { argsOf, declaredFlags } from '../src/flags.js'
 import { authFromCli, flagProblems } from '../src/config/cliAuth.js'
 import { printableConfig } from '../src/config/cliConfig.js'
 import { loadConfig } from '../src/config/configFile.js'
@@ -52,7 +52,6 @@ const printed = (args: string[], env: Record<string, string> = {}) => {
 
 test('without an --oauth or --jwt flag there is neither, and nothing is said', () => {
   assert.deepEqual(read(remote), { warnings: [] })
-  assert.deepEqual(read([...remote, '--oauthDir', '/t']), { warnings: [] })
   const resolved = resolve(remote)
   assert.ok('run' in resolved && 'argv' in resolved.run)
   assert.equal(resolved.run.argv.signIn, undefined)
@@ -75,19 +74,14 @@ test('each --oauth<Field> is that field of "oauth", and turns it on', () => {
     'browser',
     '--oauthScopes',
     'read write',
-    '--oauthResource',
-    'https://mcp.example',
     '--oauthCallbackPort',
     '9000',
-    '--oauthDir',
-    '/srv/tokens',
   ]
   const written = {
     clientId: 'gw',
     clientSecretFile: '/run/secret',
     loginMethod: 'browser',
     scopes: 'read write',
-    resource: 'https://mcp.example',
     callbackPort: 9000,
   }
   const auth = read(args)
@@ -96,10 +90,11 @@ test('each --oauth<Field> is that field of "oauth", and turns it on', () => {
   assert.deepEqual(auth.oauth!.settings, written)
   // Named by its URL, as `supergateway oauth login <url>` names it.
   assert.equal(auth.oauth!.server, 'https://mcp.example/mcp')
-  assert.equal(auth.oauth!.oauthDir, '/srv/tokens')
+  // Kept where SUPERGATEWAY_OAUTH_DIR says: no flag names a directory.
+  assert.equal('oauthDir' in auth.oauth!, false)
   assert.deepEqual(auth.oauth!.problems, [])
   const file = printed(args)
-  assert.equal(file.oauthDir, '/srv/tokens')
+  assert.equal('oauthDir' in file, false)
   assert.deepEqual(file.mcpServers.default.oauth, written)
   // What runs is what was read.
   const resolved = resolve(args)
@@ -144,12 +139,12 @@ test('--oauth alone is "oauth": {}; false, or a local server, has none, and says
       '--oauth=false',
       '--oauthScopes',
       'a',
-      '--oauthResource=x',
+      '--oauthClientId=x',
     ]),
     {
       warnings: [
+        'Ignored --oauthClientId: --oauth is false',
         'Ignored --oauthScopes: --oauth is false',
-        'Ignored --oauthResource: --oauth is false',
       ],
     },
   )
@@ -233,14 +228,7 @@ test("what is wrong with --oauth is the login's failure, never the start's", () 
   )
 })
 
-test('a resource of "false" names none, as false does in a file', () => {
-  const auth = read([...remote, '--oauthResource', 'false'])
-  assert.ok(!('error' in auth))
-  assert.equal(auth.oauth!.settings.resource, false)
-  const { oauth } = printed([...remote, '--oauthResource', 'false']).mcpServers
-    .default as { oauth: Record<string, unknown> }
-  assert.equal(oauth.resource, false)
-  // Any other field's "false" is the text it is.
+test('a text flag\'s "false" is the text it is', () => {
   const named = read([
     ...remote,
     '--oauthClientId',
@@ -405,7 +393,8 @@ test('a URL that cannot be read is named as given, and refused as the gateway st
   const auth = read(['--streamableHttp', 'not a url', '--oauth'])
   assert.ok(!('error' in auth))
   assert.equal(auth.oauth!.server, 'not a url')
-  // With its user name and password left out of its name.
+  // With its user name and password left out of its name, and its query:
+  // a key there can go by any name.
   const named = read([
     '--streamableHttp',
     'https://me:pw@mcp.example/mcp?token=x',
@@ -414,8 +403,15 @@ test('a URL that cannot be read is named as given, and refused as the gateway st
   assert.ok(!('error' in named))
   assert.equal(
     named.oauth!.server,
-    'https://redacted:redacted@mcp.example/mcp?token=redacted',
+    'https://redacted:redacted@mcp.example/mcp?…',
   )
+  const plain = read([
+    '--streamableHttp',
+    'https://mcp.example/mcp#top',
+    '--oauth',
+  ])
+  assert.ok(!('error' in plain))
+  assert.equal(plain.oauth!.server, 'https://mcp.example/mcp#top')
 })
 
 test('the command line warns that --oauthClientSecret is in the process list; a file or the environment is not', async () => {
@@ -479,22 +475,65 @@ test('beside --config, an --oauth or --jwt flag is ignored, as it was before the
     assert.equal(resolved.run.argv?.signIn, undefined)
     assert.equal(resolved.run.argv?.jwt, undefined)
   }
-  // A server flag is still refused, and --oauthDir is the gateway's.
+  // A server flag is still refused.
   assert.ok('error' in fromFile(['--config', 'f.json', '--stateful']))
-  const kept = fromFile(['--config', 'f.json', '--oauthDir', '/kept'])
-  assert.ok('run' in kept)
-  assert.deepEqual(kept.warnings, [])
 })
 
-test('an empty --oauthDir is refused, as an empty "oauthDir" in a file is', () => {
-  for (const args of [
-    [...remote, '--oauth', '--oauthDir='],
-    [...remote, '--oauthDir', ''],
-    ['--config', 'f.json', '--oauthDir='],
+// Neither is a flag: a config file's "resource": false names no resource, and
+// SUPERGATEWAY_OAUTH_DIR or a file's "oauthDir" says where logins are kept.
+test('--oauthResource and --oauthDir are unknown options, as on 4.4.0: warned about, and ignored', () => {
+  const config = JSON.stringify({
+    mcpServers: { r: { type: 'streamableHttp', url: 'https://r.example/mcp' } },
+  })
+  const fromFile = (args: string[]) =>
+    resolveInvocation(args, parseCli(args), {
+      env: {},
+      readFile: () => config,
+    })
+  for (const flag of [
+    '--oauthResource',
+    '--oauth-resource',
+    '--oauthDir',
+    '--oauth-dir',
+  ]) {
+    const unknown = [`Ignored unknown option ${flag} (see --help)`]
+    // Alone, it turns nothing on.
+    const args = [...remote, flag, 'false']
+    assert.deepEqual(read(args), { warnings: [] }, flag)
+    assert.deepEqual(unknownArguments(args, parseCli(args)), unknown, flag)
+    const alone = resolve(args)
+    assert.ok('run' in alone && 'argv' in alone.run, flag)
+    assert.equal(alone.run.argv.signIn, undefined, flag)
+    // Beside --oauth, it sets nothing.
+    const on = read([...remote, '--oauth', flag, '/kept'])
+    assert.ok(!('error' in on), flag)
+    assert.deepEqual(on.oauthAsWritten, {}, flag)
+    assert.deepEqual(on.oauth!.settings, {}, flag)
+    assert.equal('oauthDir' in on.oauth!, false, flag)
+    const file = printed([...remote, '--oauth', flag, '/kept'])
+    assert.equal('oauthDir' in file, false, flag)
+    assert.deepEqual(file.mcpServers.default.oauth, {}, flag)
+    // Beside --config: neither refused nor applied.
+    const beside = ['--config', 'f.json', flag, '/kept']
+    const kept = fromFile(beside)
+    assert.ok('run' in kept, flag)
+    assert.deepEqual(kept.warnings, [], flag)
+    assert.deepEqual(kept.run.notes, [], flag)
+    assert.deepEqual(unknownArguments(beside, parseCli(beside)), unknown, flag)
+    const shown = fromFile([...beside, '--printConfig'])
+    assert.ok('print' in shown, flag)
+    assert.equal(shown.print.gateway.oauthDir, undefined, flag)
+  }
+  // Empty, as on 4.4.0: ignored too, not refused.
+  const empty = [...remote, '--oauthDir=']
+  assert.ok('run' in resolve(empty))
+  assert.deepEqual(unknownArguments(empty, parseCli(empty)), [
+    'Ignored unknown option --oauthDir (see --help)',
   ])
-    assert.deepEqual(resolve(args), {
-      warnings: [],
-      error: 'Error: --oauthDir: Expected a non-empty string',
+  // The library refuses a flag it doesn't know.
+  for (const name of ['oauthResource', 'oauthDir'])
+    assert.deepEqual(argsOf({ sse: 'https://r.example/sse', [name]: 'x' }), {
+      error: `Error: Unknown flag --${name} (see --help)`,
     })
 })
 

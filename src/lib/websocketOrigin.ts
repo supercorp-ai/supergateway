@@ -8,6 +8,7 @@ import {
   crossSiteRefusal,
   FORBIDDEN_HOST,
   FORBIDDEN_ORIGIN,
+  onLoopback,
   rebindingLog,
   rebindingRefusal,
 } from './browserGuard.js'
@@ -23,8 +24,9 @@ const JSON_TYPE = { 'Content-Type': 'application/json' }
  * lists none of is refused with 403.
  *
  * Without a key or `jwt`, two more refusals, both only for a browser's
- * upgrade that arrived on loopback (browserGuard.ts): DNS rebinding, and,
- * without `--cors` either, a page on another site.
+ * upgrade that arrived on loopback, or from one of this machine's own other
+ * addresses as narrowed in browserGuard.ts: DNS rebinding, and, without
+ * `--cors` either, a page on another site.
  *
  * A client that sends no `Origin` (every client that is not a browser) is
  * never refused by origin. Without `--cors`, a key or `jwt`, each web page
@@ -59,7 +61,7 @@ export function verifyWebSocket(
       ? undefined
       : rebindingRefusal(req, { cors: corsOrigin })
     if (rebound !== undefined) {
-      once(rebindingLog(rebound))
+      once(rebindingLog(rebound, false, onLoopback(req)))
       return done(false, 403, FORBIDDEN_HOST, JSON_TYPE)
     }
     if (listed && !corsAllows(listed, origin)) {
@@ -70,7 +72,7 @@ export function verifyWebSocket(
     }
     if (unprotected && crossSiteRefusal(req)) {
       once(
-        `Refused a WebSocket connection from ${origin}: a web page on another site, on this machine's loopback address, and no --cors. Add --cors ${origin} to allow it.`,
+        `Refused a WebSocket connection from ${origin}: a web page on another site, ${onLoopback(req) ? "on this machine's loopback address" : "from one of this machine's own addresses"}, and no --cors. Add --cors ${origin} to allow it.`,
       )
       return done(false, 403, FORBIDDEN_ORIGIN, JSON_TYPE)
     }

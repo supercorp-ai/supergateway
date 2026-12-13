@@ -1,3 +1,4 @@
+import { isIP } from 'node:net'
 import { getVersion } from './getVersion.js'
 import { isLoopback } from './loopbackHost.js'
 
@@ -85,11 +86,46 @@ const POST_REDIRECTS = new Set([307, 308])
 export { isLoopback }
 
 /**
+ * Whether a host, as the URL parser spells it, is this machine: loopback
+ * (`isLoopback`), the unspecified address (`0.0.0.0`, `[::]`), either one
+ * as IPv4 in IPv6 (`[::ffff:7f00:1]`), or a name under `localhost`, which
+ * resolvers keep here (RFC 6761). Only for refusing what a remote server
+ * names: plain http stays allowed for loopback alone.
+ */
+function onThisMachine(hostname: string) {
+  const host = hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  const mapped = /^::ffff:([0-9a-f]{1,4}):[0-9a-f]{1,4}$/.exec(host)
+  // Its IPv4 address's first number and a dot, where it has one.
+  const v4 = mapped
+    ? `${parseInt(mapped[1], 16) >> 8}.`
+    : isIP(host) === 4
+      ? host
+      : ''
+  return (
+    isLoopback(hostname) ||
+    host.endsWith('.localhost') ||
+    host === '::' ||
+    v4.startsWith('127.') ||
+    v4.startsWith('0.')
+  )
+}
+
+/**
+ * Text an authorization server wrote (its issuer, an `error` and its
+ * description, `iss`) as it may be shown in a terminal or a log: control
+ * characters (C0, DEL, C1) and invisible formatting (direction overrides,
+ * line and paragraph separators) become spaces, so it cannot rewrite what
+ * is shown around it.
+ */
+export const printable = (text: string) =>
+  text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')
+
+/**
  * The URL, if OAuth may use it for `what`: absolute, https or loopback http,
  * with no user name or password and no fragment. One learned `from` a
- * server's answer may point at this machine only if that server is on it
- * too: a remote server must not steer the gateway at local services. One
- * configured (no `from`) may point anywhere.
+ * server's answer may point at this machine (`onThisMachine`) only if that
+ * server is on it too: a remote server must not steer the gateway at local
+ * services. One configured (no `from`) may point anywhere.
  */
 export function oauthUrl(value: unknown, what: string, from?: URL): URL {
   let url: URL
@@ -105,7 +141,7 @@ export function oauthUrl(value: unknown, what: string, from?: URL): URL {
     throw new OAuthHttpError(
       `The ${what} must use https (http only on this machine): ${url.href}`,
     )
-  if (from && !isLoopback(from.hostname) && isLoopback(url.hostname))
+  if (from && !onThisMachine(from.hostname) && onThisMachine(url.hostname))
     throw new OAuthHttpError(
       `The ${what} points at this machine, and ${from.origin} is not on it: ${url.href}`,
     )

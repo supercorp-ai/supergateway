@@ -77,11 +77,11 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{/* "true" when OAuth sign-ins are kept on a volume. */}}
-{{- define "supergateway.tokenStorage" -}}
-{{- $storage := .Values.tokenStorage | default dict -}}
+{{- define "supergateway.persistence" -}}
+{{- $storage := .Values.persistence | default dict -}}
 {{- if $storage.enabled -}}
 {{- if and $storage.existingClaim $storage.volume -}}
-{{- fail "Set tokenStorage.existingClaim or tokenStorage.volume, not both" -}}
+{{- fail "Set persistence.existingClaim or persistence.volume, not both" -}}
 {{- end -}}
 true
 {{- end -}}
@@ -89,7 +89,7 @@ true
 
 {{/* The claim the chart makes for the token volume, unless given one or another volume. */}}
 {{- define "supergateway.tokenClaim" -}}
-{{- if and (include "supergateway.tokenStorage" .) (not .Values.tokenStorage.existingClaim) (not .Values.tokenStorage.volume) -}}
+{{- if and (include "supergateway.persistence" .) (not .Values.persistence.existingClaim) (not .Values.persistence.volume) -}}
 {{- printf "%s-tokens" (include "supergateway.fullname" .) -}}
 {{- end -}}
 {{- end -}}

@@ -148,7 +148,8 @@ jobs:
           git push
 
   # A formula that passes `brew audit` can still install nothing; only an
-  # install shows it works. Apple Silicon, Intel (the npm path) and Linux.
+  # install shows it works. Apple Silicon and Linux here; Intel (the npm
+  # path) below.
   homebrew-verify:
     name: Install from the tap on ${{ matrix.runner }}
     needs: homebrew
@@ -157,7 +158,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-latest, macos-15-intel, ubuntu-latest]
+        runner: [macos-latest, ubuntu-latest]
     steps:
       - name: Install and run
         env:
@@ -171,6 +172,63 @@ jobs:
           brew install supercorp-ai/tap/supergateway
           test "$(supergateway --version)" = "$version"
           brew test supercorp-ai/tap/supergateway
+
+  # Intel Macs, which install the npm package. Their runners are scarce and
+  # slow: the daily channel check's Intel install ran out of 30 minutes on
+  # 2026-12-10, 11 and 12, where it had taken three. So it gets 120 minutes
+  # and doesn't fail the release: its result goes in the run's summary
+  # (homebrew-intel-result), to check before telling Intel Mac users the
+  # formula works. The job's own result can read as a success when
+  # continue-on-error lets it fail, so the summary goes by the `installed`
+  # output the last step sets.
+  homebrew-verify-intel:
+    name: Install from the tap on macos-15-intel (does not fail the release)
+    needs: homebrew
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    continue-on-error: true
+    outputs:
+      installed: ${{ steps.install.outputs.installed }}
+    steps:
+      - name: Install and run
+        id: install
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ env.TAG }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAP_TOKEN:-}" ]; then
+            echo "No tap token, so the tap was not updated."
+            echo "installed=no-token" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          version="${VERSION#v}"
+          brew install supercorp-ai/tap/supergateway
+          test "$(supergateway --version)" = "$version"
+          brew test supercorp-ai/tap/supergateway
+          echo "installed=yes" >> "$GITHUB_OUTPUT"
+
+  homebrew-intel-result:
+    name: Intel Homebrew result
+    needs: homebrew-verify-intel
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Into the run summary
+        env:
+          INSTALLED: ${{ needs.homebrew-verify-intel.outputs.installed }}
+          RESULT: ${{ needs.homebrew-verify-intel.result }}
+        run: |
+          case "$INSTALLED" in
+            yes) line="Intel Mac (macos-15-intel): installed from the tap, version and \`brew test\` passed." ;;
+            no-token) line="Intel Mac (macos-15-intel): not checked, no tap token, so the tap was not updated." ;;
+            *)
+              line="**Intel Mac (macos-15-intel): the install from the tap did not pass** (job result: $RESULT; it times out at 120 minutes). This run doesn't fail for it. Check the job's log, or run \`brew install supercorp-ai/tap/supergateway\` on an Intel Mac, before telling Intel Mac users the formula works."
+              echo "::warning::Intel Homebrew install did not pass (job result: $RESULT)" ;;
+          esac
+          echo "$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
 
   # winget (microsoft/winget-pkgs) for a stable release, with Komac: it
   # copies the last version's manifests, points them at this release's

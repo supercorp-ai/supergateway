@@ -514,17 +514,9 @@ test(
     })
     let said = ''
     const code = await runLoginCommand(
-      [
-        'logout',
-        '--all',
-        '--user',
-        setup.idp.issuer,
-        'alice',
-        '--oauthDir',
-        setup.tokens,
-      ],
+      ['logout', '--all', '--user', setup.idp.issuer, 'alice'],
       {
-        env: {},
+        env: { SUPERGATEWAY_OAUTH_DIR: setup.tokens },
         stdin: new PassThrough(),
         stderr: { write: (text: string) => (said += text) },
         readFile: (path: string) => readFileSync(path, 'utf8'),
@@ -578,17 +570,9 @@ test(
     ]) {
       let said = ''
       const code = await runLoginCommand(
-        [
-          'logout',
-          '--all',
-          '--user',
-          spelling,
-          name,
-          '--oauthDir',
-          slashed.tokens,
-        ],
+        ['logout', '--all', '--user', spelling, name],
         {
-          env: {},
+          env: { SUPERGATEWAY_OAUTH_DIR: slashed.tokens },
           stdin: new PassThrough(),
           stderr: { write: (text: string) => (said += text) },
           readFile: (path: string) => readFileSync(path, 'utf8'),

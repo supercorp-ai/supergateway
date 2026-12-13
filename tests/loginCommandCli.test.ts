@@ -79,9 +79,14 @@ interface Child {
   kill(signal: NodeJS.Signals): void
 }
 
-const cli = (t: TestContext, args: string[]): Child => {
+// `oauthDir`: where logins are kept, as SUPERGATEWAY_OAUTH_DIR.
+const cli = (t: TestContext, args: string[], oauthDir?: string): Child => {
   const child = spawn(process.execPath, ['dist/index.js', ...args], {
     stdio: ['pipe', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      ...(oauthDir && { SUPERGATEWAY_OAUTH_DIR: oauthDir }),
+    },
   })
   t.after(() => {
     if (child.exitCode === null && child.signalCode === null) child.kill()
@@ -106,15 +111,13 @@ test('a login that needs a terminal exits 3 when there is none', async (t) => {
     ['remote', '--config', setup.config, '--oauthLoginMethod', 'paste'],
     [
       `${setup.mcp.origin}/mcp`,
-      '--oauthDir',
-      setup.tokens,
       '--oauthClientId',
       'gw',
       '--oauthLoginMethod',
       'paste',
     ],
   ]) {
-    const login = cli(t, ['oauth', 'login', ...args])
+    const login = cli(t, ['oauth', 'login', ...args], setup.tokens)
     assert.equal(await login.exited, 3)
     assert.match(login.stderr(), /there is no terminal to paste into/)
   }
@@ -123,17 +126,19 @@ test('a login that needs a terminal exits 3 when there is none', async (t) => {
 
 test('a login that prints, with no terminal, prints the address and waits for the browser to come back', async (t) => {
   const setup = await setUp(t)
-  const login = cli(t, [
-    'oauth',
-    'login',
-    `${setup.mcp.origin}/mcp`,
-    '--oauthDir',
+  const login = cli(
+    t,
+    [
+      'oauth',
+      'login',
+      `${setup.mcp.origin}/mcp`,
+      '--oauthClientId',
+      'gw',
+      '--oauthLoginMethod',
+      'print',
+    ],
     setup.tokens,
-    '--oauthClientId',
-    'gw',
-    '--oauthLoginMethod',
-    'print',
-  ])
+  )
   await said(login, /: open http\S+\n/)
   const address = /: open (http\S+)/.exec(login.stderr())![1]
   const res = await fetch(address, { redirect: 'manual' })
@@ -351,13 +356,7 @@ test(
         rmSync(dir, { recursive: true, force: true, maxRetries: 10 })
       } catch {}
     })
-    const out = cli(t, [
-      'oauth',
-      'logout',
-      `http://127.0.0.1:${port}/mcp`,
-      '--oauthDir',
-      dir,
-    ])
+    const out = cli(t, ['oauth', 'logout', `http://127.0.0.1:${port}/mcp`], dir)
     await reached
     out.kill('SIGTERM')
     assert.equal(await out.exited, 1)
@@ -436,8 +435,6 @@ test('oauth login or logout first, with an option only the gateway takes, is the
     '--config',
     setup.config,
     '--prune',
-    '--oauthDir',
-    setup.tokens,
   ])
   assert.equal(command.code, 0, command.stderr)
   assert.doesNotMatch(command.stderr, /Ignored/)

@@ -40,11 +40,16 @@ import type { OAuthSettings } from './config/oauthSettings.js'
 import type { JwtSettings } from './config/jwtSettings.js'
 import type { InboundAuth } from './lib/inboundAuth.js'
 import type { Principal } from './lib/principal.js'
-import { streamableHttpToStdio as streamableHttpBridge } from './gateways/streamableHttpToStdio.js'
-import { sseToStdio as sseBridge } from './gateways/sseToStdio.js'
-import type { Logger } from './types.js'
+import type { Logger as GatewayLogger } from './types.js'
 
-export type { Logger }
+/**
+ * Receives the lines the command line would log, warnings included: the
+ * `logger` option.
+ */
+export interface Logger {
+  info: (...args: any[]) => void
+  error: (...args: any[]) => void
+}
 
 /**
  * The command line's flags, by their own names. A flag given once per value
@@ -96,8 +101,7 @@ export interface SupergatewayFlags {
   /**
    * `--oauth`, and `--oauth<Field>` for some fields of `oauth` (see
    * `SupergatewayOAuthConfig`; the others are config only): signs in to the
-   * remote server. Any of them turns it on. `oauthResource: "false"` names
-   * no resource.
+   * remote server. Any of them turns it on.
    */
   oauth?: boolean
   oauthClientId?: string
@@ -105,17 +109,14 @@ export interface SupergatewayFlags {
   oauthClientSecretFile?: string
   oauthLoginMethod?: string
   oauthScopes?: string
-  oauthResource?: string
   oauthCallbackPort?: number
-  /** `--oauthDir`: where OAuth logins are kept. */
-  oauthDir?: string
   /** `--jwtIssuer` and `--jwtAudience` of `jwt` (see `SupergatewayJwtConfig`). */
   jwtIssuer?: string | string[]
   jwtAudience?: string | string[]
 }
 
 /** How a server's tools are served, and to whom. Any may be set at the top level. */
-export interface SupergatewayEndpointConfig
+interface SupergatewayEndpointConfig
   extends SupergatewayProcessConfig, SupergatewayLimitConfig {
   outputTransport?: 'sse' | 'ws' | 'streamableHttp'
   baseUrl?: string
@@ -140,7 +141,7 @@ export interface SupergatewayEndpointConfig
 }
 
 /** How a server's processes run: see the README's "Server processes". */
-export interface SupergatewayProcessConfig {
+interface SupergatewayProcessConfig {
   processSharing?: 'none' | 'sequential' | 'all'
   maxProcesses?: number
   minProcesses?: number
@@ -154,7 +155,7 @@ export interface SupergatewayProcessConfig {
 }
 
 /** Limits on a server's URL: see the README's "Server processes". */
-export interface SupergatewayLimitConfig {
+interface SupergatewayLimitConfig {
   maxSessions?: number
   maxQueuedRequests?: number
   queueTimeout?: number
@@ -162,7 +163,7 @@ export interface SupergatewayLimitConfig {
 }
 
 /** What a server runs, or where it is. */
-export interface SupergatewayServerSource extends SupergatewayProcessConfig {
+interface SupergatewayServerSource extends SupergatewayProcessConfig {
   command?: string
   args?: string[]
   stdio?: string
@@ -384,10 +385,9 @@ export type {
   LoginPromptEvent as SupergatewayLoginPrompt,
   LoginCode as SupergatewayLoginCode,
   LoginStatus as SupergatewayLoginStatus,
-  UserLoginCounts as SupergatewayUserLoginCounts,
 } from './lib/loginDenial.js'
 
-const silent: Logger = { info() {}, error() {} }
+const silent: GatewayLogger = { info() {}, error() {} }
 
 // The name an inline config's errors give it, as a file's give its path.
 const CONFIG_NAME = 'config'
@@ -399,7 +399,7 @@ const loggerOf = (
   logger: Logger | undefined,
   { logLevel, logFormat }: { logLevel: string; logFormat: string },
   server?: string,
-): Logger => {
+): GatewayLogger => {
   if (!logger || logLevel === 'none') return silent
   if (logFormat === 'json')
     return {
@@ -782,46 +782,4 @@ export async function configOf(
     (printed as { print: Parameters<typeof printableConfig>[0] }).print,
     false,
   ) as SupergatewayConfig
-}
-
-/**
- * The older form of `startSupergateway({ streamableHttp: url })`, kept for the
- * dependents that import it.
- *
- * Serves a remote Streamable HTTP server to a client on this process's stdin
- * and stdout, as `supergateway --streamableHttp <url>` does. It takes the
- * process over: it stops at SIGINT, SIGTERM or the end of stdin, and exits.
- */
-export function streamableHttpToStdio({
-  streamableHttpUrl,
-  headers = {},
-  logger = silent,
-}: {
-  streamableHttpUrl: string
-  headers?: Record<string, string>
-  /** Never stdout, which carries the messages. Nothing is logged without it. */
-  logger?: Logger
-}): Promise<void> {
-  return streamableHttpBridge({ streamableHttpUrl, headers, logger })
-}
-
-/**
- * The older form of `startSupergateway({ sse: url })`, kept for the
- * dependents that import it.
- *
- * Serves a remote SSE server to a client on this process's stdin and stdout,
- * as `supergateway --sse <url>` does. It takes the process over: it stops at
- * SIGINT, SIGTERM or the end of stdin, and exits.
- */
-export function sseToStdio({
-  sseUrl,
-  headers = {},
-  logger = silent,
-}: {
-  sseUrl: string
-  headers?: Record<string, string>
-  /** Never stdout, which carries the messages. Nothing is logged without it. */
-  logger?: Logger
-}): Promise<void> {
-  return sseBridge({ sseUrl, headers, logger })
 }

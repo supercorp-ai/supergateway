@@ -826,7 +826,7 @@ export class UpstreamAuth {
         warnings: [
           removed
             ? `${why}: the logins kept for ${where} are removed without being revoked`
-            : `${why}: no login is kept for ${where}; any kept for this server under another resource stays: log out again once it can be asked, or take it out of the config file and run supergateway oauth logout --prune --config file --oauthDir dir`,
+            : `${why}: no login is kept for ${where}; any kept for this server under another resource stays: log out again once it can be asked, or take it out of the config file and run supergateway oauth logout --prune --config file`,
         ],
       }
     }

@@ -57,9 +57,6 @@ import type { Logger } from './types.js'
  * authorization server refused (the user, or the request); 75 the server
  * could not be reached or answer, so try again later; 1 anything else.
  */
-// A user's id (see userId): never `local`, the gateway's own logins.
-const USER_ID = /^user:[0-9a-f]{64}$/
-
 // The ways `oauth login --oauthLoginMethod` signs in: `hosted` is the gateway's
 // connect page. `auto` is the gateway's default, and means here what it
 // does there: a browser, the address printed either way.
@@ -90,16 +87,17 @@ export interface CommandIo {
 }
 
 export const USAGE = `Usage:
-  supergateway oauth login <name|url> [--config file] [--oauthLoginMethod method] [--oauthDir dir] [--oauth...]
-  supergateway oauth logout <name|url> [--config file] [--oauthDir dir] [--oauth...]
-  supergateway oauth logout --prune --config file [--oauthDir dir]
-  supergateway oauth logout <name|url|--all> --user <issuer> <subject> [--config file] [--oauthDir dir]
-  supergateway oauth logout <name|url|--all> --principal <id> [--config file] [--oauthDir dir]
+  supergateway oauth login <name|url> [--config file] [--oauthLoginMethod method] [--oauth...]
+  supergateway oauth logout <name|url> [--config file] [--oauth...]
+  supergateway oauth logout --prune --config file
+  supergateway oauth logout <name|url|--all> --user <issuer> <subject> [--config file]
 
 <name> is a server in the --config file ("entry/server" for one combined
 under an entry); <url> is a remote server's URL, signed in to with the file's
 top-level "oauth" settings, if a file is given, else with the gateway's
 --oauth<Field> flags (see supergateway --help), given as the gateway is.
+Logins are kept where the gateway keeps them: the file's "oauthDir", else
+SUPERGATEWAY_OAUTH_DIR, else a directory in your user config.
 
   --oauthLoginMethod
                 login: how to sign in, as the gateway's flag says: auto
@@ -109,14 +107,12 @@ top-level "oauth" settings, if a file is given, else with the gateway's
                 browser to come back) or device (a code entered on the
                 server's own page). Unless given, as the file says, else
                 browser
-  --oauthDir    where logins are kept (default: as the gateway's)
   --prune       logout: remove the logins of every server not in the file
   --user        logout: remove one user's logins, kept for a server that
                 signs in each user, and their links on the connect page:
                 the issuer of their access tokens, and the subject they
                 name them by ("sub", or "jwt.principalClaim")
-  --principal   logout: the same, by the user's id, as hooks are given it
-  --all         logout --user, --principal: of every server
+  --all         logout --user: of every server
 `
 
 // `supergateway oauth` without a command it knows.
@@ -168,7 +164,7 @@ export async function runLoginCommand(
     (key) => command === 'logout' && parsed[key] !== undefined,
   )
   const method = parsed.oauthLoginMethod as string | undefined
-  const logoutOnly = ['prune', 'user', 'principal', 'all'].filter(
+  const logoutOnly = ['prune', 'user', 'all'].filter(
     (key) => command === 'login' && parsed[key] !== undefined,
   )
   if (parsed.help) {
@@ -177,44 +173,38 @@ export async function runLoginCommand(
   }
   const targets = parsed._.map(String)
   const user = parsed.user as string[] | undefined
-  const someone = user !== undefined || parsed.principal !== undefined
+  // One user's logins, rather than the gateway's own.
+  const someone = user !== undefined
   const problem = unknown.length
     ? `Unknown option --${unknown[0]}`
     : loginOnly.length
       ? `--${loginOnly[0]} is for oauth login`
       : logoutOnly.length
         ? `--${logoutOnly[0]} is for oauth logout`
-        : parsed.oauthDir === ''
-          ? '--oauthDir: Expected a non-empty string'
-          : method !== undefined && !LOGIN_METHODS.includes(method)
-            ? '--oauthLoginMethod takes auto, browser, paste, print or device'
-            : oauthFlags.length && parsed.config !== undefined
-              ? `--${oauthFlags[0]} is for a URL signed in to without --config: set "oauth" in the file instead`
-              : oauthFlags.length && someone
-                ? `--${oauthFlags[0]} is for the gateway's own logins: not with --user or --principal`
-                : user !== undefined && parsed.principal !== undefined
-                  ? '--user and --principal name one user: give one'
-                  : user !== undefined &&
-                      (user.length !== 2 || user.some((one) => one === ''))
-                    ? "--user takes the issuer of the user's access tokens, then their subject"
-                    : parsed.principal !== undefined &&
-                        !USER_ID.test(parsed.principal as string)
-                      ? '--principal takes a user\'s id, as hooks are given it ("user:" and 64 hex digits); without --user or --principal, oauth logout removes the gateway\'s own logins'
-                      : someone && parsed.prune
-                        ? "--prune is for the gateway's own logins: not with --user or --principal"
-                        : parsed.all && !someone
-                          ? "--all is for one user's logins: with --user or --principal"
-                          : parsed.all && targets.length
-                            ? "--all removes the user's logins of every server: name none"
-                            : parsed.prune
-                              ? targets.length
-                                ? '--prune removes the logins of every server not in the file: name none'
-                                : parsed.config === undefined
-                                  ? '--prune needs --config'
-                                  : undefined
-                              : targets.length !== 1 && !parsed.all
-                                ? `oauth ${command} takes one server: its name in --config, or its URL`
-                                : undefined
+        : method !== undefined && !LOGIN_METHODS.includes(method)
+          ? '--oauthLoginMethod takes auto, browser, paste, print or device'
+          : oauthFlags.length && parsed.config !== undefined
+            ? `--${oauthFlags[0]} is for a URL signed in to without --config: set "oauth" in the file instead`
+            : oauthFlags.length && someone
+              ? `--${oauthFlags[0]} is for the gateway's own logins: not with --user`
+              : user !== undefined &&
+                  (user.length !== 2 || user.some((one) => one === ''))
+                ? "--user takes the issuer of the user's access tokens, then their subject"
+                : someone && parsed.prune
+                  ? "--prune is for the gateway's own logins: not with --user"
+                  : parsed.all && !someone
+                    ? "--all is for one user's logins: with --user"
+                    : parsed.all && targets.length
+                      ? "--all removes the user's logins of every server: name none"
+                      : parsed.prune
+                        ? targets.length
+                          ? '--prune removes the logins of every server not in the file: name none'
+                          : parsed.config === undefined
+                            ? '--prune needs --config'
+                            : undefined
+                        : targets.length !== 1 && !parsed.all
+                          ? `oauth ${command} takes one server: its name in --config, or its URL`
+                          : undefined
   if (problem) {
     say(`Error: ${problem}\n\n${USAGE}`)
     return EXIT.failed
@@ -234,8 +224,7 @@ export async function runLoginCommand(
     }
     config = loaded.config
   }
-  const given =
-    (parsed.oauthDir as string | undefined) ?? config?.gateway.oauthDir
+  const given = config?.gateway.oauthDir
   const oauthDir =
     given ?? io.env.SUPERGATEWAY_OAUTH_DIR ?? defaultOAuthDir(io.env)
   const storage = new FileOAuthStorage(oauthDir)
@@ -249,16 +238,14 @@ export async function runLoginCommand(
       shared.some((one) => one !== undefined && sameDirectory(given, one))
     ) {
       say(
-        `Error: --prune removes every login kept in its token directory that ${String(parsed.config)} does not name, and ${oauthDir} may be shared by every supergateway on this machine. Give this file its own: set "oauthDir" in it, or pass --oauthDir`,
+        `Error: --prune removes every login kept in its token directory that ${String(parsed.config)} does not name, and ${oauthDir} may be shared by every supergateway on this machine. Give this file its own: set "oauthDir" in it`,
       )
       return EXIT.failed
     }
     return prune(config!, storage, say, logger, io.signal)
   }
   // One user's logins, by their id: as the gateway names them.
-  const principal = user
-    ? userId(user[0], user[1])
-    : (parsed.principal as string | undefined)
+  const principal = user && userId(user[0], user[1])
   if (principal !== undefined && parsed.all)
     return logoutUser(storage, principal, undefined, say, io.signal)
   // A URL's sign-in, as a gateway run with these flags has it.

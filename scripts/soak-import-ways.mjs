@@ -63,10 +63,10 @@ const results = {}
 
 writeFileSync(
   resolve(dir, 'esm.mjs'),
-  `import { startSupergateway, configOf, sseToStdio, streamableHttpToStdio } from 'supergateway'
+  `import { startSupergateway, configOf } from 'supergateway'
 import pkg from 'supergateway/package.json' with { type: 'json' }
 ${exercise}
-for (const [name, value] of Object.entries({ startSupergateway, configOf, sseToStdio, streamableHttpToStdio }))
+for (const [name, value] of Object.entries({ startSupergateway, configOf }))
   if (typeof value !== 'function') throw new Error(name + ' is ' + typeof value)
 if (pkg.version !== ${JSON.stringify(version)}) throw new Error('package.json ' + pkg.version)
 await exercise(startSupergateway)

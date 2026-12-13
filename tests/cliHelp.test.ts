@@ -33,19 +33,17 @@ const help = [
   '  --stateful               Whether the server is stateful. Only supported for stdio→StreamableHttp.  [boolean] [default: false]',
   '  --sessionTimeout         Session timeout in milliseconds. Only supported for stateful stdio→StreamableHttp. Defaults to 30 minutes of idleness; a client that disconnects without terminating its session used to keep its child process alive forever.  [number]',
   '  --protocolVersion        MCP protocol version to use for auto-initialization when the request has no MCP-Protocol-Version header. Defaults to "2024-11-05" if not specified.  [string] [default: "2024-11-05"]',
-  '  --config                 Read servers and settings from a JSON or JSONC file. It uses "mcpServers" like Claude Desktop, so one of those files works as-is. Gateway-wide flags (--port, --host, --logLevel, --logFormat, --exitWithProcess, --healthEndpoint, --apiKey, --apiKeyFile, --oauthDir) override it.  [string]',
+  '  --config                 Read servers and settings from a JSON or JSONC file. It uses "mcpServers" like Claude Desktop, so one of those files works as-is. Gateway-wide flags (--port, --host, --logLevel, --logFormat, --exitWithProcess, --healthEndpoint, --apiKey, --apiKeyFile) override it.  [string]',
   '  --printConfig            Print the config this command is equivalent to, secrets redacted, and exit  [boolean]',
   '  --checkConfig            Check the --config file and exit  [boolean]',
   "  --exitWithProcess        Shut down, stopping the MCP server, when process <pid> exits. Pass the launcher's PID (e.g. $$); it need not be the direct parent, so it works through npx. Checked about once a second.  [number]",
-  '  --oauth                  (SSE→stdio, Streamable HTTP→stdio) Sign in to the remote server with OAuth when it answers 401, and keep the login in --oauthDir. Any --oauth<Field> flag turns it on. Not --oauth2Bearer, which sends a fixed token  [boolean]',
+  '  --oauth                  (SSE→stdio, Streamable HTTP→stdio) Sign in to the remote server with OAuth when it answers 401, and keep the login in SUPERGATEWAY_OAUTH_DIR, else a directory in your user config. Any --oauth<Field> flag turns it on. Not --oauth2Bearer, which sends a fixed token  [boolean]',
   '  --oauthClientId          OAuth: the client you registered with the server; without it, one is had by a client metadata document or registered  [string]',
   "  --oauthClientSecret      OAuth: the client's secret. Visible in the process list: prefer SUPERGATEWAY_OAUTH_CLIENT_SECRET or --oauthClientSecretFile  [string]",
   '  --oauthClientSecretFile  OAuth: a file holding the client secret, read when used. Also SUPERGATEWAY_OAUTH_CLIENT_SECRET_FILE  [string]',
   '  --oauthLoginMethod       OAuth: how the user signs in: auto (default), browser, print (open nothing; print the address) or device. supergateway oauth login also takes paste  [string]',
   '  --oauthScopes            OAuth: the scopes to ask for, separated by spaces  [string]',
-  "  --oauthResource          OAuth: the resource to ask tokens for, if not the server's own; false to name none (Microsoft Entra)  [string]",
   '  --oauthCallbackPort      OAuth: the port of the default redirect URI; any free one unless set  [number]',
-  '  --oauthDir               Where OAuth logins are kept: SUPERGATEWAY_OAUTH_DIR unless set, else a directory in your user config. Also beside --config  [string]',
   '  --jwtIssuer              (stdio→SSE, stdio→WS, stdio→Streamable HTTP) Let in clients with an access token (a JWT) from this issuer, beside or instead of --apiKey. Repeat for several  [string]',
   "  --jwtAudience            JWT: who tokens must be for (aud); the server's resource unless set. Repeat for several  [string]",
   '  --help                   Show help  [boolean]',
@@ -57,8 +55,7 @@ test('--help lists every flag with its description, type, choices and default', 
 })
 
 // The OAuth and JWT flags that take text keep it as text: a client id or a
-// scope that looks like a number stays a string, and --oauthResource false
-// is the word the login reads, not a boolean.
+// scope that looks like a number stays a string.
 test('the OAuth and JWT text flags keep numbers and booleans as text', () => {
   const argv = cli([
     ...['--config', '1'],
@@ -67,8 +64,6 @@ test('the OAuth and JWT text flags keep numbers and booleans as text', () => {
     ...['--oauthClientSecretFile', '7'],
     ...['--oauthLoginMethod', '8'],
     ...['--oauthScopes', '9'],
-    ...['--oauthResource', 'false'],
-    ...['--oauthDir', '10'],
     ...['--jwtIssuer', '11'],
     ...['--jwtAudience', 'true'],
     ...['--oauthCallbackPort', '8080'],
@@ -82,8 +77,6 @@ test('the OAuth and JWT text flags keep numbers and booleans as text', () => {
       oauthClientSecretFile: argv.oauthClientSecretFile,
       oauthLoginMethod: argv.oauthLoginMethod,
       oauthScopes: argv.oauthScopes,
-      oauthResource: argv.oauthResource,
-      oauthDir: argv.oauthDir,
       jwtIssuer: argv.jwtIssuer,
       jwtAudience: argv.jwtAudience,
       oauthCallbackPort: argv.oauthCallbackPort,
@@ -96,8 +89,6 @@ test('the OAuth and JWT text flags keep numbers and booleans as text', () => {
       oauthClientSecretFile: '7',
       oauthLoginMethod: '8',
       oauthScopes: '9',
-      oauthResource: 'false',
-      oauthDir: '10',
       jwtIssuer: '11',
       jwtAudience: 'true',
       oauthCallbackPort: 8080,

@@ -127,10 +127,17 @@ const errorOf = (message: Record<string, unknown>) =>
   }
 
 test(
-  'the command line flags sign in as a file does: --oauth<Field> and --oauthDir, the server named by its URL',
+  'the command line flags sign in as a file does: --oauth<Field>, kept where SUPERGATEWAY_OAUTH_DIR says, the server named by its URL',
   options,
   async (t) => {
     const setup = await setUp(t)
+    // As the command line's environment: the process's own.
+    const before = process.env.SUPERGATEWAY_OAUTH_DIR
+    process.env.SUPERGATEWAY_OAUTH_DIR = setup.tokens
+    t.after(() => {
+      if (before === undefined) delete process.env.SUPERGATEWAY_OAUTH_DIR
+      else process.env.SUPERGATEWAY_OAUTH_DIR = before
+    })
     const record = (...args: unknown[]) => setup.lines.push(args.join(' '))
     const server = `${setup.mcp.origin}/mcp`
     const gateway = await startSupergateway(
@@ -139,7 +146,6 @@ test(
         outputTransport: 'streamableHttp',
         host: '127.0.0.1',
         port: 0,
-        oauthDir: setup.tokens,
         oauthClientId: 'gw',
         oauthLoginMethod: 'device',
       },
@@ -156,7 +162,7 @@ test(
     // The request waits for the login (loginWait is a file's only), which
     // is a device login named by the URL; signed in, it goes through.
     const waiting = rpc(url, initialize())
-    // Kept where --oauthDir says.
+    // Kept where SUPERGATEWAY_OAUTH_DIR says.
     await signIn(setup)
     assert.equal(setup.logins[0].server, server)
     assert.equal(setup.logins[0].userCode, 'ABCD-EFGH')

@@ -232,6 +232,8 @@ type Message = { [key: string]: any }
 
 const isRequest = (message: Message) =>
   'method' in message && message.id !== undefined
+const isNotification = (message: Message) =>
+  'method' in message && message.id === undefined
 
 // What a client is answered for a refused request: an error under its id.
 const refused = (message: Message, refusal: Refusal) => ({
@@ -246,7 +248,7 @@ const refused = (message: Message, refusal: Refusal) => ({
  * answering the server, is never refused: the server is waiting for it.
  */
 const passes = (message: Message, refusal: Refusal | undefined) =>
-  refusal === undefined || !('method' in message)
+  refusal === undefined || !(isRequest(message) || isNotification(message))
 
 /**
  * A server whose messages pass the `message` hook: each one to the server is

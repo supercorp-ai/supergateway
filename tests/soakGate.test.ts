@@ -19,10 +19,11 @@ import {
 // the GitHub API, or a waiver with a reason.
 
 const root = join(import.meta.dirname, '..')
+// Windows checks the workflow out with CRLF line endings.
 const soakWorkflow = readFileSync(
   join(root, '.github', 'workflows', 'release-soak.yaml'),
   'utf8',
-)
+).replace(/\r\n/g, '\n')
 
 const directory = (t: TestContext) => {
   const dir = mkdtempSync(join(tmpdir(), 'soak-gate-'))

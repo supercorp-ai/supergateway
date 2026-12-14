@@ -1,4 +1,4 @@
-import { test } from 'node:test'
+import { afterEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createServer, connect } from 'node:net'
@@ -21,7 +21,7 @@ import {
   type Logger,
 } from 'supergateway'
 import { gatewayTimeout, initialize, rpc } from './helpers/gateway-process.js'
-import { readyTimeout } from './helpers/slow-host.js'
+import { readyTimeout, requestTimeout } from './helpers/slow-host.js'
 import { declaredFlags, LIBRARY_FLAGS, CLI_ONLY } from '../src/flags.js'
 
 const mock = {
@@ -33,7 +33,8 @@ const identity = {
   command: process.execPath,
   args: ['tests/helpers/lifecycle-identity-peer.mjs'],
 }
-const options = { timeout: 30000 }
+// Scaled to the host, as the answers awaited inside them are.
+const options = { timeout: gatewayTimeout(30000) }
 const local = { port: 0, host: '127.0.0.1' }
 
 const recording = () => {
@@ -983,6 +984,13 @@ test('configOf: the config the flags stand for, nothing redacted', async () => {
 // A gateway on stdio output takes this process's stdin and stdout, so each
 // runs in a child of its own. Its process ends at the end of stdin only if
 // the gateway stopped everything it started.
+// A gateway a failed test left running would keep this file from ever
+// ending, and its group from saying anything more.
+const running = new Set<ReturnType<typeof spawn>>()
+afterEach(() => {
+  for (const child of running) child.kill('SIGKILL')
+})
+
 const onStdio = (
   flags: SupergatewayFlags,
   env: Record<string, string> = {},
@@ -996,17 +1004,25 @@ const onStdio = (
   child.stderr.on('data', (chunk) => (stderr += chunk))
   let stdout = ''
   child.stdout.on('data', (chunk) => (stdout += chunk))
+  running.add(child)
   const exited = new Promise<{ code: number | null; signal: string | null }>(
     (resolve) =>
-      child.once('close', (code, signal) => resolve({ code, signal })),
+      child.once('close', (code, signal) => {
+        running.delete(child)
+        resolve({ code, signal })
+      }),
   )
+  // Setup, not an assertion: a loaded runner gets more time, as it does for
+  // every other request a test makes.
   const answer = async (id: number) => {
-    for (let i = 0; i < 200; i++) {
+    const budget = requestTimeout(10000)
+    const started = Date.now()
+    while (Date.now() - started < budget) {
       const line = stdout.split('\n').find((one) => one.includes(`"id":${id}`))
       if (line) return JSON.parse(line)
       await delay(50)
     }
-    assert.fail(`no answer to ${id}: ${stderr}`)
+    assert.fail(`no answer to ${id} in ${budget}ms: ${stderr}`)
   }
   const send = (message: object) =>
     child.stdin.write(`${JSON.stringify(message)}\n`)

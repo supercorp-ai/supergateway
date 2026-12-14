@@ -436,6 +436,21 @@ test('a URL a remote server names may not point at this machine; one a local ser
       .href,
     'https://[1::ffff:7f00:1]/token',
   )
+  // Its last group may take all four digits (127.0.1.0), and the address
+  // ends there: one with a group after it is another address.
+  assert.throws(
+    () =>
+      oauthUrl('https://[::ffff:127.0.1.0]/token', 'token_endpoint', remote),
+    /points at this machine/,
+  )
+  assert.equal(
+    oauthUrl('https://[::ffff:7f00:1:2]/token', 'token_endpoint', remote).href,
+    'https://[::ffff:7f00:1:2]/token',
+  )
+  // A name that starts like a loopback address is a name.
+  for (const url of ['https://127.as.example/token', 'https://0.as.example/']) {
+    assert.equal(oauthUrl(url, 'token_endpoint', remote).href, url)
+  }
 })
 
 test('a POST is followed only where it stays a POST; other redirects are its answer', async (t) => {

@@ -828,8 +828,9 @@ test('a client that leaves while it waits for room gives up its place in the que
   await busy.answer(1)
   // Legacy: queued, then gone; the next one may queue in its place.
   const left = client(supply)
-  await delay(10)
+  await until(() => supply.pool.queued === 1)
   await left.peer.stop()
+  assert.equal(supply.pool.queued, 0)
   const queued = supply.modernChild()
   const starting = queued.start()
   await delay(10)
@@ -1265,8 +1266,13 @@ test('all: a 2026-07-28 request let in by its server shares the process of those
   await admitted.start()
   await joined.start()
   assert.equal(supply.pool.size, 1)
+  const [slot] = [...(supply.pool as any).held] as { holders: number }[]
+  assert.equal(slot.holders, 2)
+  // Each gives back its place as it closes.
   await joined.close()
+  assert.equal(slot.holders, 1)
   await admitted.close()
+  assert.equal(slot.holders, 0)
 })
 
 test('health without sharing: the probe makes its handshake at the default version', async (t) => {

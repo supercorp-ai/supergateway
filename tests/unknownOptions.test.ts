@@ -235,6 +235,13 @@ test('an unknown option named as a setting only the gateway sets is ignored, as 
   )
 })
 
+test('a dotted --toolNames still renames, as on 4.4.0, though it is warned of', () => {
+  const { warnings, argv } = runOf([...listening, '--toolNames.add', 'sum'])
+  assert.equal(warnings.length, 1)
+  assert.ok(warnings[0].startsWith('Ignored unknown option --'), warnings[0])
+  assert.deepEqual(argv.toolNames, { add: 'sum' })
+})
+
 test("the gateway's own flags still set what they stand for", () => {
   const { argv } = runOf([...listening, '--jwtIssuer', 'https://idp.example'])
   assert.equal((argv.jwt as { issuer: unknown }).issuer, 'https://idp.example')

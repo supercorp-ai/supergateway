@@ -447,3 +447,46 @@ test('a process that stops is sent nothing for the requests that failed with it'
   assert.equal(kept.outbound.size, 0)
   assert.equal(kept.progress.size, 0)
 })
+
+test('a cancellation reaches only the call it names, of the calls its request has in flight', async () => {
+  const { process, request } = setup()
+  const a = request()
+  await a.child.start()
+  await a.child.send(call(1) as never)
+  await a.child.send(call(2) as never)
+  const [first, second] = process.written
+  await a.child.send({
+    jsonrpc: '2.0',
+    method: 'notifications/cancelled',
+    params: { requestId: 2 },
+  } as never)
+  assert.equal(
+    process.last('notifications/cancelled').params.requestId,
+    second.id,
+  )
+  // The other is still owed its answer.
+  process.say({ jsonrpc: '2.0', id: first.id, result: {} })
+  assert.deepEqual(
+    a.received.map((m) => m.id),
+    [1],
+  )
+})
+
+test('a call given up on keeps no timer that holds the gateway open', async () => {
+  const timers = () =>
+    globalThis.process
+      .getActiveResourcesInfo()
+      .filter((kind) => kind === 'Timeout').length
+  const { request } = setup()
+  const a = request()
+  await a.child.start()
+  await a.child.send(call(1) as never)
+  const before = timers()
+  await a.child.send({
+    jsonrpc: '2.0',
+    method: 'notifications/cancelled',
+    params: { requestId: 1 },
+  } as never)
+  assert.equal(timers(), before)
+  await a.child.close()
+})

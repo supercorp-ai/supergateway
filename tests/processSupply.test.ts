@@ -17,6 +17,7 @@ import {
 } from '../src/lib/processSupply.js'
 import { PoolAborted, PoolBusy, RESTART_LIMIT } from '../src/lib/processPool.js'
 import type { ChildOwner } from '../src/lib/peer.js'
+import { DEFAULT_PROTOCOL_VERSION } from '../src/lib/childInitialization.js'
 import type { ProcessOptions } from '../src/config/configTypes.js'
 
 // A server's processes under its settings, driven directly: which process a
@@ -827,8 +828,9 @@ test('a client that leaves while it waits for room gives up its place in the que
   await busy.answer(1)
   // Legacy: queued, then gone; the next one may queue in its place.
   const left = client(supply)
-  await delay(10)
+  await until(() => supply.pool.queued === 1)
   await left.peer.stop()
+  assert.equal(supply.pool.queued, 0)
   const queued = supply.modernChild()
   const starting = queued.start()
   await delay(10)
@@ -1242,4 +1244,41 @@ test('a session past maxSessions is refused, and told when to retry', () => {
     },
     id: null,
   })
+})
+
+test('all: a client that ends its input gives back its place on the shared process', async (t) => {
+  const { supply } = setup(t, { processSharing: 'all' })
+  const a = client(supply, supply.admitNow('legacy'))
+  a.peer.write(initialize(1))
+  await a.answer(1)
+  const [slot] = [...(supply.pool as any).held] as { holders: number }[]
+  assert.equal(slot.holders, 1)
+  a.peer.end()
+  assert.equal(slot.holders, 0)
+  await a.peer.stop()
+})
+
+test('all: a 2026-07-28 request let in by its server shares the process of those admitted', async (t) => {
+  const { supply } = setup(t, { processSharing: 'all' })
+  const admitted = supply.modernChild(await supply.admit('modern'))
+  // Let in as it starts, as a combined server's request is.
+  const joined = supply.modernChild()
+  await admitted.start()
+  await joined.start()
+  assert.equal(supply.pool.size, 1)
+  const [slot] = [...(supply.pool as any).held] as { holders: number }[]
+  assert.equal(slot.holders, 2)
+  // Each gives back its place as it closes.
+  await joined.close()
+  assert.equal(slot.holders, 1)
+  await admitted.close()
+  assert.equal(slot.holders, 0)
+})
+
+test('health without sharing: the probe makes its handshake at the default version', async (t) => {
+  const { supply } = setup(t, { processSharing: 'sequential' })
+  assert.deepEqual(await supply.health(), { ok: true })
+  // The probe's process is kept, under the handshake it made.
+  const [slot] = [...(supply.pool as any).held] as { key: string }[]
+  assert.equal(JSON.parse(slot.key).protocolVersion, DEFAULT_PROTOCOL_VERSION)
 })

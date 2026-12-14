@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseCli, unknownArguments } from '../src/cli.js'
+import { resolveInvocation, type Sources } from '../src/invocation.js'
 import {
   gatewayTimeout,
   initialize,
@@ -167,6 +168,92 @@ test("yargs' own options and keys are not warned", () => {
 
 test('a command line with nothing unknown has no warnings', () => {
   assert.deepEqual(warningsFor(['--stdio', peerCommand]), [])
+})
+
+// What the gateway runs a command line as, after warning of what it ignores.
+const runOf = (args: string[], files: Record<string, string> = {}) => {
+  const cli = parseCli(args)
+  const warnings = unknownArguments(args, cli)
+  const sources: Sources = {
+    env: {},
+    readFile: (path) => {
+      if (path in files) return files[path]
+      throw new Error(`no file ${path}`)
+    },
+  }
+  const resolved = resolveInvocation(args, cli, sources)
+  assert.ok('run' in resolved, JSON.stringify(resolved))
+  const { run } = resolved
+  return {
+    warnings,
+    argv: ('argv' in run ? run.argv : run.servers[0].argv) as Record<
+      string,
+      unknown
+    >,
+  }
+}
+
+const listening = [
+  '--stdio',
+  peerCommand,
+  '--outputTransport',
+  'streamableHttp',
+  '--baseUrl',
+  'https://gw.example',
+]
+
+test('an unknown option named as a setting only the gateway sets is ignored, as warned', () => {
+  for (const [extra, key] of [
+    [['--jwt.issuer', 'https://idp.example'], 'jwt'],
+    [['--jwt.issuer', 'not a url', '--jwt.algorithms', 'HS256'], 'jwt'],
+    [['--jwt', 'x'], 'jwt'],
+    [['--signIn.clientId', 'abc'], 'signIn'],
+    [['--sign-in.client-id', 'abc'], 'signIn'],
+    [['--processes.maxProcesses', '3'], 'processes'],
+    [['--limits.requestTimeout', '5'], 'limits'],
+  ] as const) {
+    const { warnings, argv } = runOf([...listening, ...extra])
+    assert.equal(warnings.length, 1, extra.join(' '))
+    assert.ok(warnings[0].startsWith('Ignored unknown option --'), warnings[0])
+    assert.equal(argv[key], undefined, extra.join(' '))
+  }
+  // A remote server's sign-in, as for --oauth.
+  const remote = ['--streamableHttp', 'https://mcp.example/mcp']
+  assert.equal(
+    runOf([...remote, '--signIn.clientId', 'abc']).argv.signIn,
+    undefined,
+  )
+  // Beside --config, too.
+  const file = JSON.stringify({
+    mcpServers: { s: { command: 'node', args: ['server.js'] } },
+  })
+  assert.equal(
+    runOf(['--config', 'c.json', '--jwt.issuer', 'https://idp.example'], {
+      'c.json': file,
+    }).argv.jwt,
+    undefined,
+  )
+})
+
+test('a dotted --toolNames still renames, as on 4.4.0, though it is warned of', () => {
+  const { warnings, argv } = runOf([...listening, '--toolNames.add', 'sum'])
+  assert.equal(warnings.length, 1)
+  assert.ok(warnings[0].startsWith('Ignored unknown option --'), warnings[0])
+  assert.deepEqual(argv.toolNames, { add: 'sum' })
+})
+
+test("the gateway's own flags still set what they stand for", () => {
+  const { argv } = runOf([...listening, '--jwtIssuer', 'https://idp.example'])
+  assert.equal((argv.jwt as { issuer: unknown }).issuer, 'https://idp.example')
+  const remote = runOf([
+    '--streamableHttp',
+    'https://mcp.example/mcp',
+    '--oauthClientId',
+    'abc',
+  ]).argv
+  assert.deepEqual((remote.signIn as { settings: unknown }).settings, {
+    clientId: 'abc',
+  })
 })
 
 const prefix = '[supergateway] '

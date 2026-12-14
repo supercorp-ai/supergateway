@@ -42,7 +42,8 @@ permissions:
   contents: read
 
 env:
-  SUPERCOV: supercov@5.1.0
+  # Supercov's newest release, resolved once by the baseline (below) so
+  # every job of a run measures with the same version.
   # One command, measured by the baseline and run by the shards. Keep it
   # literal, with no `$` and no --test-shard: Supercov narrows each run to
   # the one test file it needs by rewriting this command, and gives up on a
@@ -64,12 +65,22 @@ jobs:
       base: ${{ steps.scope.outputs.base }}
       width: ${{ steps.scope.outputs.width }}
       key: ${{ steps.scope.outputs.key }}
+      supercov: ${{ steps.supercov.outputs.supercov }}
       shards: ${{ steps.shards.outputs.shards }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+      # Always the newest Supercov. The exact version goes into the cache
+      # keys, so a resumed round never mixes verdicts from two versions.
+      - name: Resolve the newest Supercov
+        id: supercov
+        run: |
+          version=$(npm view supercov version)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "supercov=supercov@$version" >> "$GITHUB_OUTPUT"
+          echo "SUPERCOV=supercov@$version" >> "$GITHUB_ENV"
       - name: Resolve the diff and cap the number of workers
         id: scope
         env:
@@ -144,6 +155,8 @@ jobs:
     name: Shard ${{ matrix.shard }}
     needs: baseline
     if: needs.baseline.outputs.shards != '[]'
+    env:
+      SUPERCOV: ${{ needs.baseline.outputs.supercov }}
     runs-on: ubuntu-latest
     # The pass stops itself at its budget and saves what it decided.
     timeout-minutes: 330
@@ -219,6 +232,7 @@ jobs:
     needs: [baseline, shard]
     if: always() && needs.baseline.result == 'success' && needs.baseline.outputs.shards != '[]'
     env:
+      SUPERCOV: ${{ needs.baseline.outputs.supercov }}
       BASE: ${{ needs.baseline.outputs.base }}
       WIDTH: ${{ needs.baseline.outputs.width }}
     runs-on: ubuntu-latest

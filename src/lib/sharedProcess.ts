@@ -377,9 +377,9 @@ export class SharedProcess {
       })
     })
     // Its progress tokens went with its requests (giveUp).
-    this.subscribers.forEach((sessions, uri) => {
-      if (sessions.has(session)) this.unsubscribed(session, uri)
-    })
+    this.subscribers.forEach((_sessions, uri) =>
+      this.unsubscribed(session, uri),
+    )
     ;[this.asked, this.elicitations, this.tasks].forEach((map) =>
       map.forEach((owner, key) => {
         if (owner === session) map.delete(key)

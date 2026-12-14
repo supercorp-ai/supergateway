@@ -1296,3 +1296,19 @@ test('a message from the process with neither id nor method goes to the busy ses
   process.say({ jsonrpc: '2.0', result: {} })
   assert.deepEqual(a.received.at(-1), { jsonrpc: '2.0', result: {} })
 })
+
+test('a request given up on keeps no timer that holds the gateway open', async () => {
+  const timers = () =>
+    globalThis.process
+      .getActiveResourcesInfo()
+      .filter((kind) => kind === 'Timeout').length
+  const { a } = await ready()
+  a.send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: {} })
+  const before = timers()
+  a.send({
+    jsonrpc: '2.0',
+    method: 'notifications/cancelled',
+    params: { requestId: 2 },
+  })
+  assert.equal(timers(), before)
+})

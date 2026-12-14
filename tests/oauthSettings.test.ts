@@ -35,6 +35,7 @@ test('registration defaults and authorization parameters stay with their owner',
   for (const field of [
     'clientPrivateKey',
     'clientPrivateKeyFile',
+    'callbackPort',
     'redirectUrl',
   ]) {
     const top = { settings: { [field]: 'value' }, problems: [] }

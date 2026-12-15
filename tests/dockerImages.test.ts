@@ -1,6 +1,8 @@
 import { test, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
+import { request } from 'node:http'
+import { WebSocket } from 'ws'
 import { readFileSync } from 'node:fs'
 import { unusedPort, requestTimeout } from './helpers/gateway-process.js'
 
@@ -485,3 +487,144 @@ for (const mismatch of ['version', 'digest']) {
     },
   )
 }
+
+// A browser reaching a container through a published port (`-p`), as with
+// docker run, Compose, or a proxy container in front. Inside the container
+// the connection arrives on its own network address from Docker's gateway:
+// neither loopback nor one of its own addresses. So none of the browser
+// checks refuses it, even the shapes refused on a bare machine. The
+// container's port is not published on the machine itself, so a page there
+// can't reach it under its own port.
+const browserShapes = (port: number): Record<string, string>[] => [
+  { host: `evil.test:${port}`, 'sec-fetch-site': 'same-origin' },
+  { host: 'evil.test:8000', 'sec-fetch-site': 'same-origin' },
+  { host: 'evil.test:8000', origin: 'null' },
+  { host: 'app.example.com', origin: 'https://app.example.com' },
+  { host: 'mymac.local:8000', origin: 'null' },
+  { host: `localhost:${port}`, origin: 'http://localhost:6274' },
+]
+
+const status = (
+  port: number,
+  path: string,
+  method: string,
+  headers: Record<string, string>,
+) =>
+  new Promise<number>((resolve, reject) => {
+    const req = request(
+      {
+        host: '127.0.0.1',
+        port,
+        path,
+        method,
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          ...headers,
+        },
+        timeout: requestTimeout(10000),
+      },
+      (res) => {
+        res.destroy()
+        resolve(res.statusCode!)
+      },
+    )
+    req.on('timeout', () => req.destroy(Error('no answer')))
+    req.on('error', reject)
+    req.end(
+      method === 'POST'
+        ? JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: {
+              protocolVersion: '2025-06-18',
+              capabilities: {},
+              clientInfo: { name: 'docker', version: '1.0.0' },
+            },
+          })
+        : undefined,
+    )
+  })
+
+const upgraded = (port: number, headers: Record<string, string>) =>
+  new Promise<number>((resolve, reject) => {
+    const { origin, ...rest } = headers
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/message`, {
+      ...(origin ? { origin } : {}),
+      headers: rest,
+    })
+    socket.once('open', () => {
+      socket.close()
+      resolve(101)
+    })
+    socket.once('unexpected-response', (_req, res) => {
+      res.resume()
+      resolve(res.statusCode!)
+    })
+    socket.once('error', reject)
+  })
+
+for (const [output, path, method] of [
+  ['sse', '/sse', 'GET'],
+  ['streamableHttp', '/mcp', 'POST'],
+  ['ws', '/message', 'GET'],
+] as const)
+  test(
+    `docker: browsers reach a ${output} gateway through a published port`,
+    { skip: !ENABLED, timeout: 180000 },
+    async (t) => {
+      const port = await unusedPort()
+      const id = docker([
+        'run',
+        '-d',
+        '-v',
+        `${process.cwd()}:/app:ro`,
+        '-w',
+        '/app',
+        '-p',
+        `127.0.0.1:${port}:8000`,
+        `${TAG}:base`,
+        '--stdio',
+        'node tests/helpers/mock-mcp-server.js stdio',
+        '--port',
+        '8000',
+        '--outputTransport',
+        output,
+        '--healthEndpoint',
+        '/healthz',
+      ]).trim()
+      t.after(() => {
+        spawnSync('docker', ['rm', '-f', id], { stdio: 'ignore' })
+      })
+      const deadline = Date.now() + 60000
+      for (;;) {
+        // The published port is open before the gateway inside binds to it.
+        const up = await status(port, '/healthz', 'GET', {}).catch(() => 0)
+        if (up === 200) break
+        if (Date.now() > deadline)
+          assert.fail(`container never served:\n${docker(['logs', id])}`)
+        await new Promise((resolve) => setTimeout(resolve, 500))
+      }
+      const got = []
+      for (const headers of browserShapes(port))
+        got.push(
+          output === 'ws'
+            ? await upgraded(port, headers)
+            : await status(port, path, method, headers),
+        )
+      if (output === 'ws')
+        got.push(
+          await upgraded(port, {
+            origin: 'https://app.example.com',
+            host: `127.0.0.1:${port}`,
+          }),
+        )
+      const served = output === 'ws' ? 101 : 200
+      assert.deepEqual(
+        got,
+        got.map(() => served),
+        docker(['logs', id]),
+      )
+    },
+  )

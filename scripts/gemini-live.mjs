@@ -153,9 +153,12 @@ seen.length = 0
 
 // One question, retried while the free tier is busy, limited or times out.
 let lastCall = 0
+let quotaGone = false
 const ask = async (key) => {
   let status, text
-  for (let attempt = 0; attempt < 8; attempt++) {
+  // The free tier allows about 20 requests a day: a run needs 2, and retries
+  // are capped so a busy day can't use up the rest.
+  for (let attempt = 0; attempt < 4; attempt++) {
     const model = MODELS[attempt % MODELS.length]
     await delay(Math.max(0, lastCall + 13000 - Date.now())) // 5 requests a minute
     lastCall = Date.now()
@@ -189,6 +192,10 @@ const ask = async (key) => {
     )
     if (status === 200 || key !== KEY) break
     if (status === 400 || status === 401 || status === 403) break
+    if (status === 429 && /per day/i.test(text)) {
+      quotaGone = true
+      break
+    }
     const asked = Number(/retry in (\d+(?:\.\d+)?)s/i.exec(text)?.[1])
     await delay(asked ? asked * 1000 + 2000 : 15000)
   }
@@ -199,6 +206,12 @@ const answer = await ask(KEY)
 const google = seen.filter((e) => e.keyed)
 const step = (method, ok = (s) => s < 300) =>
   google.some((e) => e.method === method && ok(e.status))
+if (quotaGone)
+  check(
+    "Gemini's free daily quota isn't used up (it resets daily; rerun then)",
+    false,
+    answer.text.slice(0, 500),
+  )
 check('Gemini answered', answer.status === 200, answer.text.slice(0, 2000))
 check(
   'Google initialized a session with the key',
@@ -225,7 +238,14 @@ check(
 
 // A wrong key gets refused, and no tool runs.
 seen.length = 0
+quotaGone = false
 const refused = await ask(`not-${KEY}`)
+if (quotaGone)
+  check(
+    "Gemini's free daily quota isn't used up, for the wrong-key case (it resets daily; rerun then)",
+    false,
+    refused.text.slice(0, 500),
+  )
 check(
   'with a wrong key, Gemini got no answer from the gateway',
   refused.status !== 200 || !seen.some((e) => e.method === 'tools/call'),

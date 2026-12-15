@@ -1,3 +1,4 @@
+import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import { spawn } from 'child_process'
 import { StringDecoder } from 'node:string_decoder'
 import type { Logger } from '../types.js'
@@ -11,6 +12,7 @@ import {
   type ServerSource,
 } from '../lib/serverSource.js'
 import type { BridgeLifecycle } from '../lib/stdioBridge.js'
+import { parseMessage } from '../lib/exactNumbers.js'
 
 export type CombinedToStdioArgs = ServerSource & {
   logger: Logger
@@ -72,7 +74,7 @@ export function combinedToStdio(args: CombinedToStdioArgs) {
       if (!line.trim()) return
       // Not JSON, or JSON that is no message: said, and the session goes on.
       try {
-        peer.write(JSON.parse(line))
+        peer.write(parseMessage(line) as JSONRPCMessage)
       } catch {
         logger.error(`Invalid message on stdin: ${line}`)
       }

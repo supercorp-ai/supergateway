@@ -1,5 +1,5 @@
 import type { CorsOptions } from 'cors'
-import type { Express } from 'express'
+import type { Express, NextFunction, Request, Response } from 'express'
 import type { Logger } from '../types.js'
 import { escapeSseJsonSeparators } from './escapeSseJsonSeparators.js'
 import { setResponseHeaders } from './headers.js'
@@ -13,6 +13,7 @@ import {
 } from './inboundAuth.js'
 import { refuseRebinding } from './browserGuard.js'
 import { healthHandler, type ServerHealth } from './serverHealth.js'
+import { numberReviver, routingPlain } from './exactNumbers.js'
 
 /**
  * The Express app both Streamable HTTP gateways start from, with everything
@@ -63,7 +64,16 @@ export function streamableHttpApp(
     next()
   })
   // Same ceiling the SDK applies to SSE messages; express defaults to 100 kB.
-  const parseJson = [express.json({ limit: '4mb' }), jsonBodyErrors]
+  // Numbers in a body are kept as sent where Node can (exactNumbers.ts),
+  // except those the gateway routes by.
+  const parseJson = [
+    express.json({ limit: '4mb', reviver: numberReviver }),
+    jsonBodyErrors,
+    (req: Request, _res: Response, next: NextFunction) => {
+      routingPlain(req.body)
+      next()
+    },
+  ]
   // Without keys, bodies are read here, as they always were. With keys or
   // tokens, not until the request has presented one: an unauthenticated
   // caller must not make the gateway read and parse up to 4 MB, and gets

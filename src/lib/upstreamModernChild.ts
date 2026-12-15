@@ -3,6 +3,7 @@ import type { RemoteServer } from './upstreamPeer.js'
 import type { Logger } from '../types.js'
 import { encodedHeader, mirroredHeaders } from './modernHeaders.js'
 import { remoteFetch } from './redirects.js'
+import { parseMessage } from './exactNumbers.js'
 export { MODERN_VERSION } from './modernVersion.js'
 
 export { remoteSpeaksModern, SPEAKS_FOR_MS } from './remoteSpeaksModern.js'
@@ -120,7 +121,8 @@ export class UpstreamModernChild implements ModernChild {
       this.onmessage?.(message)
     }
     if (type.includes('text/event-stream')) await this.events(response, deliver)
-    else if (type.includes('application/json')) deliver(await response.json())
+    else if (type.includes('application/json'))
+      deliver(parseMessage(await response.text()))
     else if (!response.ok)
       throw new Error(`The remote server answered ${response.status}`)
     if (!answered)
@@ -141,7 +143,7 @@ export class UpstreamModernChild implements ModernChild {
           .filter((line) => line.startsWith('data:'))
           .map((line) => line.slice(5).replace(/^ /, ''))
           .join('\n')
-        if (data) deliver(JSON.parse(data))
+        if (data) deliver(parseMessage(data))
       }
       // No faster than the client reads.
       await this.held

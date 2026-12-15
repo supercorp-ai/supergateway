@@ -3,6 +3,7 @@ import type { ChildProcessWithoutNullStreams } from 'child_process'
 import { StringDecoder } from 'node:string_decoder'
 import { LineSplitter } from './lineSplitter.js'
 import { holdOutput } from './outputBackpressure.js'
+import { parseMessage } from './exactNumbers.js'
 
 /** Where one child's output goes. A handoff moves a child to a new owner. */
 export interface ChildOwner {
@@ -64,7 +65,7 @@ export const processPeer =
         if (!line.trim()) return
         starting.answered()
         try {
-          owner.message(JSON.parse(line), line)
+          owner.message(parseMessage(line), line)
         } catch {
           owner.nonJson(line)
         }

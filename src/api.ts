@@ -379,6 +379,7 @@ export type {
   LoginCode as SupergatewayLoginCode,
   LoginStatus as SupergatewayLoginStatus,
 } from './lib/loginDenial.js'
+import { plainCopy } from './lib/exactNumbers.js'
 
 const silent: GatewayLogger = { info() {}, error() {} }
 
@@ -518,12 +519,13 @@ function hooksOf(
       message: (direction: 'toServer' | 'toClient', message: object) =>
         refusing(
           'onMessage',
-          // A copy: what the hook does with it never changes what is sent.
+          // A copy: what the hook does with it never changes what is sent;
+          // its numbers are plain, as JSON.parse gives them.
           () =>
             onMessage({
               server,
               direction,
-              message: structuredClone(message) as Record<string, unknown>,
+              message: plainCopy(message) as Record<string, unknown>,
             }),
           { code: -32603, message: 'The message could not be checked' },
         ),

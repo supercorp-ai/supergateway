@@ -1,5 +1,6 @@
 import { type ReadHeader, HeaderMismatch } from './headerMismatch.js'
 import { decodedHeader } from './encodedHeader.js'
+import { plainNumber } from './exactNumbers.js'
 
 type ObjectValue = Record<string, unknown>
 const object = (value: unknown): ObjectValue =>
@@ -8,18 +9,22 @@ const object = (value: unknown): ObjectValue =>
     : {}
 
 // An integer argument is compared as a number, so a header of "1.0" mirrors
-// 1; any other argument as its string form.
+// 1; any other argument as its string form. A number kept as sent
+// (exactNumbers.ts) also mirrors the text it was sent as.
 const mirrors = (
   field: ObjectValue,
   value: unknown,
   received: string | undefined,
-) =>
-  field.type === 'integer' &&
-  typeof value === 'number' &&
-  received !== undefined &&
-  /^-?\d+(\.\d+)?$/.test(received)
-    ? Number(received) === value
-    : received === String(value)
+) => {
+  const plain = plainNumber(value)
+  if (plain !== value && received === JSON.stringify(value)) return true
+  return field.type === 'integer' &&
+    typeof plain === 'number' &&
+    received !== undefined &&
+    /^-?\d+(\.\d+)?$/.test(received)
+    ? Number(received) === plain
+    : received === String(plain)
+}
 
 // An argument whose schema names an x-mcp-header must be mirrored in that
 // header, when the call gives it a value.

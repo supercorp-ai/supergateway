@@ -9,6 +9,7 @@ import { holdOutput } from './outputBackpressure.js'
 import { spawnCommand, type ChildCommand } from './childCommand.js'
 import type { OwnedChildProcesses } from './ownedChildProcesses.js'
 import type { PoolProcess } from './processPool.js'
+import { parseMessage } from './exactNumbers.js'
 
 /**
  * A server process that can outlive one client: what it says goes to its
@@ -58,7 +59,7 @@ export class ServerProcess implements PoolProcess {
         this.starting.answered()
         let message: unknown
         try {
-          message = JSON.parse(line)
+          message = parseMessage(line)
         } catch {
           this.owner.nonJson(line)
           return

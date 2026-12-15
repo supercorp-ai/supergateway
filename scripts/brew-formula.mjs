@@ -5,9 +5,13 @@
 //   brew install supercorp-ai/tap/supergateway
 //
 // Apple Silicon Macs and Linux get the standalone executable from the GitHub
-// release, so nothing else is installed. Node cannot build one for Intel Macs,
-// so there the formula installs the npm package on Homebrew's Node, the way
-// homebrew-core installs Node CLIs. Either way the command is `supergateway`.
+// release, so nothing else is installed. We build none for Intel Macs, so
+// there the formula installs the npm package and runs it on Node's own build
+// for Intel Macs, kept inside the formula. Homebrew's Node would do too, but
+// Homebrew builds none for Intel Macs since September 2026: installing it
+// compiles Node and its build tools from source, for about an hour (#479).
+// Either way the command is `supergateway`, and the Node it runs on is not on
+// the PATH of the servers it starts.
 //
 // A formula carries a sha256 per platform, which changes every release, so it
 // is generated rather than edited. The npm package has to be published first.
@@ -23,6 +27,26 @@ const version =
   JSON.parse(readFileSync(resolve(repository, 'package.json'), 'utf8')).version
 const release = `https://github.com/supercorp-ai/supergateway/releases/download/v${version}`
 
+// The newest Node 24, the line the standalone executables are built with.
+const NODE_LINE = 'v24.'
+const nodeRelease = (await json('https://nodejs.org/dist/index.json')).find(
+  (release) =>
+    release.version.startsWith(NODE_LINE) &&
+    release.files.includes('osx-x64-tar'),
+)
+if (!nodeRelease) throw new Error(`No Node ${NODE_LINE}x build for Intel Macs`)
+const nodeVersion = nodeRelease.version
+const nodeArchive = `node-${nodeVersion}-darwin-x64.tar.gz`
+const nodeUrl = `https://nodejs.org/dist/${nodeVersion}/${nodeArchive}`
+// The checksum Node publishes for it, which the download must also match.
+const nodeSha256 = (
+  await text(`https://nodejs.org/dist/${nodeVersion}/SHASUMS256.txt`)
+)
+  .split('\n')
+  .map((line) => line.trim().split(/\s+/))
+  .find(([, name]) => name === nodeArchive)?.[0]
+if (!nodeSha256) throw new Error(`No checksum published for ${nodeArchive}`)
+
 // Homebrew runs on macOS and glibc Linux; the musl and Windows executables
 // have no formula.
 const platforms = [
@@ -36,9 +60,9 @@ const platforms = [
     cpu: 'on_intel',
     url: `https://registry.npmjs.org/supergateway/-/supergateway-${version}.tgz`,
     comment:
-      '# Node cannot build a standalone executable for Intel Macs, so they get\n' +
-      "      # the npm package on Homebrew's Node.",
-    dependsOn: 'node',
+      "# No standalone executable for Intel Macs: the npm package, on Node's\n" +
+      "      # own build for them. Homebrew's Node would be compiled from source.",
+    resource: { name: 'node', url: nodeUrl, sha256: nodeSha256 },
   },
   {
     block: 'on_linux',
@@ -52,15 +76,26 @@ const platforms = [
   },
 ]
 
-async function checksum(url) {
+async function download(url) {
   const response = await fetch(url, { redirect: 'follow' })
   if (!response.ok) throw new Error(`${url}: ${response.status}`)
-  return createHash('sha256')
-    .update(Buffer.from(await response.arrayBuffer()))
-    .digest('hex')
+  return Buffer.from(await response.arrayBuffer())
 }
+async function json(url) {
+  return JSON.parse((await download(url)).toString('utf8'))
+}
+async function text(url) {
+  return (await download(url)).toString('utf8')
+}
+const checksum = async (url) =>
+  createHash('sha256')
+    .update(await download(url))
+    .digest('hex')
 
 for (const platform of platforms) platform.sha256 = await checksum(platform.url)
+for (const { resource } of platforms)
+  if (resource && (await checksum(resource.url)) !== resource.sha256)
+    throw new Error(`${resource.url} does not match its published checksum`)
 
 const section = (block) => {
   const inner = platforms
@@ -71,8 +106,11 @@ const section = (block) => {
         (platform.comment ? `      ${platform.comment}\n` : '') +
         `      url "${platform.url}"\n` +
         `      sha256 "${platform.sha256}"\n` +
-        (platform.dependsOn
-          ? `      depends_on "${platform.dependsOn}"\n`
+        (platform.resource
+          ? `\n      resource "${platform.resource.name}" do\n` +
+            `        url "${platform.resource.url}"\n` +
+            `        sha256 "${platform.resource.sha256}"\n` +
+            `      end\n`
           : '') +
         `    end`,
     )
@@ -94,8 +132,18 @@ ${section('on_linux')}
 
   def install
     if OS.mac? && Hardware::CPU.intel?
-      system "npm", "install", *std_npm_args
-      bin.install_symlink libexec.glob("bin/*")
+      node = libexec/"node"
+      resource("node").stage(node)
+      ENV.prepend_path "PATH", node/"bin"
+      system node/"bin/npm", "pack", "--ignore-scripts"
+      system node/"bin/npm", "install", "--global", "--ignore-scripts",
+             "--prefix=#{libexec}", "--cache=#{HOMEBREW_CACHE}/npm_cache",
+             "supergateway-#{version}.tgz"
+      (bin/"supergateway").write <<~SH
+        #!/bin/bash
+        exec "#{node}/bin/node" "#{libexec}/lib/node_modules/supergateway/dist/index.js" "$@"
+      SH
+      chmod 0755, bin/"supergateway"
     else
       bin.install "supergateway"
     end

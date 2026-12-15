@@ -1438,6 +1438,7 @@ In stdio→SSE mode only the path of `--baseUrl` reaches clients: `--baseUrl htt
 
 ## Contributors
 
+- [@ujjwalD16](https://github.com/ujjwalD16)
 - [@sableproof](https://github.com/sableproof)
 - [@NarenAdithya14](https://github.com/NarenAdithya14)
 - [@p0larb3ar](https://github.com/p0larb3ar)

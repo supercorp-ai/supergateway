@@ -3,9 +3,9 @@
 // with a token the gateway checks, and call a tool. Then once with a token
 // for another resource, which must get nowhere.
 //
-// The connector takes a ready token, so this doesn't cover the sign-in
-// claude.ai's connectors do themselves; tests/claudeConnectorFlow.test.ts
-// replays that, offline.
+// The connector takes a ready token: scripts/claude-code-oauth.mjs has
+// Claude Code sign in by itself, and tests/claudeConnectorFlow.test.ts
+// replays claude.ai's documented sign-in, offline.
 //
 // Needs: ANTHROPIC_API_KEY, `cloudflared` on PATH, @anthropic-ai/sdk
 // installed, a built dist/ (or SUPERGATEWAY_BIN). Run with tsx, from the

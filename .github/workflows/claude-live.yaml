@@ -1,13 +1,23 @@
-name: Real Claude
+name: Real clients
 
+# Real MCP clients from Anthropic and Google against the gateway.
+#
 # The real Claude against a gateway with `jwt`, two ways:
 # - through the Messages API MCP connector, behind a public tunnel, with a
 #   token handed to it (scripts/claude-live.mjs);
 # - Claude Code, which signs in by itself (discovery, registration, PKCE,
 #   token), uses a tool, and refreshes its expired token
 #   (scripts/claude-code-oauth.mjs).
-# Together they cost about 40 cents a run, so the workflow runs on demand and
-# before a release, never on pull requests.
+# And the real Gemini: Google's servers connect through the Gemini API's remote
+# MCP tool, with the gateway's API key, and call a tool
+# (scripts/gemini-live.mjs; the free tier is enough).
+#
+# The public URL comes from scripts/lib/tunnel.mjs: srv.us, else localtunnel,
+# neither needing an account; or a named Cloudflare tunnel when
+# CLOUDFLARE_TUNNEL_TOKEN and the CI_TUNNEL_URL variable are set (one job at a
+# time uses that, so the Gemini job follows the Claude one).
+# Claude costs about 40 cents a run, so the workflow runs on demand and before
+# a release, never on pull requests.
 
 on:
   workflow_dispatch:
@@ -25,6 +35,10 @@ on:
     secrets:
       ANTHROPIC_API_KEY:
         required: true
+      GEMINI_API_KEY:
+        required: true
+      CLOUDFLARE_TUNNEL_TOKEN:
+        required: false
 
 permissions:
   contents: read
@@ -64,12 +78,55 @@ jobs:
       - name: Claude calls a tool through the gateway
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLOUDFLARE_TUNNEL_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}
+          PUBLIC_URL: ${{ vars.CI_TUNNEL_URL }}
         run: |
           if [ -z "$ANTHROPIC_API_KEY" ]; then
             echo "::error::ANTHROPIC_API_KEY is not set"
             exit 1
           fi
           npx tsx scripts/claude-live.mjs
+
+  gemini:
+    name: Gemini calls a tool through the gateway
+    # After the Claude job: the named tunnel serves one job at a time.
+    needs: claude
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - name: Build, or install the published version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [ -n "$VERSION" ]; then
+            mkdir -p "$RUNNER_TEMP/sg" && cd "$RUNNER_TEMP/sg"
+            npm init -y >/dev/null && npm i "supergateway@$VERSION"
+            echo "SUPERGATEWAY_BIN=$RUNNER_TEMP/sg/node_modules/supergateway/dist/index.js" >> "$GITHUB_ENV"
+          else
+            npm run build
+          fi
+      - name: cloudflared
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/cloudflared" https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x "$RUNNER_TEMP/cloudflared"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Gemini calls a tool through the gateway
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CLOUDFLARE_TUNNEL_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}
+          PUBLIC_URL: ${{ vars.CI_TUNNEL_URL }}
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "::error::GEMINI_API_KEY is not set"
+            exit 1
+          fi
+          node scripts/gemini-live.mjs
 
   claude-code:
     name: Claude Code signs in by itself and calls a tool

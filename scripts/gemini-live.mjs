@@ -8,9 +8,8 @@
 // and rate limited, so busy, limited and timed-out answers are retried, with
 // the wait Google asks for.
 //
-// Needs: GEMINI_API_KEY, `cloudflared` on PATH, a built dist/ (or
-// SUPERGATEWAY_BIN). For a stable URL, CLOUDFLARE_TUNNEL_TOKEN and PUBLIC_URL
-// (scripts/lib/tunnel.mjs). Run from the repository root:
+// Needs: GEMINI_API_KEY, a built dist/ (or
+// SUPERGATEWAY_BIN); the tunnel is scripts/lib/tunnel.mjs (no account needed). Run from the repository root:
 //   node scripts/gemini-live.mjs
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -44,6 +43,9 @@ const finish = () => {
   )
   process.exit(failures.length ? 1 : 0)
 }
+
+// The public URL first: the tunnel is checked on the free port.
+const base = await openTunnel(PORT, children)
 
 // The gateway, behind a logger that records each request from outside.
 const lines = []
@@ -118,7 +120,6 @@ const logger = createServer((req, res) => {
 })
 logger.listen(PORT, '127.0.0.1')
 
-const base = await openTunnel(PORT, children)
 const url = `${base}/mcp`
 console.log('MCP URL:', url)
 const reachable = await waitThrough(async () => {

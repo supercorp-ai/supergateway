@@ -12,9 +12,10 @@ name: Real clients
 # MCP tool, with the gateway's API key, and call a tool
 # (scripts/gemini-live.mjs; the free tier is enough).
 #
-# The public URL is the repository's named Cloudflare tunnel when
-# CLOUDFLARE_TUNNEL_TOKEN and the CI_TUNNEL_URL variable are set (stable), else
-# a quick tunnel (scripts/lib/tunnel.mjs). Only one job uses it at a time.
+# The public URL comes from scripts/lib/tunnel.mjs: srv.us, else localtunnel,
+# neither needing an account; or a named Cloudflare tunnel when
+# CLOUDFLARE_TUNNEL_TOKEN and the CI_TUNNEL_URL variable are set (one job at a
+# time uses that, so the Gemini job follows the Claude one).
 # Claude costs about 40 cents a run, so the workflow runs on demand and before
 # a release, never on pull requests.
 

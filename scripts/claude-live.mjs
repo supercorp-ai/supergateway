@@ -7,8 +7,7 @@
 // Claude Code sign in by itself, and tests/claudeConnectorFlow.test.ts
 // replays claude.ai's documented sign-in, offline.
 //
-// Needs: ANTHROPIC_API_KEY, `cloudflared` on PATH (for a stable URL,
-// CLOUDFLARE_TUNNEL_TOKEN and PUBLIC_URL: scripts/lib/tunnel.mjs), @anthropic-ai/sdk
+// Needs: ANTHROPIC_API_KEY (the tunnel is scripts/lib/tunnel.mjs, no account), @anthropic-ai/sdk
 // installed, a built dist/ (or SUPERGATEWAY_BIN). Run with tsx, from the
 // repository root (it imports the test helpers):
 //   npx tsx scripts/claude-live.mjs

@@ -1,5 +1,31 @@
 # Changelog
 
+## 4.5.0
+
+Upgrading from 4.4.0. Command lines and config files that work on 4.4.0 keep working, and no defaults change. The same code as 4.5.0-rc.4, which passed a 15-hour soak.
+
+- **Signing in to remote servers.** With `"oauth": {}` on a `url` entry, or `--oauth`, the gateway signs in when the server answers `401`. It keeps and refreshes the tokens. `supergateway oauth login` and `oauth logout` sign in ahead of time or remove logins. Client credentials and `private_key_jwt` work too. Needs Node 20+ (#431, #434, #435, #437, @Wlain).
+- **Signing in clients.** `jwt` lets clients in with your identity provider's access tokens, beside `--apiKey` or instead of it. With `"tokenSharing": "user"`, each user signs in to the remote server on a connect page (#436, #439, @ivanlee1999, @nullStack65, @adiityaaa19, @cesar-blog, @qdrddr, @twinity1, @wandergis).
+- **New flags:** `--oauth`, `--oauthClientId`, `--oauthClientSecret(File)`, `--oauthScopes`, `--oauthCallbackPort`, `--oauthLoginMethod`, `--jwtIssuer`, `--jwtAudience`.
+- **A library API.** `import { startSupergateway } from 'supergateway'`, with `close()`, `status()` and hooks. Deep imports of `supergateway/dist/...` keep working (#411, #414, #415).
+- **Sharing server processes.** `"processSharing": "sequential"` or `"all"` in a config file, with `maxProcesses`, `minProcesses` and `processIdleTimeout`. With `jwt`, each user's processes stay that user's. The default is still one process per client (#415, #464, #468; @p0larb3ar).
+- **Images and chart.** Debian (glibc) variants `debian`, `uvx-debian` and `deno-debian`. Signed images with an SBOM and provenance. A Helm chart at `oci://ghcr.io/supercorp-ai/charts/supergateway`. The images set `SUPERGATEWAY_OAUTH_DIR`: to keep sign-ins, mount a volume on `/var/lib/supergateway` (#417, #418, #419, #422; asked for by @tannisroot).
+- **Smaller changes.**
+  - `--port 0` logs the port it bound, and JSON logs have a `listening` event (#410, #421).
+  - A port the gateway can't listen on is refused at startup (#407 by @iyuzhang; #409).
+  - Windows `.cmd` and `.bat` server arguments stay quoted (#424).
+  - `close()` waits for the processes it ended (#426).
+
+**What clients can notice**
+
+- **Browsers.** Without a key, more pages are refused:
+  - A page that sends `Origin: null` to a loopback gateway under another name is refused, as a same-origin page there already was (#408; reported by @Jaketdaniels).
+  - A browser on this machine using the gateway at its own LAN address gets the checks it gets at loopback (#461; reported by @sableproof, @NarenAdithya14).
+  - `--cors` with the page's origin allows it.
+- **Config files.** An `oauth` block was ignored with a warning before. On a remote server's entry it now signs in. A block of only unknown fields is still left alone.
+- **One stderr line** when a remote server answers `401` to a gateway that sends no `Authorization` header. It names the fix.
+- **`supergateway oauth ...`** as the first argument runs the login commands.
+
 ## 4.5.0-rc.4
 
 Upgrading from rc.3. Some names new in the 4.5.0 release candidates are removed. Command lines and config files that work on 4.4.0 are unaffected. No defaults change.

@@ -199,7 +199,22 @@ test('without JSON.rawJSON (Node 20) nothing changes', () => {
 
 test('a JSON body parser gets the reviver only where numbers can be kept', () => {
   assert.equal(numberReviver !== undefined, exactNumbers)
+  // Both functions are needed; one alone keeps nothing.
+  const half = exactNumberTools({ rawJSON: (text) => ({ rawJSON: text }) })
+  assert.equal(half.exact, false)
+  assert.equal(half.reviver, undefined)
 })
+
+test(
+  'the reviver passes on what it is given without a source',
+  onNewNode,
+  () => {
+    const reviver = numberReviver!
+    assert.equal(reviver.call({}, 'k', 9007199254740992), 9007199254740992)
+    assert.equal(reviver.call({}, 'k', 1.5, {}), 1.5)
+    assert.equal(reviver.call({}, 'k', 'x', { source: '"x"' }), 'x')
+  },
+)
 
 test(
   'the copy a hook gets has plain numbers, and changing it changes nothing',
@@ -301,6 +316,7 @@ test('an SSE message body: read here only when the SDK would take it as JSON', a
     sized(text, 'application/json+x'),
     json,
     { ...json, 'content-length': String(4 * 1024 * 1024 + 1) },
+    { 'content-length': String(text.length) },
   ])
     assert.equal(await sseMessageBody(body(text, headers), true), undefined)
   // Read here.

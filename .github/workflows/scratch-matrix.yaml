@@ -1,0 +1,46 @@
+# Scratch: the oldest SDKs and Node 20 on this branch. Deleted before merge.
+name: scratch matrix
+on: push
+jobs:
+  sdk:
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: ['1.18.2', '1.20.2', '1.24.3']
+        shard: [1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm install --no-save @modelcontextprotocol/sdk@${{ matrix.sdk }}
+      - run: >-
+          npm run build &&
+          node --test --test-concurrency=1 --test-timeout=120000
+          --experimental-loader ts-node/esm --experimental-test-module-mocks
+          --test-shard=${{ matrix.shard }}/2 'tests/**/*.test.ts'
+        env:
+          TS_NODE_TRANSPILE_ONLY: 'true'
+  node20:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: >-
+          npm run build &&
+          node --import tsx --test --test-concurrency=1
+          --test-shard=${{ matrix.shard }}/2
+          $(grep -L 'mock\.module\|observed-gateway' tests/*.test.ts)

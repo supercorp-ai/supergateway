@@ -200,14 +200,14 @@ jobs:
             docker run --rm -p '{port}:{port}' -v "$dir:$dir" "$image"
 
   # brew install supercorp-ai/tap/supergateway: the standalone executable on
-  # Apple Silicon and Linux, the npm package on Intel Macs. Intel used to
-  # take three minutes, then ran out of 30 every day from 2026-12-10 (a job
-  # that runs out of time is cancelled), so it gets 120.
+  # Apple Silicon and Linux, the npm package on Node's own build on Intel
+  # Macs. Homebrew's Node, which Intel used to get, has been compiled from
+  # source there since Homebrew stopped building for Intel Macs (#479).
   tap:
     name: Homebrew tap on ${{ matrix.runner }}
     needs: latest
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.runner == 'macos-15-intel' && 120 || 30 }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

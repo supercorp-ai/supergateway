@@ -149,7 +149,7 @@ jobs:
 
   # A formula that passes `brew audit` can still install nothing; only an
   # install shows it works. Apple Silicon and Linux here; Intel (the npm
-  # path) below.
+  # package on Node's own build) below.
   homebrew-verify:
     name: Install from the tap on ${{ matrix.runner }}
     needs: homebrew
@@ -173,12 +173,12 @@ jobs:
           test "$(supergateway --version)" = "$version"
           brew test supercorp-ai/tap/supergateway
 
-  # Intel Macs, which install the npm package. Their runners are scarce and
-  # slow: the daily channel check's Intel install ran out of 30 minutes on
-  # 2026-12-10, 11 and 12, where it had taken three. So it gets about two
-  # hours and doesn't fail the release: its result goes in the run's summary
-  # (homebrew-intel-result), to check before telling Intel Mac users the
-  # formula works.
+  # Intel Macs, which install the npm package on Node's own build. Their
+  # runners are scarce and slow, and Homebrew stopped supporting Intel Macs
+  # in September 2026, so this doesn't fail the release: its result goes in
+  # the run's summary (homebrew-intel-result), to check before telling Intel
+  # Mac users the formula works. (Installs on Homebrew's Node, before #479,
+  # compiled it from source and ran out of 30 minutes.)
   #
   # The time limit and continue-on-error are on the install step, not the
   # job: a job that runs out of time is cancelled, which continue-on-error
@@ -191,14 +191,14 @@ jobs:
     name: Install from the tap on macos-15-intel (does not fail the release)
     needs: homebrew
     runs-on: macos-15-intel
-    timeout-minutes: 125
+    timeout-minutes: 35
     outputs:
       outcome: ${{ steps.install.outcome }}
       installed: ${{ steps.install.outputs.installed }}
     steps:
       - name: Install and run
         id: install
-        timeout-minutes: 115
+        timeout-minutes: 30
         continue-on-error: true
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
@@ -233,7 +233,7 @@ jobs:
             success:yes) line="Intel Mac (macos-15-intel): installed from the tap, version and \`brew test\` passed." ;;
             success:no-token) line="Intel Mac (macos-15-intel): not checked, no tap token, so the tap was not updated." ;;
             *)
-              line="**Intel Mac (macos-15-intel): the install from the tap did not pass** (step outcome: ${OUTCOME:-none}, job result: $RESULT; the step times out at 115 minutes). This run doesn't fail for it. Check the job's log, or run \`brew install supercorp-ai/tap/supergateway\` on an Intel Mac, before telling Intel Mac users the formula works."
+              line="**Intel Mac (macos-15-intel): the install from the tap did not pass** (step outcome: ${OUTCOME:-none}, job result: $RESULT; the step times out at 30 minutes). This run doesn't fail for it. Check the job's log, or run \`brew install supercorp-ai/tap/supergateway\` on an Intel Mac, before telling Intel Mac users the formula works."
               echo "::warning::Intel Homebrew install did not pass (step outcome: ${OUTCOME:-none}, job result: $RESULT)" ;;
           esac
           echo "$line"

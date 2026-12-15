@@ -31,6 +31,7 @@ import { spawn } from 'child_process'
 import { type SseSessions, SseSession } from './sseSession.js'
 import express from 'express'
 import { escapeSseJsonSeparators } from '../lib/escapeSseJsonSeparators.js'
+import { sseMessageBody } from '../lib/exactNumbers.js'
 import bodyParser from 'body-parser'
 import { setResponseHeaders } from '../lib/headers.js'
 import {
@@ -292,7 +293,11 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
     // open; another key's or user's is not this client's to use.
     if (session && belongs(session.transport, req)) {
       logger.info(`POST to SSE transport (session ${sessionId})`)
-      await session.transport.handlePostMessage(req, res)
+      await session.transport.handlePostMessage(
+        req,
+        res,
+        await sseMessageBody(req),
+      )
     } else {
       res.status(503).send(`No active SSE connection for session ${sessionId}`)
     }

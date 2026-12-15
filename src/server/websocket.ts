@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid'
 import { WebSocket, WebSocketServer, type VerifyClientCallbackAsync } from 'ws'
 import type { IncomingMessage } from 'http'
 import type { Duplex } from 'node:stream'
+import { parseMessage } from '../lib/exactNumbers.js'
 
 // Node's default for a writable stream, and the point where an HTTP response
 // reports that it needs to drain.
@@ -64,7 +65,7 @@ export class WebSocketServerTransport {
 
       ws.on('message', (data: Buffer) => {
         try {
-          const message = JSON.parse(data.toString())
+          const message = parseMessage(data.toString()) as JSONRPCMessage
           this.handlers.onmessage(message, clientId)
         } catch (err) {
           this.handlers.onerror(new Error(`Failed to parse message: ${err}`))

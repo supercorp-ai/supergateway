@@ -11,6 +11,7 @@ import { holdOutput } from './outputBackpressure.js'
 import { spawnCommand, type ChildCommand } from './childCommand.js'
 import { startWatch } from './peer.js'
 import type { ProcessOptions } from '../config/configTypes.js'
+import { parseMessage } from './exactNumbers.js'
 
 // How long a child sent a notification has, once its input ends, to exit by
 // itself before the process owner's shutdown takes over.
@@ -86,7 +87,7 @@ export class OwnedStdioTransport implements Transport {
     this.starting.answered()
     let message: JSONRPCMessage
     try {
-      message = parseJSONRPCMessage(JSON.parse(line))
+      message = parseJSONRPCMessage(parseMessage(line))
     } catch {
       this.logger.error('Child non-JSON message:', line)
       return

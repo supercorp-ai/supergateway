@@ -2,6 +2,7 @@ import type { ModernChild } from './upstreamModernChild.js'
 import type { Request, Answer, ModernMember } from './combinedModernTypes.js'
 import type { JSONRPCMessage } from './modernSdk.js'
 import type { Params, ListMethod } from './combinedRules.js'
+import { plainNumber } from './exactNumbers.js'
 
 // One request of the gateway's own to a server started for it, and its
 // answer. Whatever else the server says meanwhile is not the client's.
@@ -64,7 +65,7 @@ export async function allPages(server: {
 // shortest any of them allows, and privately if any is private.
 export function cacheHints(results: Params[]) {
   const ttls = results
-    .map((result) => result.ttlMs)
+    .map((result) => plainNumber(result.ttlMs))
     .filter((ttl) => typeof ttl === 'number')
   return {
     ...(ttls.length ? { ttlMs: Math.min(...ttls) } : {}),

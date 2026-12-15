@@ -1,9 +1,13 @@
 name: Real Claude
 
-# The real Claude, through the Messages API MCP connector, against a gateway
-# with `jwt` behind a public tunnel (scripts/claude-live.mjs). It costs a
-# little per run (one or two Claude requests), so it runs on demand and before
-# a release, never on pull requests.
+# The real Claude against a gateway with `jwt`, two ways:
+# - through the Messages API MCP connector, behind a public tunnel, with a
+#   token handed to it (scripts/claude-live.mjs);
+# - Claude Code, which signs in by itself (discovery, registration, PKCE,
+#   token), uses a tool, and refreshes its expired token
+#   (scripts/claude-code-oauth.mjs).
+# Together they cost about 40 cents a run, so the workflow runs on demand and
+# before a release, never on pull requests.
 
 on:
   workflow_dispatch:
@@ -66,3 +70,36 @@ jobs:
             exit 1
           fi
           npx tsx scripts/claude-live.mjs
+
+  claude-code:
+    name: Claude Code signs in by itself and calls a tool
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - name: Build, or install the published version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [ -n "$VERSION" ]; then
+            mkdir -p "$RUNNER_TEMP/sg" && cd "$RUNNER_TEMP/sg"
+            npm init -y >/dev/null && npm i "supergateway@$VERSION"
+            echo "SUPERGATEWAY_BIN=$RUNNER_TEMP/sg/node_modules/supergateway/dist/index.js" >> "$GITHUB_ENV"
+          else
+            npm run build
+          fi
+      - name: Claude Code
+        run: npm i -g @anthropic-ai/claude-code && claude --version
+      - name: Claude Code signs in by itself and calls a tool
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error::ANTHROPIC_API_KEY is not set"
+            exit 1
+          fi
+          npx tsx scripts/claude-code-oauth.mjs

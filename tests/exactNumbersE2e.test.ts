@@ -40,8 +40,9 @@ const SENT_OUT = expected(
   '{"big":9223372036854775807,"negativeBig":-9007199254740993,"spelled":1.50,"upper":1E-7,"long":0.10000000000000000555,"small":0.0000001,"whole":1,"thousand":1000,"negativeZero":0,"beyond":null,"huge":1e+21,"plain":42,"list":[9007199254740993,2.50]}',
 )
 
-// A big id is routed by, and stays a number as today.
-const call = (id = '9007199254740993') =>
+// An ordinary id: the SDK's transports refuse one past 2^53, as before
+// (zod's int() takes safe integers only); the unit tests cover big ids.
+const call = (id = '2') =>
   `{"jsonrpc":"2.0","id":${id},"method":"tools/call","params":{"name":"echo","arguments":${ARGUMENTS}}}`
 
 const initialize =
@@ -49,10 +50,7 @@ const initialize =
 
 // The answer's text holds what the server got and what it sent, as written.
 function assertExact(answer: string) {
-  assert.ok(
-    answer.includes('"id":9007199254740992,'),
-    `the id is routed as today: ${answer}`,
-  )
+  assert.ok(answer.includes('"id":2,'), `the answer is to the call: ${answer}`)
   assert.ok(
     answer.includes(`"arguments":${ARGUMENTS_OUT}`),
     `the server got the arguments as sent: ${answer}`,

@@ -7,7 +7,8 @@
 // Claude Code sign in by itself, and tests/claudeConnectorFlow.test.ts
 // replays claude.ai's documented sign-in, offline.
 //
-// Needs: ANTHROPIC_API_KEY, `cloudflared` on PATH, @anthropic-ai/sdk
+// Needs: ANTHROPIC_API_KEY, `cloudflared` on PATH (for a stable URL,
+// CLOUDFLARE_TUNNEL_TOKEN and PUBLIC_URL: scripts/lib/tunnel.mjs), @anthropic-ai/sdk
 // installed, a built dist/ (or SUPERGATEWAY_BIN). Run with tsx, from the
 // repository root (it imports the test helpers):
 //   npx tsx scripts/claude-live.mjs
@@ -15,6 +16,7 @@ import { spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import Anthropic from '@anthropic-ai/sdk'
 import { startOAuthServer } from '../tests/helpers/oauth-server.ts'
+import { openTunnel, waitThrough } from './lib/tunnel.mjs'
 
 const MODEL = process.env.CLAUDE_MODEL ?? 'claude-opus-5-5'
 const PORT = 8000
@@ -39,29 +41,8 @@ const finish = async (as) => {
   process.exit(failures.length ? 1 : 0)
 }
 
-// A public https URL for the gateway's port.
-const tunnel = () =>
-  new Promise((resolve, reject) => {
-    const child = spawn(
-      'cloudflared',
-      ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${PORT}`],
-      { stdio: ['ignore', 'ignore', 'pipe'] },
-    )
-    children.push(child)
-    let seen = ''
-    child.stderr.on('data', (chunk) => {
-      seen += chunk
-      const url = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/.exec(seen)?.[0]
-      if (url) resolve(url)
-    })
-    child.on('exit', (code) =>
-      reject(new Error(`cloudflared exited ${code}: ${seen}`)),
-    )
-    setTimeout(() => reject(new Error(`no tunnel URL in 60 s: ${seen}`)), 60000)
-  })
-
 const as = await startOAuthServer({ jwt: {} })
-const base = await tunnel()
+const base = await openTunnel(PORT, children)
 const connector = `${base}/mcp`
 console.log('connector:', connector)
 
@@ -96,17 +77,11 @@ for (const stream of [gateway.stdout, gateway.stderr])
     }
   })
 
-// The tunnel answers once its DNS name resolves and the gateway is up.
-let ready = false
-for (let i = 0; i < 60 && !ready; i++) {
-  try {
-    const probe = await fetch(
-      `${base}/.well-known/oauth-protected-resource/mcp`,
-    )
-    ready = probe.ok && (await probe.json()).resource === connector
-  } catch {}
-  if (!ready) await delay(2000)
-}
+// The tunnel answers once its name resolves and the gateway is up.
+const ready = await waitThrough(async () => {
+  const probe = await fetch(`${base}/.well-known/oauth-protected-resource/mcp`)
+  return probe.ok && (await probe.json()).resource === connector
+})
 check('the gateway is reachable through the tunnel', ready, lines.slice(-20))
 if (!ready) await finish(as)
 

@@ -101,6 +101,10 @@ jobs:
         env:
           VERSION: ${{ steps.release.outputs.version }}
           CHANNEL: ${{ steps.release.outputs.channel }}
+          # The metadata carries only digests: with full provenance in it, it
+          # outgrows what one environment variable of the next step can hold.
+          # The provenance attestations are still built and pushed.
+          BUILDX_METADATA_PROVENANCE: disabled
         with:
           source: .
           files: docker-bake.hcl
@@ -122,6 +126,10 @@ jobs:
         env:
           VERSION: ${{ steps.release.outputs.version }}
           CHANNEL: ${{ steps.release.outputs.channel }}
+          # The metadata carries only digests: with full provenance in it, it
+          # outgrows what one environment variable of the next step can hold.
+          # The provenance attestations are still built and pushed.
+          BUILDX_METADATA_PROVENANCE: disabled
         with:
           source: .
           files: docker-bake.hcl

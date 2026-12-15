@@ -4,6 +4,12 @@ import { createHash, randomBytes } from 'node:crypto'
 import { startSupergateway, type SupergatewayConfig } from 'supergateway'
 import { startOAuthServer } from './helpers/oauth-server.js'
 import { unusedPort } from './helpers/gateway-process.js'
+import { LATEST_PROTOCOL_VERSION } from '@modelcontextprotocol/sdk/types.js'
+
+// Claude sends 2025-11-25. The SDK under test may predate it (the SDK
+// matrix goes back to 1.18), and then refuses it in the header: the flow is
+// about sign-in, so it speaks the newest version that SDK knows.
+const VERSION = LATEST_PROTOCOL_VERSION
 
 // Claude's custom connectors, step by step as they document it
 // (claude.com/docs/connectors/building/authentication): a 401 naming the
@@ -58,7 +64,7 @@ const setUp = async (
 const headers = (token?: string, session?: string) => ({
   'content-type': 'application/json',
   accept: 'application/json, text/event-stream',
-  'mcp-protocol-version': '2025-11-25',
+  'mcp-protocol-version': VERSION,
   ...(token && { authorization: `Bearer ${token}` }),
   ...(session && { 'mcp-session-id': session }),
 })
@@ -87,7 +93,7 @@ const initialize = (id: number) => ({
   id,
   method: 'initialize',
   params: {
-    protocolVersion: '2025-11-25',
+    protocolVersion: VERSION,
     capabilities: {},
     clientInfo: { name: 'claude-ai', version: '0.1.0' },
   },

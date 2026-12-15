@@ -248,7 +248,7 @@ for (const [name, top, wantScope] of [
         first.access_token,
         session,
       )
-      assert.equal(textOf(call.json), '5')
+      assert.equal(textOf(call.json), 'The sum of 2 and 3 is 5.')
 
       // 9. A refreshed token on the same session.
       const second = await token({
@@ -263,7 +263,7 @@ for (const [name, top, wantScope] of [
         second.access_token,
         session,
       )
-      assert.equal(textOf(again.json), '2')
+      assert.equal(textOf(again.json), 'The sum of 1 and 1 is 2.')
 
       // 10. An expired token: a 401 with a challenge, which Claude answers
       // by refreshing; the session is still there afterwards.

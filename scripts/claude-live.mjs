@@ -161,7 +161,9 @@ else {
   )
   check(
     'the tool result is 5',
-    results.some((b) => !b.is_error && resultText(b).trim() === '5'),
+    results.some(
+      (b) => !b.is_error && resultText(b).includes('The sum of 2 and 3 is 5'),
+    ),
     results,
   )
   const said = blocks(signedIn, 'text')
@@ -183,12 +185,23 @@ const refused = await ask(elsewhere)
 const added =
   !refused.error &&
   blocks(refused, 'mcp_tool_result').some(
-    (b) => !b.is_error && resultText(b).trim() === '5',
+    (b) => !b.is_error && resultText(b).includes('The sum of 2 and 3 is 5'),
   )
 check(
   'a token for another resource gets no tool call through',
   !added,
   refused.error ? String(refused.error) : refused.content,
+)
+check(
+  'the gateway refused the token',
+  lines
+    .slice(before)
+    .some((line) =>
+      /Rejected a request without a valid access token.*not for this server/.test(
+        line,
+      ),
+    ),
+  lines.slice(before),
 )
 check(
   'the gateway ran no tool for it',

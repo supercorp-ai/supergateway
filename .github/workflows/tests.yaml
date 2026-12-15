@@ -565,7 +565,7 @@ jobs:
         # The Linux Node 24 package job below also runs 4.4.0 beside the
         # candidate as a fresh npx install resolves it, which this build's
         # lockfile does not show.
-        release: ['2.8.3', '3.4.3', '4.0.0', '4.1.0', '4.2.0', '4.2.1', '4.2.2', '4.2.3', '4.2.4', '4.3.0', '4.3.1', '4.4.0']
+        release: ['2.8.3', '3.4.3', '4.0.0', '4.1.0', '4.2.0', '4.2.1', '4.2.2', '4.2.3', '4.2.4', '4.3.0', '4.3.1', '4.4.0', '4.5.0']
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -599,7 +599,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2]
-        release: ['4.0.0', '4.1.0', '4.2.0', '4.2.1', '4.2.2', '4.2.3', '4.2.4', '4.3.0', '4.3.1', '4.4.0']
+        release: ['4.0.0', '4.1.0', '4.2.0', '4.2.1', '4.2.2', '4.2.3', '4.2.4', '4.3.0', '4.3.1', '4.4.0', '4.5.0']
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

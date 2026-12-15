@@ -40,5 +40,8 @@
   },
   "4.4.0": {
     "sha256": "5c951dcca260fdf8ce75e9e80de0870afdd9ce65688bf22333ab432652ea7d96"
+  },
+  "4.5.0": {
+    "sha256": "3f9341d3e3652b3cfbe47123e7b54cc87bdf16d7a9889fc7eac7c1e160dff821"
   }
 }

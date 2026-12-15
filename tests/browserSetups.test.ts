@@ -436,10 +436,12 @@ const ws: Case[] = [
 
 const outputs = {
   SSE: { args: ['--outputTransport', 'sse'], path: '/sse', method: 'GET' },
+  // GET, which a stateless gateway answers 405 without starting a process:
+  // the browser checks come before every route.
   'Streamable HTTP': {
     args: ['--outputTransport', 'streamableHttp'],
     path: '/mcp',
-    method: 'POST',
+    method: 'GET',
   },
 } as const
 
@@ -520,18 +522,23 @@ const upgrade = (
     socket.once('error', reject)
   })
 
+// Served: anything but the browser checks' 403 (an SSE stream, or the 405 a
+// stateless gateway answers a GET). A WebSocket: opened.
+const notRefused = (status: number) => status !== 403
+const opened = (status: number) => status === 101
+
 // Each case that got other than it should, said in one line.
 const mismatches = async (
   cases: Case[],
   outcome: (each: Case) => Promise<number>,
-  ok: number,
+  ok: (status: number) => boolean,
   expected: (each: Case) => boolean = (each) => each.served,
 ) => {
   const wrong: string[] = []
   for (const each of cases) {
     if (each.via === 'lan' && !lanAddress) continue
     const status = await outcome(each)
-    const served = status === ok
+    const served = ok(status)
     if (served !== expected(each))
       wrong.push(
         `${each.setup}: ${status}, expected ${expected(each) ? 'served' : `refused (${each.needs})`}`,
@@ -552,7 +559,7 @@ for (const [name, output] of Object.entries(outputs)) {
           each.headers(port, lanAddress ?? ''),
           addressOf(each.via),
         ),
-      200,
+      notRefused,
     )
     assert.deepEqual(wrong, [])
   })
@@ -572,7 +579,7 @@ for (const [name, output] of Object.entries(outputs)) {
               each.headers(port, lanAddress ?? ''),
               addressOf(each.via),
             ),
-          200,
+          notRefused,
           () => true,
         )
         assert.deepEqual(wrong, [])
@@ -586,7 +593,7 @@ test('WS: what each setup gets without a key', options, async (t) => {
     ws,
     (each) =>
       upgrade(port, each.headers(port, lanAddress ?? ''), addressOf(each.via)),
-    101,
+    opened,
   )
   assert.deepEqual(wrong, [])
 })
@@ -613,7 +620,7 @@ test(
           each.headers(port, lanAddress ?? ''),
           addressOf(each.via),
         ),
-      101,
+      opened,
       () => true,
     )
     assert.deepEqual(wrong, [])

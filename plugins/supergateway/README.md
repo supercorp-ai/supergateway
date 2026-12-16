@@ -1,11 +1,11 @@
 # Supergateway skills
 
-Skills that teach coding agents to use [Supergateway](https://github.com/supercorp-ai/supergateway), the open-source (MIT) MCP gateway:
+Skills that teach coding agents to use [Supergateway](https://github.com/supercorp-ai/supergateway), the open-source (MIT) MCP gateway and MCP proxy:
 
-- **supergateway**: run a stdio MCP server (a command such as `npx …` or `uvx …`) at an HTTP URL over Streamable HTTP, SSE or WebSocket, and check that it answers.
-- **supergateway-remote**: connect a client that can only launch a command to a remote MCP server URL, with a token, headers or OAuth.
-- **supergateway-config**: serve several MCP servers from one config file, at separate paths or combined behind one URL.
-- **supergateway-security**: keep it on 127.0.0.1, require an API key or JWT, and run it behind HTTPS, in Docker, Kubernetes, systemd or a Windows service.
+- **supergateway-mcp-stdio-to-http**: run a stdio MCP server (a command such as `npx …` or `uvx …`, or your own server) at an HTTP URL over Streamable HTTP, SSE or WebSocket, locally, in Docker or on a hosting platform, and check that it answers.
+- **supergateway-remote-mcp-to-stdio**: connect a client that can only launch a command to a remote MCP server URL, with a token, headers or OAuth.
+- **supergateway-mcp-gateway-config**: serve several MCP servers from one config file, at separate paths or combined behind one URL.
+- **supergateway-secure-mcp-endpoint**: keep it on 127.0.0.1, require an API key or JWT, connect claude.ai and ChatGPT connectors, and run it behind HTTPS, in Docker, Kubernetes, systemd or a Windows service.
 
 ## What the skills make the agent do
 

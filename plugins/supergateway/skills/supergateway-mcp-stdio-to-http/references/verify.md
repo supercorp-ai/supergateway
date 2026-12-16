@@ -2,7 +2,7 @@
 
 ## With a key
 
-Add `-H "Authorization: Bearer $MCP_API_KEY"` (or `-H "X-API-Key: $MCP_API_KEY"`) to every request except the health endpoint, which stays open.
+Add `-H "Authorization: Bearer $SUPERGATEWAY_API_KEY"` (or `-H "X-API-Key: $SUPERGATEWAY_API_KEY"`) to every request except the health endpoint, which stays open.
 
 ## Stateful Streamable HTTP (`--stateful`)
 
@@ -26,7 +26,7 @@ An empty `SID` means the initialize failed: print the response without `-o /dev/
 
 `curl -N http://127.0.0.1:8000/sse` prints `event: endpoint` with the URL to POST messages to. Stop it with Ctrl-C.
 
-## A remote server through stdio (skill supergateway-remote)
+## A remote server through stdio (skill supergateway-remote-mcp-to-stdio)
 
 ```bash
 (printf '%s\n' \

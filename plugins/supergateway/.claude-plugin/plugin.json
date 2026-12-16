@@ -2,7 +2,7 @@
   "name": "supergateway",
   "displayName": "Supergateway",
   "version": "4.5.0",
-  "description": "Run any stdio MCP server at an HTTP URL (Streamable HTTP, SSE or WebSocket), connect command-only clients to remote MCP servers, combine servers behind one port, and lock them down with API keys or JWTs.",
+  "description": "MCP gateway and MCP proxy: run any stdio MCP server at an HTTP URL (Streamable HTTP, SSE or WebSocket), connect command-only clients to remote MCP servers, combine servers behind one port, and lock them down with API keys or JWTs.",
   "author": {
     "name": "Supercorp",
     "url": "https://supercorp.ai"
@@ -14,6 +14,7 @@
     "mcp",
     "mcp-gateway",
     "mcp-proxy",
+    "mcp-bridge",
     "streamable-http",
     "stdio",
     "sse",

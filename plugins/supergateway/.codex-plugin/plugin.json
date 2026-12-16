@@ -1,7 +1,7 @@
 {
   "name": "supergateway",
   "version": "4.5.0",
-  "description": "Run any stdio MCP server at an HTTP URL (Streamable HTTP, SSE or WebSocket), connect command-only clients to remote MCP servers, combine servers behind one port, and lock them down with API keys or JWTs.",
+  "description": "MCP gateway and MCP proxy: run any stdio MCP server at an HTTP URL (Streamable HTTP, SSE or WebSocket), connect command-only clients to remote MCP servers, combine servers behind one port, and lock them down with API keys or JWTs.",
   "author": {
     "name": "Supercorp",
     "url": "https://supercorp.ai"
@@ -12,17 +12,22 @@
   "keywords": [
     "mcp",
     "mcp-gateway",
+    "mcp-proxy",
+    "mcp-bridge",
     "streamable-http",
     "stdio",
     "sse",
     "websocket",
-    "remote-mcp"
+    "remote-mcp",
+    "n8n",
+    "open-webui",
+    "docker"
   ],
   "skills": "./skills/",
   "interface": {
     "displayName": "Supergateway",
-    "shortDescription": "Stdio MCP servers at a URL",
-    "longDescription": "Turns any MCP server that starts with a command (npx, uvx, docker, a script) into a Streamable HTTP, SSE or WebSocket endpoint, connects command-only clients to remote MCP servers, serves several servers from one config file, and adds API keys or JWT sign-in. The skills give the exact command, a health check that proves the server answers, and safe defaults (127.0.0.1, a key before anything else can reach it).",
+    "shortDescription": "MCP gateway: stdio to HTTP",
+    "longDescription": "Supergateway is an MCP gateway and MCP proxy: it turns any MCP server that starts with a command (npx, uvx, docker, a script) into a Streamable HTTP, SSE or WebSocket endpoint, connects command-only clients to remote MCP servers, serves several servers from one config file, and adds API keys or JWT sign-in. The skills give the exact command, a health check that proves the server answers, and safe defaults (127.0.0.1, a key before anything else can reach it).",
     "developerName": "Supercorp",
     "category": "Developer Tools",
     "capabilities": ["Interactive", "Read", "Write"],

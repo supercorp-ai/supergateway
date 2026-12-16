@@ -1,6 +1,6 @@
 {
   "name": "supergateway",
-  "description": "Supergateway skills for coding agents: run stdio MCP servers over Streamable HTTP, connect stdio clients to remote MCP servers, put several servers behind one URL, and secure them.",
+  "description": "Supergateway skills for coding agents, an MCP gateway and MCP proxy: run stdio MCP servers over Streamable HTTP, connect stdio clients to remote MCP servers, put several servers behind one URL, and secure them.",
   "owner": {
     "name": "Supercorp",
     "url": "https://supercorp.ai"
@@ -9,16 +9,21 @@
     {
       "name": "supergateway",
       "source": "./plugins/supergateway",
-      "description": "Run any stdio MCP server at an HTTP URL (Streamable HTTP, SSE or WebSocket), connect command-only clients to remote MCP servers, combine servers behind one port, and lock them down with API keys or JWTs.",
+      "description": "MCP gateway and MCP proxy: run any stdio MCP server at an HTTP URL (Streamable HTTP, SSE or WebSocket), connect command-only clients to remote MCP servers, combine servers behind one port, and lock them down with API keys or JWTs.",
       "category": "development",
       "tags": [
         "mcp",
         "mcp-gateway",
+        "mcp-proxy",
+        "mcp-bridge",
         "streamable-http",
         "stdio",
         "sse",
         "websocket",
-        "proxy"
+        "remote-mcp",
+        "n8n",
+        "open-webui",
+        "docker"
       ],
       "relevance": {
         "topic": "MCP gateways",
@@ -28,6 +33,10 @@
             {
               "file": "[/\\\\]package\\.json$",
               "pattern": "\"supergateway\"\\s*:"
+            },
+            {
+              "file": "(^|[/\\\\])(dockerfile|[\\w.-]*\\.dockerfile|(docker-)?compose(\\.[\\w-]+)?\\.ya?ml|\\.mcp\\.json|mcp\\.json|claude_desktop_config\\.json|servers\\.json)$",
+              "pattern": "supergateway"
             }
           ]
         }

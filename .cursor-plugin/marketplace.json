@@ -1,0 +1,14 @@
+{
+  "name": "supergateway",
+  "owner": {
+    "name": "Supercorp"
+  },
+  "plugins": [
+    {
+      "name": "supergateway",
+      "source": "plugins/supergateway",
+      "description": "MCP gateway and MCP proxy: run any stdio MCP server at an HTTP URL, connect command-only clients to remote MCP servers, combine and secure them.",
+      "logo": "assets/logo.png"
+    }
+  ]
+}

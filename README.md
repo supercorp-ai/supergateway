@@ -122,6 +122,13 @@ The flags used most. [All flags](docs/command-line-flags.md) lists every one wit
 | `--logLevel debug \| info \| none`, `--logFormat text \| json`          | Logging                                                                                                                  |
 | `--exitWithProcess PID`                                                 | Stop when that process exits                                                                                             |
 
+## Use with coding agents
+
+[Skills](plugins/supergateway) that teach Claude Code, Codex, Cursor, Copilot and other agents to set up Supergateway with the right flags: Streamable HTTP, a health check, and `127.0.0.1` or an API key wherever it listens.
+
+- Claude Code: `claude plugin install supergateway --marketplace supercorp-ai/supergateway`
+- Other agents: `npx skills add supercorp-ai/supergateway`
+
 ## What's new since 3.x (upgrading from 3.4.3)
 
 Still on 3.4.3? A typical 3.x command line works unchanged. [Coming from 3.x](docs/coming-from-3x.md) lists what you could notice when you upgrade, and which workarounds you can drop.

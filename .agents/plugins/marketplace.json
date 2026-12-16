@@ -1,0 +1,20 @@
+{
+  "name": "supergateway",
+  "interface": {
+    "displayName": "Supergateway"
+  },
+  "plugins": [
+    {
+      "name": "supergateway",
+      "source": {
+        "source": "local",
+        "path": "./plugins/supergateway"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

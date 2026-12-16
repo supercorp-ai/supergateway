@@ -2,6 +2,14 @@
 GIT_ROOT=$(git rev-parse --show-toplevel)
 cd "$GIT_ROOT" || exit 1
 
+# A commit that changes package.json (a release) moves the agent plugin's
+# versions with it; CI's check-skills step fails if they differ.
+if git diff --cached --name-only | grep -qx package.json; then
+  node scripts/check-skills.mjs --write | while IFS= read -r file; do
+    git add -- "$file"
+  done
+fi
+
 # Get staged files
 STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACM | grep -E '\.(js|jsx|ts|tsx|json|css|scss|md|yaml|yml)$' || true)
 

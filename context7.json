@@ -1,7 +1,7 @@
 {
   "$schema": "https://context7.com/schema/context7.json",
-  "projectTitle": "Supergateway",
-  "description": "Run stdio MCP servers over Streamable HTTP, SSE or WebSockets, and connect stdio MCP clients to remote MCP servers. Serves or combines several servers on one port, requires API keys or JWT sign-in, signs in to remote servers with OAuth, filters and renames tools, and checks server health. A CLI, Docker images, standalone executables and a Node library (startSupergateway).",
+  "projectTitle": "Supergateway (MCP gateway and proxy)",
+  "description": "MCP gateway and proxy: run stdio MCP servers over Streamable HTTP, SSE or WebSockets, and connect stdio MCP clients to remote MCP servers. Serves or combines several servers on one port, requires API keys or JWT sign-in, signs in to remote servers with OAuth, filters and renames tools, and checks server health. A CLI, Docker images, standalone executables and a Node library (startSupergateway).",
   "excludeFolders": [
     "node_modules",
     "dist",

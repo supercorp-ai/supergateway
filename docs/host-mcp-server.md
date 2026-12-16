@@ -81,7 +81,7 @@ Clients use `https://mcp.example.com/files/mcp`.
 
 ## Docker and Kubernetes
 
-When the gateway runs in a container. Pin a version tag (see [Running with Docker](../README.md#running-with-docker)):
+When the gateway runs in a container. Pin a version tag (see [Run any MCP server in Docker](../README.md#run-any-mcp-server-in-docker-over-http)):
 
 ```bash
 docker run -d --name mcp-fetch -p 8000:8000 -e SUPERGATEWAY_API_KEY="$MCP_API_KEY" \
@@ -95,7 +95,7 @@ docker run -d --name mcp-fetch -p 8000:8000 -e SUPERGATEWAY_API_KEY="$MCP_API_KE
 - `docker stop` sends SIGTERM. The gateway stops each server process (SIGTERM, then SIGKILL after 5 seconds) and exits with code 0, within Docker's default 10 seconds.
 - Started without `-i`, the container has no stdin to close, so the gateway keeps running (see [Shutdown](../README.md#shutdown)).
 
-In Kubernetes, the same image with a readiness probe that checks the server (from 4.5.0, the [Helm chart](../README.md#kubernetes-helm) sets this up from a config file):
+In Kubernetes, the same image with a readiness probe that checks the server (from 4.5.0, the [Helm chart](../README.md#run-mcp-servers-on-kubernetes-helm-chart) sets this up from a config file):
 
 ```yaml
 apiVersion: v1

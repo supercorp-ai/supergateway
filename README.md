@@ -1,10 +1,10 @@
 ![Supergateway: MCP streamable HTTP servers from stdio](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/supergateway.png)
 
+# Supergateway: run stdio MCP servers over HTTP, and remote MCP servers over stdio
+
 **Turn any MCP command into a URL, or any MCP URL into a command.**
 
-Streamable HTTP, SSE or WebSockets; API keys or OAuth; one server or many behind one URL.
-
-**Supergateway** runs a stdio MCP server (an `npx`, `uvx` or `docker run -i` command) at a Streamable HTTP, SSE or WebSocket URL, and lets clients that only run commands use remote MCP servers. The server needs no changes. It is open source (MIT) and comes on npm, Docker, Homebrew and as standalone executables.
+**Supergateway** runs any stdio MCP server (an `npx`, `uvx` or `docker run -i` command) over Streamable HTTP, SSE or WebSockets, and lets clients that only run commands, such as Claude Desktop, use remote MCP servers. It works as an MCP proxy, bridge and gateway: API keys or OAuth, several servers on one URL, and no changes to the server. It is open source (MIT) and comes on npm, Docker, Homebrew and as standalone executables.
 
 [Quickstart](#quickstart) · [All flags](docs/command-line-flags.md) · [FAQ](docs/faq.md) · [Troubleshooting](#troubleshooting) · [Releases](https://github.com/supercorp-ai/supergateway/releases) · [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/supercorp-ai/supergateway)
 
@@ -16,7 +16,7 @@ Supported by:
 - [Superinterface](https://superinterface.ai)
 - [Supercorp](https://supercorp.ai)
 
-## Which one do you need?
+## Which mode do you need: stdio to HTTP, HTTP to stdio, or several MCP servers
 
 | You have                                        | Your client wants                                                                                   | Run                                                                                            | Clients connect to               |
 | ----------------------------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------- |
@@ -29,7 +29,7 @@ Supported by:
 
 Claude Code, Codex, VS Code and Cursor run commands and also take URLs, so they connect to either kind of server without Supergateway. Use it with them to reach a server on another machine, to share one server between clients, or to [filter and rename tools](docs/command-line-flags.md).
 
-Clients in the cloud, such as claude.ai and ChatGPT connectors, need a public HTTPS URL: serve over Streamable HTTP with a key, behind a [reverse proxy](docs/host-mcp-server.md#behind-a-reverse-proxy) or a tunnel.
+**claude.ai and ChatGPT connect from their own cloud,** so the server needs a public HTTPS URL, behind a [reverse proxy](docs/host-mcp-server.md#behind-a-reverse-proxy) or a tunnel. claude.ai custom connectors can send an API key. ChatGPT takes only OAuth or no authentication, not a key.
 
 ## Quickstart
 
@@ -62,7 +62,9 @@ The answer is a `data:` line with a JSON list of the server's tools. Then give y
 - **Without `--outputTransport`, `--stdio` serves SSE** at `/sse`, as it always has, so existing setups keep working.
 - **`--host 127.0.0.1`** keeps it on this machine. For other machines or containers, leave it out and add a key with `--apiKey` (see [Security](#security)).
 
-## Connect a stdio client to a remote server
+## Use a remote MCP server in Claude Desktop, Cursor or any stdio client
+
+Claude Desktop's config file only starts commands. Supergateway turns a remote Streamable HTTP or SSE URL into one:
 
 ```json
 {
@@ -84,24 +86,18 @@ This works in Claude Desktop, Cursor, Windsurf and any client with an `mcpServer
 
 ## Install
 
-| How            | Command                                                                                                                                                              |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| npx (Node 20+) | `npx -y supergateway …`                                                                                                                                              |
-| Docker         | `docker run -it --rm -p 8000:8000 supercorp/supergateway --stdio "…" --outputTransport streamableHttp` ([images with uv, Deno or Debian](#images-with-dependencies)) |
-| Homebrew       | `brew install supercorp-ai/tap/supergateway`                                                                                                                         |
-| Executables    | [macOS, Linux and Windows](#without-node-standalone-executables)                                                                                                     |
-| Kubernetes     | [Helm chart](#kubernetes-helm)                                                                                                                                       |
-| From code      | `import { startSupergateway } from 'supergateway'` ([library](docs/library.md))                                                                                      |
+| How            | Command                                                                                                                                                                                      |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| npx (Node 20+) | `npx -y supergateway …`                                                                                                                                                                      |
+| Docker         | `docker run -it --rm -p 8000:8000 -e SUPERGATEWAY_API_KEY supercorp/supergateway --stdio "…" --outputTransport streamableHttp` ([images with uv, Deno or Debian](#images-with-dependencies)) |
+| Homebrew       | `brew install supercorp-ai/tap/supergateway`                                                                                                                                                 |
+| Executables    | [macOS, Linux and Windows](#without-node-standalone-executables)                                                                                                                             |
+| Kubernetes     | [Helm chart](#run-mcp-servers-on-kubernetes-helm-chart)                                                                                                                                      |
+| From code      | `import { startSupergateway } from 'supergateway'` ([library](docs/library.md))                                                                                                              |
 
 Upgrading from 3.x? A typical 3.x command line works unchanged: see [Coming from 3.x](docs/coming-from-3x.md).
 
-## Installation & Usage
-
-Run Supergateway via `npx`:
-
-```bash
-npx -y supergateway --stdio "uvx mcp-server-git"
-```
+## Common flags
 
 The flags used most. [All flags](docs/command-line-flags.md) lists every one with its default.
 
@@ -113,7 +109,7 @@ The flags used most. [All flags](docs/command-line-flags.md) lists every one wit
 | `--port 8000`, `--host 127.0.0.1`                                       | Where to listen. Default: port `8000` on every interface                                                                 |
 | `--stateful`, `--sessionTimeout 60000`                                  | Streamable HTTP with sessions. Idle sessions end after 30 minutes unless `--sessionTimeout` (ms) says otherwise          |
 | `--ssePath /sse`, `--messagePath /message`, `--streamableHttpPath /mcp` | The paths served (these are the defaults)                                                                                |
-| `--apiKey KEY`, `--apiKeyFile FILE`                                     | Require a key from clients ([Requiring an API key](#requiring-an-api-key))                                               |
+| `--apiKey KEY`, `--apiKeyFile FILE`                                     | Require a key from clients ([API key authentication](#add-api-key-authentication-to-any-mcp-server))                     |
 | `--cors [origins]`                                                      | Allow web pages from these origins                                                                                       |
 | `--header "Name: value"`, `--oauth2Bearer TOKEN`                        | Headers for the remote server, or on the gateway's responses for a local one                                             |
 | `--oauth`                                                               | Sign in to the remote server with OAuth ([Signing in](docs/mcp-oauth.md))                                                |
@@ -124,12 +120,12 @@ The flags used most. [All flags](docs/command-line-flags.md) lists every one wit
 | `--logLevel debug \| info \| none`, `--logFormat text \| json`          | Logging                                                                                                                  |
 | `--exitWithProcess PID`                                                 | Stop when that process exits                                                                                             |
 
-## What's new since 3.x
+## What's new since 3.x (upgrading from 3.4.3)
 
 Still on 3.4.3? A typical 3.x command line works unchanged. [Coming from 3.x](docs/coming-from-3x.md) lists what you could notice when you upgrade, and which workarounds you can drop.
 
 - **Several servers on one port** from a [config file](docs/combine-multiple-mcp-servers.md) in the `mcpServers` format clients use (4.2.0), or [combined into one MCP server](docs/combine-multiple-mcp-servers.md#combining-servers-on-one-url) (4.2.0).
-- **[`--apiKey`](#requiring-an-api-key)** to require a key from clients (4.2.0), and **`--host`** to choose the address to listen on (4.2.0). See [Security](#security).
+- **[`--apiKey`](#add-api-key-authentication-to-any-mcp-server)** to require a key from clients (4.2.0), and **`--host`** to choose the address to listen on (4.2.0). See [Security](#security).
 - **Health endpoints that check the server**: `--healthCheck server` answers `503` with the reason when the server can't start or answer (4.2.0). See [Docker and Kubernetes](docs/host-mcp-server.md#docker-and-kubernetes).
 - **Tool names**: `--toolPrefix` and `--tools` (4.2.0), and `--toolName` or [`toolNames`](docs/combine-multiple-mcp-servers.md) to rename single tools (4.4.0).
 - **A server process per client**: each SSE and WebSocket connection gets its own (4.1.0). [Sharing and pooling processes](docs/combine-multiple-mcp-servers.md#server-processes), with [which servers can be shared](docs/combine-multiple-mcp-servers.md#which-servers-can-be-shared) (4.5.0).
@@ -139,17 +135,17 @@ Still on 3.4.3? A typical 3.x command line works unchanged. [Coming from 3.x](do
 - **[Standalone executables](#without-node-standalone-executables)** with Node built in, and a Homebrew formula (4.2.0).
 - **[Debian (glibc) images](#debian-glibc-images)**: `debian`, `uvx-debian` and `deno-debian` (4.5.0).
 - **[Signed images](docs/verify.md)** with an SBOM (4.5.0).
-- **[A Helm chart](#kubernetes-helm)** set up by a config file (4.5.0).
+- **[A Helm chart](#run-mcp-servers-on-kubernetes-helm-chart)** set up by a config file (4.5.0).
 - **[Recipes](#recipes)** for a gateway per user, a reverse proxy, Docker and Kubernetes, Docker Compose, systemd, a Windows service, Render's free plan, and starting it from code.
 
-## stdio → SSE
+## stdio to SSE (for older MCP clients)
 
-Expose an MCP stdio server as an SSE server:
+Convert a stdio MCP server to SSE, for clients that only speak the older SSE transport. This is what `--stdio` serves when no `--outputTransport` is given. For new setups, use [Streamable HTTP](#stdio--streamable-http).
 
 ```bash
 npx -y supergateway \
     --stdio "npx -y @modelcontextprotocol/server-filesystem ./my-folder" \
-    --port 8000 --baseUrl http://localhost:8000 \
+    --port 8000 --host 127.0.0.1 --baseUrl http://localhost:8000 \
     --ssePath /sse --messagePath /message
 ```
 
@@ -157,9 +153,9 @@ npx -y supergateway \
 - **Send messages**: `POST http://localhost:8000/message`
 - Each SSE connection gets its own server process.
 
-## SSE → stdio
+## SSE to stdio: use a remote SSE MCP server from a stdio client
 
-Connect to a remote SSE server and expose locally via stdio:
+Use a remote SSE MCP server from a client that only runs commands:
 
 ```bash
 npx -y supergateway --sse "https://mcp-server-ab71a6b2-cd55-49d0-adba-562bc85956e3.supermachine.app"
@@ -176,9 +172,9 @@ npx -y supergateway \
     --header "X-My-Header: another-header-value"
 ```
 
-## Streamable HTTP → stdio
+## Streamable HTTP to stdio: use a remote MCP server from a stdio client
 
-Connect to a remote Streamable HTTP server and expose locally via stdio:
+Use a remote Streamable HTTP MCP server from a client that only runs commands:
 
 ```bash
 npx -y supergateway --streamableHttp "https://mcp-server.example.com/mcp"
@@ -209,7 +205,7 @@ Interactive MCP 2026-07-28 operations can continue across requests. Continuation
 npx -y supergateway \
     --stdio "npx -y @modelcontextprotocol/server-filesystem ./my-folder" \
     --outputTransport streamableHttp \
-    --port 8000
+    --port 8000 --apiKey "$MCP_API_KEY"
 ```
 
 ### Stateful mode
@@ -218,14 +214,14 @@ npx -y supergateway \
 npx -y supergateway \
     --stdio "npx -y @modelcontextprotocol/server-filesystem ./my-folder" \
     --outputTransport streamableHttp --stateful \
-    --sessionTimeout 60000 --port 8000
+    --sessionTimeout 60000 --port 8000 --apiKey "$MCP_API_KEY"
 ```
 
 The Streamable HTTP endpoint defaults to `http://localhost:8000/mcp` (configurable via `--streamableHttpPath`).
 
-## stdio → WS
+## stdio to WebSocket (serve an MCP server over WebSockets)
 
-Expose an MCP stdio server as a WebSocket server:
+Serve a stdio MCP server over WebSockets, for web apps built for it. WebSocket is not one of the MCP specification's standard transports:
 
 ```bash
 npx -y supergateway \
@@ -256,7 +252,7 @@ npx -y supergateway \
 - A remote server that is down, refuses the client or goes away fails that session only.
 - The 2026-07-28 protocol's stateless requests are passed on to a remote Streamable HTTP server that speaks that version. The gateway asks it once a minute (`server/discover`). One that doesn't, and any remote SSE server, is served as before: its clients are told the version isn't supported, and those that negotiate fall back to an earlier one.
 
-## Requiring an API key
+## Add API key authentication to any MCP server
 
 By default anyone who can reach the port can use the server. With `--apiKey`, every request to stdio→SSE, stdio→WS or stdio→Streamable HTTP must carry a key:
 
@@ -283,7 +279,7 @@ The defaults keep every existing setup working, so they are open: a gateway list
 - **Anything else can reach it** (other machines, containers, a reverse proxy)? Add `--apiKey`. A key is also the one thing a web page can't supply, so it stops browsers too.
 - **A web app uses it over WebSocket?** List the app's origins with `--cors`; pages from other origins are refused.
 
-Two startup warnings on stderr say when one of these is missing, even with `--logLevel none`: `WARNING: No API key is set` (see [Requiring an API key](#requiring-an-api-key)), and, for stdio→WS without `--cors` or a key, `WARNING: Neither --cors nor an API key is set`. Neither changes what the gateway does. To report a vulnerability, see [SECURITY.md](SECURITY.md).
+Two startup warnings on stderr say when one of these is missing, even with `--logLevel none`: `WARNING: No API key is set` (see [API key authentication](#add-api-key-authentication-to-any-mcp-server)), and, for stdio→WS without `--cors` or a key, `WARNING: Neither --cors nor an API key is set`. Neither changes what the gateway does. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 Without a key, the gateway also refuses two things a web page in its visitor's browser could try against a gateway on that visitor's own machine. Both apply only to a browser's requests from this machine: those that reach it on a loopback address (`127.0.0.1`, `::1`), and those sent to one of its own other addresses (its LAN address, say). Clients that aren't browsers send no `Origin`, and connections from other machines are not checked, so neither is ever affected:
 
@@ -294,17 +290,18 @@ Neither covers browsers on other machines. Nor does the rebinding check, at this
 
 ## Several servers from a config file
 
-`--config` reads the `mcpServers` file that Claude Desktop and other MCP clients use, so a client's file works as-is. Each server is served at `/<name>` on one port:
+Combine multiple MCP servers on one port, or into one server, from the `mcpServers` file your client already uses. `--config` reads the file that Claude Desktop and other MCP clients use, so a client's file works as-is. Each server is served at `/<name>`:
 
 ```jsonc
 {
   "port": 8000,
+  "outputTransport": "streamableHttp",
+  "apiKey": "${MCP_API_KEY}",
   "mcpServers": {
     "git": { "command": "uvx", "args": ["mcp-server-git"] },
     "files": {
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-filesystem", "./my-folder"],
-      "outputTransport": "streamableHttp",
       "apiKey": "${FILES_KEY}",
     },
   },
@@ -315,7 +312,8 @@ Neither covers browsers on other machines. Nor does the rebinding check, at this
 npx -y supergateway --config servers.json
 ```
 
-- `git` is served over SSE at `http://localhost:8000/git/sse` and `/git/message`; `files` over Streamable HTTP at `http://localhost:8000/files/mcp`.
+- `git` is served over Streamable HTTP at `http://localhost:8000/git/mcp`, `files` at `http://localhost:8000/files/mcp`. Without the top-level `outputTransport`, they are served over SSE (`/git/sse` and `/git/message`), as on the command line.
+- `git` takes the top-level key; `files` takes only its own.
 - **A server** is `command` + `args` (run without a shell, as clients run them), `stdio` (a shell command line, as `--stdio`), or `url` + `type` (`sse` or `http`). `env` and `cwd` set its environment and directory.
 - **Any flag** can be set on a server by its name (`outputTransport`, `stateful`, `cors`, `apiKey`, `toolPrefix`, `tools`, ...), or at the top level as the default for every server. **`toolNames`** renames single tools: `"toolNames": { "doctor": "environment_check" }`.
 - **`${VAR}`** is replaced from the environment. Comments and trailing commas are allowed (JSONC). Run `--checkConfig` after editing.
@@ -406,7 +404,7 @@ curl -fsSL https://github.com/supercorp-ai/supergateway/releases/latest/download
 ```
 
 ```bash
-./supergateway --stdio "uvx mcp-server-time" --port 8000
+./supergateway --stdio "uvx mcp-server-time" --outputTransport streamableHttp --port 8000 --apiKey "$MCP_API_KEY"
 ```
 
 **Windows** (PowerShell):
@@ -416,7 +414,7 @@ Invoke-WebRequest https://github.com/supercorp-ai/supergateway/releases/latest/d
 ```
 
 ```powershell
-.\supergateway.exe --stdio "uvx mcp-server-time" --port 8000
+.\supergateway.exe --stdio "uvx mcp-server-time" --outputTransport streamableHttp --port 8000 --apiKey $env:MCP_API_KEY
 ```
 
 Good to know:
@@ -433,12 +431,12 @@ Allow more than five seconds for graceful shutdown. Child servers should handle 
 
 For network-output gateways, closing a pipe connected to stdin also stops the gateway. Starting with stdin ignored or redirected from `/dev/null` keeps it running.
 
-## Example with MCP Inspector (stdio → SSE mode)
+## Test an MCP server with MCP Inspector
 
 1. **Run Supergateway**:
 
 ```bash
-npx -y supergateway --port 8000 \
+npx -y supergateway --port 8000 --host 127.0.0.1 --outputTransport streamableHttp \
     --stdio "npx -y @modelcontextprotocol/server-filesystem /Users/MyName/Desktop"
 ```
 
@@ -448,37 +446,35 @@ npx -y supergateway --port 8000 \
 npx @modelcontextprotocol/inspector
 ```
 
-You can now list tools, resources, or perform MCP actions via Supergateway.
+Choose the Streamable HTTP transport and `http://127.0.0.1:8000/mcp`. You can now list tools and resources, and call them through Supergateway.
 
-## Using with ngrok
+## Expose a local MCP server with a tunnel (ngrok)
 
-Use [ngrok](https://ngrok.com/) to share your local MCP server publicly:
+Use [ngrok](https://ngrok.com/) to give your local MCP server a public HTTPS URL, for clients such as claude.ai connectors. Keep the key: anyone who finds the URL can reach the server.
 
 ```bash
-npx -y supergateway --port 8000 --stdio "npx -y @modelcontextprotocol/server-filesystem ."
+npx -y supergateway --port 8000 --host 127.0.0.1 --outputTransport streamableHttp \
+    --apiKey "$MCP_API_KEY" --stdio "npx -y @modelcontextprotocol/server-filesystem ."
 
 # In another terminal:
 ngrok http 8000
 ```
 
-ngrok provides a public URL for remote access.
+The server is then at a URL like `https://1234-567-890-12-456.ngrok-free.app/mcp`, with the key as `Authorization: Bearer <key>`.
 
-MCP server will be available at URL similar to: https://1234-567-890-12-456.ngrok-free.app/sse
+## Run any MCP server in Docker over HTTP
 
-## Running with Docker
+The images run any stdio MCP server in a container, with no local Node.js: [supercorp/supergateway](https://hub.docker.com/r/supercorp/supergateway) on Docker Hub, and [ghcr.io/supercorp-ai/supergateway](https://github.com/supercorp-ai/supergateway/pkgs/container/supergateway) on GHCR.
 
-A Docker-based workflow avoids local Node.js setup. A ready-to-run Docker image is available here:
-[supercorp/supergateway](https://hub.docker.com/r/supercorp/supergateway). Also on GHCR: [ghcr.io/supercorp-ai/supergateway](https://github.com/supercorp-ai/supergateway/pkgs/container/supergateway)
-
-### Using the Official Image
+### Official images
 
 ```bash
-docker run -it --rm -p 8000:8000 supercorp/supergateway \
+docker run -it --rm -p 8000:8000 -e SUPERGATEWAY_API_KEY="$MCP_API_KEY" supercorp/supergateway \
     --stdio "npx -y @modelcontextprotocol/server-filesystem /" \
-    --port 8000
+    --outputTransport streamableHttp
 ```
 
-Docker pulls the image automatically. The MCP server runs in the container’s root directory (`/`). You can mount host directories if needed.
+Clients connect to `http://localhost:8000/mcp` with the key. The MCP server runs in the container’s root directory (`/`). You can mount host directories if needed.
 
 #### Images with dependencies
 
@@ -488,15 +484,16 @@ Pull any of these pre-built Supergateway images for various dependencies you mig
   Supergateway + uv/uvx, so you can call `uvx` directly:
 
   ```bash
-  docker run -it --rm -p 8000:8000 supercorp/supergateway:uvx \
-    --stdio "uvx mcp-server-fetch"
+  docker run -it --rm -p 8000:8000 -e SUPERGATEWAY_API_KEY="$MCP_API_KEY" supercorp/supergateway:uvx \
+    --stdio "uvx mcp-server-fetch" --outputTransport streamableHttp
   ```
 
 - **deno**
   Supergateway + Deno, ready to run Deno-based MCP servers:
   ```bash
-  docker run -it --rm -p 8000:8000 supercorp/supergateway:deno \
-    --stdio "deno run -A jsr:@omedia/mcp-server-drupal --drupal-url https://your-drupal-server.com"
+  docker run -it --rm -p 8000:8000 -e SUPERGATEWAY_API_KEY="$MCP_API_KEY" supercorp/supergateway:deno \
+    --stdio "deno run -A jsr:@omedia/mcp-server-drupal --drupal-url https://your-drupal-server.com" \
+    --outputTransport streamableHttp
   ```
 
 #### Debian (glibc) images
@@ -510,8 +507,8 @@ The images above are built on Alpine Linux, which uses musl. Some servers need g
 | `deno`           | `deno-debian`  |
 
 ```bash
-docker run -it --rm -p 8000:8000 supercorp/supergateway:uvx-debian \
-  --stdio "uvx mcp-server-fetch"
+docker run -it --rm -p 8000:8000 -e SUPERGATEWAY_API_KEY="$MCP_API_KEY" supercorp/supergateway:uvx-debian \
+  --stdio "uvx mcp-server-fetch" --outputTransport streamableHttp
 ```
 
 Each version is also tagged on its own, as `<version>-debian`, `<version>-uvx-debian` and `<version>-deno-debian`, and release candidates get `next-debian`, `next-uvx-debian` and `next-deno-debian`. To add system packages to a Debian image, use `apt-get` rather than `apk`.
@@ -544,10 +541,11 @@ docker build -f docker/base.Dockerfile -t supergateway \
   --build-arg VERSION="$(node -p "require('./.release/manifest.json').version")" \
   --build-arg PACKAGE_SHA256="$(node -p "require('./.release/manifest.json').sha256")" .
 
-docker run -it --rm -p 8000:8000 supergateway --stdio "npx -y @modelcontextprotocol/server-filesystem ."
+docker run -it --rm -p 8000:8000 -e SUPERGATEWAY_API_KEY="$MCP_API_KEY" supergateway \
+  --stdio "npx -y @modelcontextprotocol/server-filesystem ." --outputTransport streamableHttp
 ```
 
-### Kubernetes (Helm)
+### Run MCP servers on Kubernetes (Helm chart)
 
 (4.5.0) A Helm chart runs the same images. Its values hold a [config file](docs/combine-multiple-mcp-servers.md), under `config`:
 
@@ -592,7 +590,7 @@ Complete setups for what people build most often, in [docs/host-mcp-server.md](d
 - [Docker Compose](docs/host-mcp-server.md#docker-compose): a health check and the key in a file
 - [systemd](docs/host-mcp-server.md#systemd): a hardened Linux service
 - [Windows service](docs/host-mcp-server.md#windows-service): with WinSW
-- [Render (free)](docs/host-mcp-server.md#host-an-mcp-server-for-free-on-render): one click, no payment method
+- [Host an MCP server for free on Render](docs/host-mcp-server.md#host-an-mcp-server-for-free-on-render): one click, no payment method
 - [From your own program](docs/host-mcp-server.md#from-your-own-program): a test suite, a desktop app, an agent
 
 ### Behind a reverse proxy
@@ -603,22 +601,22 @@ Moved to [Behind a reverse proxy](docs/host-mcp-server.md#behind-a-reverse-proxy
 
 Moved to [Docker and Kubernetes](docs/host-mcp-server.md#docker-and-kubernetes): pinned tags, shutdown, readiness and liveness probes, replicas and OAuth volumes.
 
-## Using with Claude Desktop (SSE → stdio mode)
+## Add a remote MCP server to Claude Desktop
 
-Claude Desktop can use Supergateway’s SSE→stdio mode.
+Claude Desktop's config file starts commands, so Supergateway connects it to a remote Streamable HTTP or SSE server. For a server that only speaks SSE, use `--sse` and its SSE URL instead of `--streamableHttp`.
 
 ### NPX-based MCP Server Example
 
 ```json
 {
   "mcpServers": {
-    "supermachineExampleNpx": {
+    "remoteExampleNpx": {
       "command": "npx",
       "args": [
         "-y",
         "supergateway",
-        "--sse",
-        "https://mcp-server-ab71a6b2-cd55-49d0-adba-562bc85956e3.supermachine.app"
+        "--streamableHttp",
+        "https://mcp.example.com/mcp"
       ]
     }
   }
@@ -630,74 +628,40 @@ Claude Desktop can use Supergateway’s SSE→stdio mode.
 ```json
 {
   "mcpServers": {
-    "supermachineExampleDocker": {
+    "remoteExampleDocker": {
       "command": "docker",
       "args": [
         "run",
         "-i",
         "--rm",
         "supercorp/supergateway",
-        "--sse",
-        "https://mcp-server-ab71a6b2-cd55-49d0-adba-562bc85956e3.supermachine.app"
+        "--streamableHttp",
+        "https://mcp.example.com/mcp"
       ]
     }
   }
 }
 ```
 
-## Using with Cursor (SSE → stdio mode)
+## Add a remote MCP server to Cursor
 
-Cursor can also integrate with Supergateway in SSE→stdio mode. The configuration is similar to Claude Desktop.
-
-### NPX-based MCP Server Example for Cursor
-
-```json
-{
-  "mcpServers": {
-    "cursorExampleNpx": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "supergateway",
-        "--sse",
-        "https://mcp-server-ab71a6b2-cd55-49d0-adba-562bc85956e3.supermachine.app"
-      ]
-    }
-  }
-}
-```
-
-### Docker-based MCP Server Example for Cursor
-
-```json
-{
-  "mcpServers": {
-    "cursorExampleDocker": {
-      "command": "docker",
-      "args": [
-        "run",
-        "-i",
-        "--rm",
-        "supercorp/supergateway",
-        "--sse",
-        "https://mcp-server-ab71a6b2-cd55-49d0-adba-562bc85956e3.supermachine.app"
-      ]
-    }
-  }
-}
-```
+Cursor takes URLs itself; use Supergateway with it to [filter or rename tools](docs/command-line-flags.md), or for a server Cursor can't reach on its own. The `mcpServers` entries are the same as for Claude Desktop, in Cursor's `mcp.json`.
 
 **Note:** Although the setup supports sending headers via the `--header` flag, if you need to pass an Authorization header (which typically includes a space, e.g. `"Bearer 123"`), you must use the `--oauth2Bearer` flag due to a known Cursor bug with spaces in command-line arguments.
 
 ## Troubleshooting
 
-### `404` at `/mcp`
+### `Streamable HTTP error: Error POSTing to endpoint (HTTP 404)`
 
-`--stdio` serves SSE unless told otherwise, at `/sse` and `/message`. For a client that wants Streamable HTTP, add `--outputTransport streamableHttp`; the URL is then `http://<host>:8000/mcp`.
+The client wants Streamable HTTP at `/mcp`, but the gateway serves SSE, which `--stdio` serves unless told otherwise, at `/sse` and `/message`. Nothing answers at `/mcp`, so the gateway returns `404`. Add `--outputTransport streamableHttp`; the URL is then `http://<host>:8000/mcp`. Newer MCP SDK clients print `Error POSTing to endpoint:` followed by the gateway's answer (`Cannot POST /mcp`) instead of the status code.
+
+### `SSE error: Non-200 status code (404)`
+
+The reverse: the client uses SSE (a URL ending in `/sse`), but the gateway serves Streamable HTTP at `/mcp`. Give the client `http://<host>:8000/mcp` and its Streamable HTTP transport, or, for a client that only speaks SSE, leave out `--outputTransport streamableHttp`. The same error comes from a path that doesn't match `--ssePath`.
 
 ### `401 Unauthorized` from the gateway
 
-The gateway has a key (`--apiKey`, `--apiKeyFile` or `SUPERGATEWAY_API_KEY`). Clients send it as `Authorization: Bearer <key>` or `X-API-Key: <key>`. See [Requiring an API key](#requiring-an-api-key).
+The gateway has a key (`--apiKey`, `--apiKeyFile` or `SUPERGATEWAY_API_KEY`). Clients send it as `Authorization: Bearer <key>` or `X-API-Key: <key>`. See [API key authentication](#add-api-key-authentication-to-any-mcp-server).
 
 ### The remote server answers `401`
 
@@ -713,7 +677,7 @@ It stops when its stdin closes. Start it with stdin from `/dev/null` (`< /dev/nu
 
 ### An error about the Node version
 
-Supergateway 4 needs Node 20 or newer. Check with `node --version`, or use the [Docker image](#running-with-docker) or a [standalone executable](#without-node-standalone-executables), which bring their own Node.
+Supergateway 4 needs Node 20 or newer. Check with `node --version`, or use the [Docker image](#run-any-mcp-server-in-docker-over-http) or a [standalone executable](#without-node-standalone-executables), which bring their own Node.
 
 ### A bearer token with a space in Cursor
 
@@ -722,10 +686,6 @@ Cursor has a known bug with spaces in command-line arguments. Use `--oauth2Beare
 ### `--baseUrl` host is not used
 
 In stdio→SSE mode only the path of `--baseUrl` reaches clients: `--baseUrl https://mcp.example.com/gateway` makes the message endpoint `/gateway/message`, and clients post to the host they connected through. Clients that need an absolute endpoint URL, such as Copilot Studio, should use `--outputTransport streamableHttp`.
-
-## Why MCP?
-
-[Model Context Protocol](https://spec.modelcontextprotocol.io/) standardizes AI tool interactions. Supergateway serves MCP stdio servers over Streamable HTTP, SSE or WebSockets, and remote servers over stdio, simplifying integration and debugging with web-based or remote clients.
 
 ## Additional resources
 

@@ -1,6 +1,6 @@
 # Questions and exact commands
 
-Each answer is one command that works with Supergateway 4.5.0. `npx -y supergateway` needs Node 20 or newer; the [Docker image](../README.md#running-with-docker) and the [standalone executables](../README.md#without-node-standalone-executables) bring their own. [All flags](command-line-flags.md) lists every flag with its default.
+Each answer is one command that works with Supergateway 4.5.0. `npx -y supergateway` needs Node 20 or newer; the [Docker image](../README.md#run-any-mcp-server-in-docker-over-http) and the [standalone executables](../README.md#without-node-standalone-executables) bring their own. [All flags](command-line-flags.md) lists every flag with its default.
 
 ## How do I expose a stdio MCP server over Streamable HTTP?
 

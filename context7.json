@@ -30,7 +30,7 @@
   "rules": [
     "For new setups pass --outputTransport streamableHttp; clients then connect to /mcp. With --stdio and no --outputTransport, the gateway serves SSE at /sse.",
     "Set --apiKey, or --host 127.0.0.1, whenever the port could be reached from other machines.",
-    "Flags are the ones in docs/cli.md, written in camelCase as there. An unknown flag is ignored with a warning.",
+    "Flags are the ones in docs/command-line-flags.md, written in camelCase as there. An unknown flag is ignored with a warning.",
     "In Node code use import { startSupergateway } from 'supergateway'; do not import files under supergateway/dist/ in new code.",
     "Users need Node 20 or newer. The Node 24 setup in AGENTS.md is only for developing Supergateway."
   ],

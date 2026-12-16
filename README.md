@@ -29,7 +29,9 @@ Supported by:
 
 Claude Code, Codex, VS Code and Cursor run commands and also take URLs, so they connect to either kind of server without Supergateway. Use it with them to reach a server on another machine, to share one server between clients, or to [filter and rename tools](docs/command-line-flags.md).
 
-**claude.ai and ChatGPT connect from their own cloud,** so the server needs a public HTTPS URL, behind a [reverse proxy](docs/host-mcp-server.md#behind-a-reverse-proxy) or a tunnel. claude.ai custom connectors can send an API key. ChatGPT takes only OAuth or no authentication, not a key.
+**claude.ai and ChatGPT connect from their own cloud,** so the server needs a public HTTPS URL, behind a [reverse proxy](docs/host-mcp-server.md#behind-a-reverse-proxy) or a tunnel. claude.ai custom connectors can send an API key ([claude.ai guide](docs/claude-ai-local-mcp-server.md)). ChatGPT takes only OAuth or no authentication, not a key ([ChatGPT guide](docs/chatgpt-local-mcp-server.md)).
+
+Guides: [n8n](docs/n8n-stdio-mcp-server.md) · [Open WebUI](docs/open-webui-stdio-mcp-server.md) · [claude.ai](docs/claude-ai-local-mcp-server.md) · [ChatGPT](docs/chatgpt-local-mcp-server.md) · [Docker](docs/run-mcp-server-in-docker.md) · [Your own server](docs/wrap-your-own-mcp-server.md) · [Cloud Run, Railway, Fly](docs/deploy-cloud-run-railway-fly.md) · [Several servers](docs/combine-multiple-mcp-servers.md) · [OAuth](docs/mcp-oauth.md)
 
 ## Quickstart
 
@@ -82,7 +84,7 @@ Claude Desktop's config file only starts commands. Supergateway turns a remote S
 }
 ```
 
-This works in Claude Desktop, Cursor, Windsurf and any client with an `mcpServers` file. For a server that needs a key, add `--oauth2Bearer "<token>"` or `--header "X-Key: …"`. To sign in, add [`--oauth`](docs/mcp-oauth.md).
+This works in Claude Desktop, Cursor, Windsurf and any client with an `mcpServers` file. For a server that needs a key, add `--oauth2Bearer "<token>"` or `--header "X-Key: …"`. To sign in, add [`--oauth`](docs/mcp-oauth.md). `${VAR}` isn't expanded in these flags; to keep a token in the client's `env`, see [the FAQ](docs/faq.md#how-do-i-send-a-token-to-a-remote-server-without-writing-it-in-the-clients-config).
 
 ## Install
 
@@ -464,7 +466,7 @@ The server is then at a URL like `https://1234-567-890-12-456.ngrok-free.app/mcp
 
 ## Run any MCP server in Docker over HTTP
 
-The images run any stdio MCP server in a container, with no local Node.js: [supercorp/supergateway](https://hub.docker.com/r/supercorp/supergateway) on Docker Hub, and [ghcr.io/supercorp-ai/supergateway](https://github.com/supercorp-ai/supergateway/pkgs/container/supergateway) on GHCR.
+The images run any stdio MCP server in a container, with no local Node.js: [supercorp/supergateway](https://hub.docker.com/r/supercorp/supergateway) on Docker Hub, and [ghcr.io/supercorp-ai/supergateway](https://github.com/supercorp-ai/supergateway/pkgs/container/supergateway) on GHCR. [Run an MCP server in Docker](docs/run-mcp-server-in-docker.md) covers environment variables, files and your own server's image.
 
 ### Official images
 
@@ -591,6 +593,7 @@ Complete setups for what people build most often, in [docs/host-mcp-server.md](d
 - [systemd](docs/host-mcp-server.md#systemd): a hardened Linux service
 - [Windows service](docs/host-mcp-server.md#windows-service): with WinSW
 - [Host an MCP server for free on Render](docs/host-mcp-server.md#host-an-mcp-server-for-free-on-render): one click, no payment method
+- [Cloud Run, Railway and Fly.io](docs/deploy-cloud-run-railway-fly.md): the platform's port with `--port "$PORT"`
 - [From your own program](docs/host-mcp-server.md#from-your-own-program): a test suite, a desktop app, an agent
 
 ### Behind a reverse proxy

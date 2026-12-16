@@ -16,7 +16,7 @@ A compact reference for setting Supergateway up for a user. It covers Supergatew
 
 Run it as `npx -y supergateway …`, `docker run … supercorp/supergateway …`, or the `supergateway` executable from Homebrew or the release archives. All take the same flags.
 
-Clients that both run commands and take URLs (Claude Code, Codex, VS Code, Cursor) don't need Supergateway to connect to either kind. Clients that only take URLs (n8n, Open WebUI, Dify, LibreChat, Flowise, Langflow, Copilot Studio, claude.ai and ChatGPT connectors) need the first row for a stdio server. Cloud connectors need a public HTTPS URL in front.
+Clients that both run commands and take URLs (Claude Code, Codex, VS Code, Cursor) don't need Supergateway to connect to either kind. Clients that only take URLs (n8n, Open WebUI, Dify, LibreChat, Flowise, Langflow, Copilot Studio, claude.ai and ChatGPT connectors) need the first row for a stdio server. Cloud connectors need a public HTTPS URL in front. claude.ai custom connectors can send an API key ([guide](claude-ai-local-mcp-server.md)); ChatGPT connectors take only OAuth or no authentication, never a key, so use `--jwtIssuer` with the user's identity provider (untested with ChatGPT; [guide](chatgpt-local-mcp-server.md)).
 
 ## Safe defaults to set
 
@@ -86,6 +86,7 @@ There are no other flags. Flags are camelCase as written here; an unknown flag i
 - `processSharing` (`none`, `sequential`, `all`), `maxProcesses`, `minProcesses` and the other process settings exist only in the file.
 - `oauth` on a `url` server signs in; `jwt` requires clients' tokens.
 - Check a file with `supergateway --config servers.json --checkConfig`.
+- `${VAR}` is expanded only in a config file, never in `--header`, `--oauth2Bearer` or other flags. A client's JSON config runs the command without a shell, so to keep a token in its `env`, put the remote server in a config file with `"oauth2Bearer": "${TOKEN}"`.
 
 Details: [Config file](combine-multiple-mcp-servers.md), [Signing in](mcp-oauth.md).
 
@@ -115,7 +116,7 @@ It takes the flags by name, or `config` (a path or the object). It rejects inste
 - `deno` or `<version>-deno`: adds Deno.
 - `debian`, `uvx-debian`, `deno-debian` (and `<version>-…`): glibc instead of musl.
 
-The image's entrypoint is `supergateway`, so arguments are flags: `docker run -p 8000:8000 supercorp/supergateway:uvx --stdio "uvx mcp-server-fetch" --outputTransport streamableHttp`. Keep `--host` unset inside a container.
+The image's entrypoint is `supergateway`, so arguments are flags: `docker run -p 8000:8000 -e SUPERGATEWAY_API_KEY supercorp/supergateway:uvx --stdio "uvx mcp-server-fetch" --outputTransport streamableHttp`. Keep `--host` unset inside a container, and set a key. A platform that gives the port in `PORT` (Cloud Run, Railway): Supergateway doesn't read it, so pass `--port "$PORT"` from a shell ([deploy guide](deploy-cloud-run-railway-fly.md)).
 
 ## Checking it works
 

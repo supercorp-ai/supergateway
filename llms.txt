@@ -10,6 +10,8 @@ Key facts for agents:
 - With `--stdio`, the default output is SSE (`/sse` and `/message`), kept for compatibility. Pass `--outputTransport streamableHttp` for new setups.
 - Remote to stdio: `npx -y supergateway --streamableHttp https://host/mcp` (or `--sse URL`). `--oauth` signs in; `--oauth2Bearer TOKEN` sends a fixed token.
 - Keys: `--apiKey KEY` or `SUPERGATEWAY_API_KEY`; clients send `Authorization: Bearer KEY` or `X-API-Key: KEY`. `--jwtIssuer` and `--jwtAudience` accept tokens from an identity provider.
+- claude.ai custom connectors can send an API key. ChatGPT connectors take only OAuth or no authentication, never a key: use `--jwtIssuer` with an identity provider (not yet tested with ChatGPT). Both need a public HTTPS URL.
+- `${VAR}` is expanded only inside a config file, not in `--header` or `--oauth2Bearer` on the command line. Supergateway doesn't read `PORT`; pass `--port "$PORT"` from a shell.
 - Without a key, a gateway other machines can reach prints a warning. Use `--host 127.0.0.1` to keep it on one machine.
 - Several servers: `--config servers.json`, the `mcpServers` format clients use. Each server is at `/<name>`.
 - From code: `import { startSupergateway } from 'supergateway'`. Do not import files under `dist/` in new code.
@@ -20,13 +22,20 @@ Key facts for agents:
 
 - [Agent reference](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/agent-reference.md): modes, flags, defaults, config keys, library
 - [README](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/README.md): overview, quick start, transports, security, Docker
-- [All flags](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/command-line-flags.md)
-- [Questions and exact commands](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/faq.md)
-- [Config file](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/combine-multiple-mcp-servers.md): several servers, combining servers, server processes
-- [Signing in](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/mcp-oauth.md): OAuth to remote servers, JWT for clients
+- [Command-line flags](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/command-line-flags.md): every flag and default
+- [FAQ](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/faq.md): questions with exact commands
+- [Combine multiple MCP servers](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/combine-multiple-mcp-servers.md): the config file, combining servers, server processes
+- [MCP OAuth](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/mcp-oauth.md): OAuth to remote servers, JWT for clients
 - [OAuth provider recipes](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/oauth/providers.md)
+- [n8n](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/n8n-stdio-mcp-server.md): a stdio MCP server in n8n
+- [Open WebUI](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/open-webui-stdio-mcp-server.md): a stdio MCP server in Open WebUI
+- [claude.ai](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/claude-ai-local-mcp-server.md): a local MCP server as a custom connector
+- [ChatGPT](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/chatgpt-local-mcp-server.md): a local MCP server in ChatGPT (OAuth)
+- [Docker](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/run-mcp-server-in-docker.md): any MCP server in Docker over HTTP
+- [Your own server](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/wrap-your-own-mcp-server.md): serve your own stdio MCP server over HTTP in a Dockerfile
+- [Cloud Run, Railway, Fly.io](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/deploy-cloud-run-railway-fly.md): deploy with the platform's port
 - [Library](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/library.md): startSupergateway, status, hooks
-- [Recipes](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/host-mcp-server.md): reverse proxy, Docker, Kubernetes, Compose, systemd, Windows service, Render
+- [Host an MCP server](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/host-mcp-server.md): reverse proxy, Docker, Kubernetes, Compose, systemd, Windows service, Render (free)
 - [Coming from 3.x](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/coming-from-3x.md): what changed since 3.4.3
 
 ## Optional

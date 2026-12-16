@@ -180,6 +180,15 @@ jobs:
       - name: Check the agent skills
         timeout-minutes: 3
         run: npm run build && node scripts/check-skills.mjs
+      # Claude Code's own check of the marketplace and the plugin, warnings
+      # included. Validating needs no sign-in.
+      - name: Validate the Claude Code plugin
+        timeout-minutes: 3
+        run: |
+          npm install --global --no-audit --no-fund @anthropic-ai/claude-code@latest
+          claude --version
+          claude plugin validate --strict .
+          claude plugin validate --strict plugins/supergateway
       - name: Lint
         timeout-minutes: 3
         run: npm run lint

@@ -1,0 +1,38 @@
+# Supergateway
+
+> Turn any MCP command into a URL, or any MCP URL into a command. Supergateway runs a stdio MCP server (an npx, uvx or docker command) over Streamable HTTP, SSE or WebSockets, and connects stdio-only MCP clients to remote MCP servers. One port can serve several servers or combine them into one. It can require API keys or JWT sign-in, sign in to remote servers with OAuth, filter and rename tools, and check server health. MIT, Node 20+. npm `supergateway`, Docker `supercorp/supergateway`, Homebrew `supercorp-ai/tap/supergateway`, standalone executables. Latest: 4.5.0.
+
+Use it when a client wants a URL but the server only runs as a command (n8n, Open WebUI, Dify, LibreChat, Flowise, Langflow, Copilot Studio, claude.ai and ChatGPT connectors), or when a client that only runs commands must reach a remote server.
+
+Key facts for agents:
+
+- Quick start: `npx -y supergateway --stdio "<server command>" --outputTransport streamableHttp --port 8000`, then clients connect to `http://localhost:8000/mcp`.
+- With `--stdio`, the default output is SSE (`/sse` and `/message`), kept for compatibility. Pass `--outputTransport streamableHttp` for new setups.
+- Remote to stdio: `npx -y supergateway --streamableHttp https://host/mcp` (or `--sse URL`). `--oauth` signs in; `--oauth2Bearer TOKEN` sends a fixed token.
+- Keys: `--apiKey KEY` or `SUPERGATEWAY_API_KEY`; clients send `Authorization: Bearer KEY` or `X-API-Key: KEY`. `--jwtIssuer` and `--jwtAudience` accept tokens from an identity provider.
+- Without a key, a gateway other machines can reach prints a warning. Use `--host 127.0.0.1` to keep it on one machine.
+- Several servers: `--config servers.json`, the `mcpServers` format clients use. Each server is at `/<name>`.
+- From code: `import { startSupergateway } from 'supergateway'`. Do not import files under `dist/` in new code.
+- Only the flags listed in docs/cli.md exist; an unknown flag is warned about and ignored. Write them as documented, in camelCase (`--outputTransport`).
+- AGENTS.md and the Node 24 setup are for developing Supergateway, not for using it.
+
+## Docs
+
+- [Agent reference](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/agents.md): modes, flags, defaults, config keys, library
+- [README](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/README.md): overview, quick start, transports, security, Docker
+- [All flags](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/cli.md)
+- [Questions and exact commands](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/faq.md)
+- [Config file](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/config-file.md): several servers, combining servers, server processes
+- [Signing in](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/signing-in.md): OAuth to remote servers, JWT for clients
+- [OAuth provider recipes](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/oauth/providers.md)
+- [Library](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/library.md): startSupergateway, status, hooks
+- [Recipes](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/recipes.md): reverse proxy, Docker, Kubernetes, Compose, systemd, Windows service, Render
+- [Coming from 3.x](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/coming-from-3x.md): what changed since 3.4.3
+
+## Optional
+
+- [Verifying downloads](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/verify.md)
+- [Helm chart](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/charts/supergateway/README.md)
+- [Changelog](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/CHANGELOG.md)
+- [Releases](https://github.com/supercorp-ai/supergateway/releases)
+- [Security policy](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/SECURITY.md)

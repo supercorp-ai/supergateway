@@ -2,7 +2,7 @@
 
 Examples of `oauth` and `jwt` for common providers and setups. Each is a
 config-file entry; see
-[Signing in to remote servers](../../README.md#signing-in-to-remote-servers-oauth)
+[Signing in to remote servers](../signing-in.md#signing-in-to-remote-servers-oauth)
 for what every key does. Values in `<angle brackets>` are yours: copy them
 from your app's settings at the provider. Keep secrets out of the file with
 `${VAR}` or `clientSecretFile`.

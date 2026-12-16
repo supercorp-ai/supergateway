@@ -13,7 +13,7 @@ Questions, ideas or just want to chat? Join the community on [Discord](https://d
 Supported by:
 
 - [Supercov](https://supercov.com) — Coverage for coding agents and software factories 🌙
-- [Superinterface](https://superinterface.ai)
+- [SuperCI](https://superci.dev)
 - [Supercorp](https://supercorp.ai)
 
 ## Which mode do you need: stdio to HTTP, HTTP to stdio, or several MCP servers

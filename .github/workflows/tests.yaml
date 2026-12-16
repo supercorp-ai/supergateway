@@ -192,6 +192,13 @@ jobs:
       - name: Lint
         timeout-minutes: 3
         run: npm run lint
+      # npm keeps only the first 65,536 characters of the README, and the
+      # README once grew to 108 KB, so npm's copy stopped mid-section. This
+      # keeps it under 60,000 bytes, and every relative link and #anchor in
+      # the README, docs/ and llms.txt pointing at something that exists.
+      - name: Docs size and links
+        timeout-minutes: 2
+        run: node scripts/check-docs.mjs
       - name: Stop the rest of the run (this job failed)
         if: failure()
         continue-on-error: true

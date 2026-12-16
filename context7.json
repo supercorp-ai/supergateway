@@ -2,7 +2,6 @@
   "$schema": "https://context7.com/schema/context7.json",
   "projectTitle": "Supergateway",
   "description": "Run stdio MCP servers over Streamable HTTP, SSE or WebSockets, and connect stdio MCP clients to remote MCP servers. Serves or combines several servers on one port, requires API keys or JWT sign-in, signs in to remote servers with OAuth, filters and renames tools, and checks server health. A CLI, Docker images, standalone executables and a Node library (startSupergateway).",
-  "folders": ["docs", "charts/supergateway"],
   "excludeFolders": [
     "node_modules",
     "dist",
@@ -12,7 +11,12 @@
     ".github",
     "docs/oauth/v1",
     "docs/packaging",
-    "charts/supergateway/templates"
+    "charts/supergateway/templates",
+    "plugins",
+    ".claude",
+    ".agents",
+    ".cursor-plugin",
+    ".claude-plugin"
   ],
   "excludeFiles": [
     "AGENTS.md",
@@ -30,5 +34,12 @@
     "In Node code use import { startSupergateway } from 'supergateway'; do not import files under supergateway/dist/ in new code.",
     "Users need Node 20 or newer. The Node 24 setup in AGENTS.md is only for developing Supergateway."
   ],
-  "previousVersions": [{ "tag": "v4.4.0" }, { "tag": "v3.4.3" }]
+  "previousVersions": [
+    {
+      "tag": "v4.4.0"
+    },
+    {
+      "tag": "v3.4.3"
+    }
+  ]
 }

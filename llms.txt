@@ -18,7 +18,7 @@ Key facts for agents:
 
 ## Docs
 
-- [Agent reference](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/agents.md): modes, flags, defaults, config keys, library
+- [Agent reference](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/agent-reference.md): modes, flags, defaults, config keys, library
 - [README](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/README.md): overview, quick start, transports, security, Docker
 - [All flags](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/cli.md)
 - [Questions and exact commands](https://raw.githubusercontent.com/supercorp-ai/supergateway/main/docs/faq.md)

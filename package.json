@@ -1,7 +1,7 @@
 {
   "name": "supergateway",
   "version": "4.5.0",
-  "description": "MCP gateway, MCP proxy and MCP bridge: run stdio MCP servers over Streamable HTTP, SSE or WebSockets, and connect stdio clients to remote MCP servers, with API keys, OAuth and several servers on one port.",
+  "description": "Run stdio MCP servers over Streamable HTTP, SSE or WebSockets, and connect stdio clients to remote MCP servers: an MCP gateway, proxy and bridge with API keys, OAuth and several servers on one port.",
   "mcpName": "io.github.supercorp-ai/supergateway",
   "homepage": "https://github.com/supercorp-ai/supergateway#readme",
   "bugs": "https://github.com/supercorp-ai/supergateway/issues",

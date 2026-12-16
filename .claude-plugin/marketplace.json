@@ -1,0 +1,37 @@
+{
+  "name": "supergateway",
+  "description": "Supergateway skills for coding agents: run stdio MCP servers over Streamable HTTP, connect stdio clients to remote MCP servers, put several servers behind one URL, and secure them.",
+  "owner": {
+    "name": "Supercorp",
+    "url": "https://supercorp.ai"
+  },
+  "plugins": [
+    {
+      "name": "supergateway",
+      "source": "./plugins/supergateway",
+      "description": "Run any stdio MCP server at an HTTP URL (Streamable HTTP, SSE or WebSocket), connect command-only clients to remote MCP servers, combine servers behind one port, and lock them down with API keys or JWTs.",
+      "category": "development",
+      "tags": [
+        "mcp",
+        "mcp-gateway",
+        "streamable-http",
+        "stdio",
+        "sse",
+        "websocket",
+        "proxy"
+      ],
+      "relevance": {
+        "topic": "MCP gateways",
+        "signals": {
+          "cli": ["supergateway"],
+          "manifestDeps": [
+            {
+              "file": "[/\\\\]package\\.json$",
+              "pattern": "\"supergateway\"\\s*:"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -57,6 +57,13 @@ npx -y supergateway --stdio "uvx mcp-server-git"
 - **`--checkConfig`**: With `--config`, check the file, list each server's path and output, and exit
 - **`--printConfig`**: Print the resolved config and exit. Keys, bearer tokens, every `env` value, the query of every URL and headers with sensitive names are replaced; so are client secrets, and in an `oauth` object every field supergateway doesn't know to be plain, so a misspelled secret's name still hides its value; command lines (`args`, `stdio`) are printed as written, so read it over before sharing it. Without `--config` it prints the file equivalent to the command line given
 
+## Use with coding agents
+
+[Skills](plugins/supergateway) that teach Claude Code, Codex, Cursor, Copilot and other agents to set up Supergateway with the right flags: Streamable HTTP, a health check, and `127.0.0.1` or an API key wherever it listens.
+
+- Claude Code: `claude plugin install supergateway --marketplace supercorp-ai/supergateway`
+- Other agents: `npx skills add supercorp-ai/supergateway`
+
 ## What's new since 3.x
 
 Still on 3.4.3? A typical 3.x command line works unchanged. [Coming from 3.x](docs/coming-from-3x.md) lists what you could notice when you upgrade, and which workarounds you can drop.

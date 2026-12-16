@@ -6,7 +6,7 @@
 
 **Supergateway** runs any stdio MCP server (an `npx`, `uvx` or `docker run -i` command) over Streamable HTTP, SSE or WebSockets, and lets clients that only run commands, such as Claude Desktop, use remote MCP servers. It works as an MCP proxy, bridge and gateway: API keys or OAuth, several servers on one URL, and no changes to the server. It is open source (MIT) and comes on npm, Docker, Homebrew and as standalone executables.
 
-[Quickstart](#quickstart) · [All flags](docs/command-line-flags.md) · [FAQ](docs/faq.md) · [Troubleshooting](#troubleshooting) · [Releases](https://github.com/supercorp-ai/supergateway/releases) · [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/supercorp-ai/supergateway)
+[Quickstart](#quickstart) · [All flags](docs/command-line-flags.md) · [FAQ](docs/faq.md) · [Troubleshooting](#troubleshooting) · [Releases](https://github.com/supercorp-ai/supergateway/releases)
 
 Questions, ideas or just want to chat? Join the community on [Discord](https://discord.gg/CudcAH53yF).
 

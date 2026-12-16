@@ -87,7 +87,7 @@ CMD ["--stdio", "node /app/dist/index.js", "--outputTransport", "streamableHttp"
 ```
 
 - **Run it** with `docker run -p 127.0.0.1:8000:8000 -e SUPERGATEWAY_API_KEY <image>`, so the key is set at run time, not baked into the image.
-- **A Python server:** start from `supercorp/supergateway:4.5.0-uvx` copy the project to `/app`, keep `WORKDIR /app`, and use its start command, such as `uv run server.py`, as the `--stdio` value.
+- **A Python server:** start from `supercorp/supergateway:4.5.0-uvx`, copy the project to `/app`, keep `WORKDIR /app`, and use its start command, such as `uv run server.py`, as the `--stdio` value.
 - **In your own Node image instead:** add the package with `npm install supergateway@4.5.0`, and start it with `CMD ["npx", "supergateway", "--stdio", "node dist/index.js", "--outputTransport", "streamableHttp"]`.
 
 ### Platforms that set PORT (Cloud Run, Railway, Fly, Render)
@@ -95,7 +95,7 @@ CMD ["--stdio", "node /app/dist/index.js", "--outputTransport", "streamableHttp"
 The gateway doesn't read `PORT`; it listens on `--port`, 8000 by default.
 
 - **Simplest:** tell the platform the container listens on 8000: `gcloud run deploy … --port 8000` on Cloud Run, the target port on Railway, `internal_port = 8000` in fly.toml.
-- **Or pass `PORT` on:** set the start command in shell form, so the shell expands it: `sh -c 'exec supergateway --stdio "node /app/dist/index.js" --outputTransport streamableHttp --port "$PORT"'`. An exec-form `CMD [..., "--port", "$PORT"]` passes the text `$PORT` unexpanded.
+- **Or pass `PORT` on** through a shell, so it expands the variable. The image's entrypoint is `supergateway`, so replace it: `ENTRYPOINT ["sh", "-c", "exec supergateway --stdio 'node /app/dist/index.js' --outputTransport streamableHttp --port \"$PORT\""]` with no `CMD`. An exec-form `CMD [..., "--port", "$PORT"]` passes the text `$PORT` unexpanded.
 - **Set `SUPERGATEWAY_API_KEY`** as a secret in the platform: the service is public.
 - **Keep the stateless default** where the platform runs several instances: a `--stateful` session belongs to one instance.
 

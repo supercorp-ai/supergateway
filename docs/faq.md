@@ -1,6 +1,6 @@
 # Questions and exact commands
 
-Each answer is one command that works with Supergateway 4.5.0. `npx -y supergateway` needs Node 20 or newer; the [Docker image](../README.md#running-with-docker) and the [standalone executables](../README.md#without-node-standalone-executables) bring their own. [All flags](cli.md) lists every flag with its default.
+Each answer is one command that works with Supergateway 4.5.0. `npx -y supergateway` needs Node 20 or newer; the [Docker image](../README.md#running-with-docker) and the [standalone executables](../README.md#without-node-standalone-executables) bring their own. [All flags](command-line-flags.md) lists every flag with its default.
 
 ## How do I expose a stdio MCP server over Streamable HTTP?
 
@@ -34,7 +34,7 @@ Give Open WebUI the key as a bearer token. When Open WebUI runs in Docker, `loca
 
 ## How do I add a stdio MCP server to Dify, LibreChat, Flowise or Langflow?
 
-The same way: they all take a Streamable HTTP URL. Run one gateway per server, or [several servers on one port](config-file.md#several-servers-from-a-config-file), and give the client `http://<host>:8000/mcp` (or `/<name>/mcp` with a config file):
+The same way: they all take a Streamable HTTP URL. Run one gateway per server, or [several servers on one port](combine-multiple-mcp-servers.md), and give the client `http://<host>:8000/mcp` (or `/<name>/mcp` with a config file):
 
 ```bash
 npx -y supergateway --stdio "npx -y @modelcontextprotocol/server-memory" --outputTransport streamableHttp
@@ -42,14 +42,14 @@ npx -y supergateway --stdio "npx -y @modelcontextprotocol/server-memory" --outpu
 
 ## How do I connect a local MCP server to a claude.ai or ChatGPT connector?
 
-Both connect from the vendor's cloud, so the server needs a public HTTPS URL. Serve it over Streamable HTTP with a key or a sign-in, and put it behind HTTPS ([a reverse proxy](recipes.md#behind-a-reverse-proxy) or a tunnel):
+Both connect from the vendor's cloud, so the server needs a public HTTPS URL. Serve it over Streamable HTTP with a key or a sign-in, and put it behind HTTPS ([a reverse proxy](host-mcp-server.md#behind-a-reverse-proxy) or a tunnel):
 
 ```bash
 npx -y supergateway --stdio "uvx mcp-server-fetch" --outputTransport streamableHttp \
   --host 127.0.0.1 --port 8000 --apiKey "$MCP_API_KEY"
 ```
 
-Then add `https://<your host>/mcp` as the connector URL. To let users sign in with your identity provider instead of a shared key, use [`--jwtIssuer`](signing-in.md#requiring-a-sign-in-from-clients-jwt).
+Then add `https://<your host>/mcp` as the connector URL. To let users sign in with your identity provider instead of a shared key, use [`--jwtIssuer`](mcp-oauth.md#requiring-a-sign-in-from-clients-jwt).
 
 ## How do I run an MCP server in Docker over HTTP?
 
@@ -66,7 +66,7 @@ Clients connect to `http://localhost:8000/mcp`. The `uvx` image has uv for Pytho
 npx -y supergateway --config servers.json
 ```
 
-Your client's `mcpServers` file works as-is. Each server gets its own URL, `/<name>/mcp` with `"outputTransport": "streamableHttp"`, or an entry with its own `mcpServers` [combines them into one server](config-file.md#combining-servers-on-one-url) at one URL.
+Your client's `mcpServers` file works as-is. Each server gets its own URL, `/<name>/mcp` with `"outputTransport": "streamableHttp"`, or an entry with its own `mcpServers` [combines them into one server](combine-multiple-mcp-servers.md#combining-servers-on-one-url) at one URL.
 
 ## How do I add an API key or OAuth sign-in to an MCP server?
 
@@ -74,7 +74,7 @@ Your client's `mcpServers` file works as-is. Each server gets its own URL, `/<na
 npx -y supergateway --stdio "uvx mcp-server-git" --outputTransport streamableHttp --apiKey "$MCP_API_KEY"
 ```
 
-Clients send `Authorization: Bearer <key>` or `X-API-Key: <key>`; without it they get `401`. To accept access tokens from your identity provider instead, use `--jwtIssuer` and `--jwtAudience` ([Requiring a sign-in from clients](signing-in.md#requiring-a-sign-in-from-clients-jwt)).
+Clients send `Authorization: Bearer <key>` or `X-API-Key: <key>`; without it they get `401`. To accept access tokens from your identity provider instead, use `--jwtIssuer` and `--jwtAudience` ([Requiring a sign-in from clients](mcp-oauth.md#requiring-a-sign-in-from-clients-jwt)).
 
 ## How do I connect a stdio-only client to a remote MCP server URL?
 
@@ -82,7 +82,7 @@ Clients send `Authorization: Bearer <key>` or `X-API-Key: <key>`; without it the
 npx -y supergateway --streamableHttp "https://mcp.example.com/mcp"
 ```
 
-Use `--sse` for a server that only speaks SSE. Add `--oauth2Bearer "<token>"` for a server that needs a token, or `--oauth` to [sign in](signing-in.md).
+Use `--sse` for a server that only speaks SSE. Add `--oauth2Bearer "<token>"` for a server that needs a token, or `--oauth` to [sign in](mcp-oauth.md).
 
 ## How do I hide or rename some of a server's tools?
 
@@ -117,7 +117,7 @@ Serve it over Streamable HTTP with a key, on a machine they can reach:
 npx -y supergateway --config servers.json --apiKey "$TEAM_KEY" --healthEndpoint /healthz
 ```
 
-Put HTTPS in front ([Behind a reverse proxy](recipes.md#behind-a-reverse-proxy)), and run it as a service ([Docker Compose](recipes.md#docker-compose), [systemd](recipes.md#systemd)). For each person's own credentials, see [A gateway per user](recipes.md#a-gateway-per-user).
+Put HTTPS in front ([Behind a reverse proxy](host-mcp-server.md#behind-a-reverse-proxy)), and run it as a service ([Docker Compose](host-mcp-server.md#docker-compose), [systemd](host-mcp-server.md#systemd)). For each person's own credentials, see [A gateway per user](host-mcp-server.md#a-gateway-per-user).
 
 ## Does Supergateway support Streamable HTTP and the 2026-07-28 protocol?
 

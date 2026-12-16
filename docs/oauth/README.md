@@ -1,7 +1,7 @@
-# Signing in to remote servers
+# MCP OAuth client registration: which client Supergateway signs in as
 
 How to turn signing in on, and every setting, is in
-[Signing in to remote servers](../signing-in.md). Recipes for
+[Signing in to remote servers](../mcp-oauth.md). Recipes for
 common providers, containers and proxies are in [providers.md](providers.md).
 This page covers which client supergateway signs in as, and the client
 metadata documents it publishes.

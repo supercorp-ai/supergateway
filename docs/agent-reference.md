@@ -1,6 +1,6 @@
-# Supergateway reference for coding agents
+# Supergateway reference for coding agents: MCP gateway modes, flags and config
 
-A compact reference for setting Supergateway up for a user. It covers Supergateway 4.5.0. Every flag and default here is the command line's own (`supergateway --help`); [All flags](cli.md) has the long form. To develop Supergateway itself, see AGENTS.md instead: its Node 24 setup is for contributors, and users need Node 20 or newer.
+A compact reference for setting Supergateway up for a user. It covers Supergateway 4.5.0. Every flag and default here is the command line's own (`supergateway --help`); [All flags](command-line-flags.md) has the long form. To develop Supergateway itself, see AGENTS.md instead: its Node 24 setup is for contributors, and users need Node 20 or newer.
 
 ## Pick the mode
 
@@ -87,7 +87,7 @@ There are no other flags. Flags are camelCase as written here; an unknown flag i
 - `oauth` on a `url` server signs in; `jwt` requires clients' tokens.
 - Check a file with `supergateway --config servers.json --checkConfig`.
 
-Details: [Config file](config-file.md), [Signing in](signing-in.md).
+Details: [Config file](combine-multiple-mcp-servers.md), [Signing in](mcp-oauth.md).
 
 ## From code
 

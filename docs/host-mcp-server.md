@@ -1,10 +1,10 @@
-# Recipes
+# Host an MCP server: reverse proxy, Docker Compose, Kubernetes, systemd, Windows service, Render (free)
 
 Complete setups for what people build most often. Each links to the sections with the details.
 
 ## A gateway per user
 
-When each user must reach the server with their own credentials, such as their own API token. Give each user an entry of their own in a [config file](config-file.md#several-servers-from-a-config-file), with their own key and token:
+When each user must reach the server with their own credentials, such as their own API token. Give each user an entry of their own in a [config file](combine-multiple-mcp-servers.md), with their own key and token:
 
 ```jsonc
 {
@@ -169,7 +169,7 @@ spec:
 Clients in the cluster use `http://mcp-fetch/mcp` with the key.
 
 - **Readiness:** with `--healthCheck server`, `/ready` starts the server, initializes and pings it, and answers `503` with the reason while it can't. A check can take up to 10 seconds, hence `timeoutSeconds: 15`. The answer is reused for 10 seconds, so the probe starts at most one server per 10 seconds. Health endpoints never need the key.
-- **Liveness** is a TCP check: with one server, every health endpoint checks the server, and a failing server shouldn't restart the pod. With several servers in a [config file](config-file.md#several-servers-from-a-config-file), a top-level `healthEndpoint` answers for the gateway alone and can be the liveness probe.
+- **Liveness** is a TCP check: with one server, every health endpoint checks the server, and a failing server shouldn't restart the pod. With several servers in a [config file](combine-multiple-mcp-servers.md), a top-level `healthEndpoint` answers for the gateway alone and can be the liveness probe.
 - **Shutdown:** Kubernetes sends SIGTERM and waits 30 seconds by default; the gateway needs at most about 5.
 - **Replicas:** SSE connections, stateful sessions and 2026-07-28 continuations live in one pod's memory. With more than one replica, each client must keep reaching the same pod.
 - **OAuth sign-ins** are kept in `SUPERGATEWAY_OAUTH_DIR` (`/var/lib/supergateway/oauth` in the images), so mount a PersistentVolumeClaim at `/var/lib/supergateway` to keep them past the pod. With the pod running as user 1000, set `fsGroup: 1000` so it can write there; the gateway makes `oauth` itself. Replicas share sign-ins only on a `ReadWriteMany` volume. A Secret or read-only volume can't hold tokens: they are rewritten as they refresh.
@@ -223,7 +223,7 @@ docker compose ps   # STATUS turns to "healthy"
 - **The check uses `node`**, which every image has; they have no `curl`, and the Debian ones no `wget`. The double quotes around the script matter: unquoted, YAML reads `r.ok ? 0 : 1` as a mapping.
 - **`--healthCheck server`** makes "healthy" mean the server starts and answers; while it can't, the endpoint answers `503` with the reason and the container turns `unhealthy`. Docker doesn't restart an unhealthy container. It shows in `docker compose ps`, and another service can wait for it with `depends_on: { mcp-fetch: { condition: service_healthy } }`. `restart: unless-stopped` restarts the gateway if it exits.
 - **The key** is read from the file at startup. To rotate it, add the new key on a line of its own, restart, move clients over, then remove the old one.
-- **OAuth sign-ins**, for a remote server with `oauth` in a [config file](signing-in.md#signing-in-to-remote-servers-oauth), survive `docker compose down` and new images with a named volume, `volumes: [supergateway-tokens:/var/lib/supergateway]` on the service and `supergateway-tokens: {}` under a top-level `volumes`. Sign in ahead of time with `docker compose run --rm mcp-fetch oauth login <server> --config <file> --oauthLoginMethod paste`.
+- **OAuth sign-ins**, for a remote server with `oauth` in a [config file](mcp-oauth.md), survive `docker compose down` and new images with a named volume, `volumes: [supergateway-tokens:/var/lib/supergateway]` on the service and `supergateway-tokens: {}` under a top-level `volumes`. Sign in ahead of time with `docker compose run --rm mcp-fetch oauth login <server> --config <file> --oauthLoginMethod paste`.
 
 ## systemd
 
@@ -348,7 +348,7 @@ C:\supergateway\supergateway-service.exe start
 - **Logs** are `supergateway-service.out.log` and `supergateway-service.err.log` beside the XML.
 - **The firewall rule** lets other machines reach the port; leave it out if only this machine's clients use the gateway.
 
-## Render (free)
+## Host an MCP server for free on Render
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/supercorp-ai/supergateway)
 
@@ -389,7 +389,7 @@ process.on('SIGTERM', async () => {
 })
 ```
 
-See [From code](library.md#from-code) for the options, [status](library.md#status) and [hooks](library.md#hooks).
+See [From code](library.md) for the options, [status](library.md#status) and [hooks](library.md#hooks).
 
 With 4.4.0, start the command instead, and pass your program's PID so the gateway stops if your program dies first:
 
@@ -398,4 +398,4 @@ npx -y supergateway@4.4.0 --config servers.json --host 127.0.0.1 --port 8000 \
     --healthEndpoint /healthz --exitWithProcess "$$" < /dev/null
 ```
 
-Wait until `/healthz` answers `ok` before connecting. From 4.5.0, `--port 0` also works here: the `Listening on port N` line gives the port, and with `--logFormat json` the line with `"event": "listening"` gives each server's URL as data (see [`--logFormat`](cli.md)).
+Wait until `/healthz` answers `ok` before connecting. From 4.5.0, `--port 0` also works here: the `Listening on port N` line gives the port, and with `--logFormat json` the line with `"event": "listening"` gives each server's URL as data (see [`--logFormat`](command-line-flags.md)).

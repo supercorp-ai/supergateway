@@ -6,7 +6,7 @@ Streamable HTTP, SSE or WebSockets; API keys or OAuth; one server or many behind
 
 **Supergateway** runs a stdio MCP server (an `npx`, `uvx` or `docker run -i` command) at a Streamable HTTP, SSE or WebSocket URL, and lets clients that only run commands use remote MCP servers. The server needs no changes. It is open source (MIT) and comes on npm, Docker, Homebrew and as standalone executables.
 
-[Quickstart](#quickstart) · [All flags](docs/cli.md) · [FAQ](docs/faq.md) · [Troubleshooting](#troubleshooting) · [Releases](https://github.com/supercorp-ai/supergateway/releases) · [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/supercorp-ai/supergateway)
+[Quickstart](#quickstart) · [All flags](docs/command-line-flags.md) · [FAQ](docs/faq.md) · [Troubleshooting](#troubleshooting) · [Releases](https://github.com/supercorp-ai/supergateway/releases) · [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/supercorp-ai/supergateway)
 
 Questions, ideas or just want to chat? Join the community on [Discord](https://discord.gg/CudcAH53yF).
 
@@ -27,9 +27,9 @@ Supported by:
 | A remote URL                                    | Another transport, or your own API key in front                                                     | `supergateway --streamableHttp https://…/mcp --outputTransport streamableHttp --apiKey "$KEY"` | `http://localhost:8000/mcp`      |
 | Several servers                                 | One port                                                                                            | `supergateway --config servers.json`                                                           | `http://localhost:8000/<name>/…` |
 
-Claude Code, Codex, VS Code and Cursor run commands and also take URLs, so they connect to either kind of server without Supergateway. Use it with them to reach a server on another machine, to share one server between clients, or to [filter and rename tools](docs/cli.md).
+Claude Code, Codex, VS Code and Cursor run commands and also take URLs, so they connect to either kind of server without Supergateway. Use it with them to reach a server on another machine, to share one server between clients, or to [filter and rename tools](docs/command-line-flags.md).
 
-Clients in the cloud, such as claude.ai and ChatGPT connectors, need a public HTTPS URL: serve over Streamable HTTP with a key, behind a [reverse proxy](docs/recipes.md#behind-a-reverse-proxy) or a tunnel.
+Clients in the cloud, such as claude.ai and ChatGPT connectors, need a public HTTPS URL: serve over Streamable HTTP with a key, behind a [reverse proxy](docs/host-mcp-server.md#behind-a-reverse-proxy) or a tunnel.
 
 ## Quickstart
 
@@ -80,7 +80,7 @@ The answer is a `data:` line with a JSON list of the server's tools. Then give y
 }
 ```
 
-This works in Claude Desktop, Cursor, Windsurf and any client with an `mcpServers` file. For a server that needs a key, add `--oauth2Bearer "<token>"` or `--header "X-Key: …"`. To sign in, add [`--oauth`](docs/signing-in.md).
+This works in Claude Desktop, Cursor, Windsurf and any client with an `mcpServers` file. For a server that needs a key, add `--oauth2Bearer "<token>"` or `--header "X-Key: …"`. To sign in, add [`--oauth`](docs/mcp-oauth.md).
 
 ## Install
 
@@ -103,42 +103,42 @@ Run Supergateway via `npx`:
 npx -y supergateway --stdio "uvx mcp-server-git"
 ```
 
-The flags used most. [All flags](docs/cli.md) lists every one with its default.
+The flags used most. [All flags](docs/command-line-flags.md) lists every one with its default.
 
-| Flag                                                                    | What it does                                                                                                              |
-| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `--stdio "command"`                                                     | Run this MCP server over stdio and serve it                                                                               |
-| `--sse URL`, `--streamableHttp URL`                                     | Connect to this remote server instead                                                                                     |
-| `--outputTransport stdio \| sse \| ws \| streamableHttp`                | How to serve it. Default: `sse` with `--stdio`, `stdio` with `--sse` or `--streamableHttp`                                |
-| `--port 8000`, `--host 127.0.0.1`                                       | Where to listen. Default: port `8000` on every interface                                                                  |
-| `--stateful`, `--sessionTimeout 60000`                                  | Streamable HTTP with sessions. Idle sessions end after 30 minutes unless `--sessionTimeout` (ms) says otherwise           |
-| `--ssePath /sse`, `--messagePath /message`, `--streamableHttpPath /mcp` | The paths served (these are the defaults)                                                                                 |
-| `--apiKey KEY`, `--apiKeyFile FILE`                                     | Require a key from clients ([Requiring an API key](#requiring-an-api-key))                                                |
-| `--cors [origins]`                                                      | Allow web pages from these origins                                                                                        |
-| `--header "Name: value"`, `--oauth2Bearer TOKEN`                        | Headers for the remote server, or on the gateway's responses for a local one                                              |
-| `--oauth`                                                               | Sign in to the remote server with OAuth ([Signing in](docs/signing-in.md))                                                |
-| `--jwtIssuer URL`, `--jwtAudience`                                      | Let in clients with tokens from your identity provider ([`jwt`](docs/signing-in.md#requiring-a-sign-in-from-clients-jwt)) |
-| `--tools NAME`, `--toolPrefix PREFIX`, `--toolName OLD=NEW`             | Show only some tools, or rename them                                                                                      |
-| `--healthEndpoint /healthz`, `--healthCheck server`                     | Health endpoints, and whether they check the server too                                                                   |
-| `--config FILE`, `--checkConfig`, `--printConfig`                       | Read [several servers from a config file](docs/config-file.md#several-servers-from-a-config-file), check it, or print it  |
-| `--logLevel debug \| info \| none`, `--logFormat text \| json`          | Logging                                                                                                                   |
-| `--exitWithProcess PID`                                                 | Stop when that process exits                                                                                              |
+| Flag                                                                    | What it does                                                                                                             |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `--stdio "command"`                                                     | Run this MCP server over stdio and serve it                                                                              |
+| `--sse URL`, `--streamableHttp URL`                                     | Connect to this remote server instead                                                                                    |
+| `--outputTransport stdio \| sse \| ws \| streamableHttp`                | How to serve it. Default: `sse` with `--stdio`, `stdio` with `--sse` or `--streamableHttp`                               |
+| `--port 8000`, `--host 127.0.0.1`                                       | Where to listen. Default: port `8000` on every interface                                                                 |
+| `--stateful`, `--sessionTimeout 60000`                                  | Streamable HTTP with sessions. Idle sessions end after 30 minutes unless `--sessionTimeout` (ms) says otherwise          |
+| `--ssePath /sse`, `--messagePath /message`, `--streamableHttpPath /mcp` | The paths served (these are the defaults)                                                                                |
+| `--apiKey KEY`, `--apiKeyFile FILE`                                     | Require a key from clients ([Requiring an API key](#requiring-an-api-key))                                               |
+| `--cors [origins]`                                                      | Allow web pages from these origins                                                                                       |
+| `--header "Name: value"`, `--oauth2Bearer TOKEN`                        | Headers for the remote server, or on the gateway's responses for a local one                                             |
+| `--oauth`                                                               | Sign in to the remote server with OAuth ([Signing in](docs/mcp-oauth.md))                                                |
+| `--jwtIssuer URL`, `--jwtAudience`                                      | Let in clients with tokens from your identity provider ([`jwt`](docs/mcp-oauth.md#requiring-a-sign-in-from-clients-jwt)) |
+| `--tools NAME`, `--toolPrefix PREFIX`, `--toolName OLD=NEW`             | Show only some tools, or rename them                                                                                     |
+| `--healthEndpoint /healthz`, `--healthCheck server`                     | Health endpoints, and whether they check the server too                                                                  |
+| `--config FILE`, `--checkConfig`, `--printConfig`                       | Read [several servers from a config file](docs/combine-multiple-mcp-servers.md), check it, or print it                   |
+| `--logLevel debug \| info \| none`, `--logFormat text \| json`          | Logging                                                                                                                  |
+| `--exitWithProcess PID`                                                 | Stop when that process exits                                                                                             |
 
 ## What's new since 3.x
 
 Still on 3.4.3? A typical 3.x command line works unchanged. [Coming from 3.x](docs/coming-from-3x.md) lists what you could notice when you upgrade, and which workarounds you can drop.
 
-- **Several servers on one port** from a [config file](docs/config-file.md#several-servers-from-a-config-file) in the `mcpServers` format clients use (4.2.0), or [combined into one MCP server](docs/config-file.md#combining-servers-on-one-url) (4.2.0).
+- **Several servers on one port** from a [config file](docs/combine-multiple-mcp-servers.md) in the `mcpServers` format clients use (4.2.0), or [combined into one MCP server](docs/combine-multiple-mcp-servers.md#combining-servers-on-one-url) (4.2.0).
 - **[`--apiKey`](#requiring-an-api-key)** to require a key from clients (4.2.0), and **`--host`** to choose the address to listen on (4.2.0). See [Security](#security).
-- **Health endpoints that check the server**: `--healthCheck server` answers `503` with the reason when the server can't start or answer (4.2.0). See [Docker and Kubernetes](docs/recipes.md#docker-and-kubernetes).
-- **Tool names**: `--toolPrefix` and `--tools` (4.2.0), and `--toolName` or [`toolNames`](docs/config-file.md#several-servers-from-a-config-file) to rename single tools (4.4.0).
-- **A server process per client**: each SSE and WebSocket connection gets its own (4.1.0). [Sharing and pooling processes](docs/config-file.md#server-processes), with [which servers can be shared](docs/config-file.md#which-servers-can-be-shared) (4.5.0).
+- **Health endpoints that check the server**: `--healthCheck server` answers `503` with the reason when the server can't start or answer (4.2.0). See [Docker and Kubernetes](docs/host-mcp-server.md#docker-and-kubernetes).
+- **Tool names**: `--toolPrefix` and `--tools` (4.2.0), and `--toolName` or [`toolNames`](docs/combine-multiple-mcp-servers.md) to rename single tools (4.4.0).
+- **A server process per client**: each SSE and WebSocket connection gets its own (4.1.0). [Sharing and pooling processes](docs/combine-multiple-mcp-servers.md#server-processes), with [which servers can be shared](docs/combine-multiple-mcp-servers.md#which-servers-can-be-shared) (4.5.0).
 - **`--logFormat json`**: one JSON object per log line (4.2.0).
 - **Remote servers over any transport**: `--sse` and `--streamableHttp` served over SSE, WebSocket or Streamable HTTP ([details](#remote-server--sse-ws-or-streamable-http), 4.2.0).
-- **A library API**: [`startSupergateway`](docs/library.md#from-code), with [status](docs/library.md#status) and [hooks](docs/library.md#hooks) (4.5.0).
+- **A library API**: [`startSupergateway`](docs/library.md), with [status](docs/library.md#status) and [hooks](docs/library.md#hooks) (4.5.0).
 - **[Standalone executables](#without-node-standalone-executables)** with Node built in, and a Homebrew formula (4.2.0).
 - **[Debian (glibc) images](#debian-glibc-images)**: `debian`, `uvx-debian` and `deno-debian` (4.5.0).
-- **[Signed images](docs/verify.md#verifying-what-you-downloaded)** with an SBOM (4.5.0).
+- **[Signed images](docs/verify.md)** with an SBOM (4.5.0).
 - **[A Helm chart](#kubernetes-helm)** set up by a config file (4.5.0).
 - **[Recipes](#recipes)** for a gateway per user, a reverse proxy, Docker and Kubernetes, Docker Compose, systemd, a Windows service, Render's free plan, and starting it from code.
 
@@ -320,15 +320,15 @@ npx -y supergateway --config servers.json
 - **Any flag** can be set on a server by its name (`outputTransport`, `stateful`, `cors`, `apiKey`, `toolPrefix`, `tools`, ...), or at the top level as the default for every server. **`toolNames`** renames single tools: `"toolNames": { "doctor": "environment_check" }`.
 - **`${VAR}`** is replaced from the environment. Comments and trailing commas are allowed (JSONC). Run `--checkConfig` after editing.
 
-[The config file](docs/config-file.md) has every key: paths, health checks, keys per server, variables, remote servers, and what flags beside `--config` do.
+[The config file](docs/combine-multiple-mcp-servers.md) has every key: paths, health checks, keys per server, variables, remote servers, and what flags beside `--config` do.
 
 ### Combining servers on one URL
 
-An entry with its own `mcpServers` serves them as one MCP server at the entry's URL, so a client sees the tools of all of them. See [Combining servers on one URL](docs/config-file.md#combining-servers-on-one-url).
+An entry with its own `mcpServers` serves them as one MCP server at the entry's URL, so a client sees the tools of all of them. See [Combining servers on one URL](docs/combine-multiple-mcp-servers.md#combining-servers-on-one-url).
 
 ### Server processes
 
-By default every client gets a server process of its own. `processSharing`, `maxProcesses` and the other settings in a config file share, reuse or limit them. See [Server processes](docs/config-file.md#server-processes), and [which servers can be shared](docs/config-file.md#which-servers-can-be-shared).
+By default every client gets a server process of its own. `processSharing`, `maxProcesses` and the other settings in a config file share, reuse or limit them. See [Server processes](docs/combine-multiple-mcp-servers.md#server-processes), and [which servers can be shared](docs/combine-multiple-mcp-servers.md#which-servers-can-be-shared).
 
 ## Signing in to remote servers (OAuth)
 
@@ -338,7 +338,7 @@ A remote server that asks for a login can be signed in to by the gateway, which 
 npx -y supergateway --streamableHttp https://mcp.example.com/mcp --oauth
 ```
 
-In a config file, it is `"oauth": {}` on a `url` entry. `supergateway oauth login` signs in ahead of time. [Signing in](docs/signing-in.md) has every setting, what clients see while a login is needed, and how each user can use their own account. Recipes for Google, Microsoft Entra, Auth0, Okta, GitHub, Slack and Cognito are in [docs/oauth/providers.md](docs/oauth/providers.md).
+In a config file, it is `"oauth": {}` on a `url` entry. `supergateway oauth login` signs in ahead of time. [Signing in](docs/mcp-oauth.md) has every setting, what clients see while a login is needed, and how each user can use their own account. Recipes for Google, Microsoft Entra, Auth0, Okta, GitHub, Slack and Cognito are in [docs/oauth/providers.md](docs/oauth/providers.md).
 
 ### Requiring a sign-in from clients (`jwt`)
 
@@ -350,7 +350,7 @@ npx -y supergateway --stdio "npx -y @modelcontextprotocol/server-filesystem ./my
   --jwtIssuer https://login.example.com --jwtAudience https://mcp.example.com
 ```
 
-See [Requiring a sign-in from clients](docs/signing-in.md#requiring-a-sign-in-from-clients-jwt) for every key.
+See [Requiring a sign-in from clients](docs/mcp-oauth.md#requiring-a-sign-in-from-clients-jwt) for every key.
 
 ## From code
 
@@ -518,7 +518,7 @@ Each version is also tagged on its own, as `<version>-debian`, `<version>-uvx-de
 
 #### Keeping OAuth sign-ins
 
-(4.5.0) A server [signed in to with OAuth](docs/signing-in.md#signing-in-to-remote-servers-oauth) keeps its tokens in `/var/lib/supergateway/oauth` in the images (`SUPERGATEWAY_OAUTH_DIR`, which only OAuth reads). Without a volume there, they go with the container. Mount one to keep them, and use the same one to sign in ahead of time:
+(4.5.0) A server [signed in to with OAuth](docs/mcp-oauth.md) keeps its tokens in `/var/lib/supergateway/oauth` in the images (`SUPERGATEWAY_OAUTH_DIR`, which only OAuth reads). Without a volume there, they go with the container. Mount one to keep them, and use the same one to sign in ahead of time:
 
 ```bash
 docker run -it --rm -v supergateway-tokens:/var/lib/supergateway -v "$PWD/servers.json:/servers.json:ro" \
@@ -549,7 +549,7 @@ docker run -it --rm -p 8000:8000 supergateway --stdio "npx -y @modelcontextproto
 
 ### Kubernetes (Helm)
 
-(4.5.0) A Helm chart runs the same images. Its values hold a [config file](docs/config-file.md#several-servers-from-a-config-file), under `config`:
+(4.5.0) A Helm chart runs the same images. Its values hold a [config file](docs/combine-multiple-mcp-servers.md), under `config`:
 
 ```yaml
 # values.yaml
@@ -584,24 +584,24 @@ Everything we publish can be traced to the exact commit and GitHub workflow that
 
 ## Recipes
 
-Complete setups for what people build most often, in [docs/recipes.md](docs/recipes.md):
+Complete setups for what people build most often, in [docs/host-mcp-server.md](docs/host-mcp-server.md):
 
-- [A gateway per user](docs/recipes.md#a-gateway-per-user): each user's own key and token
-- [Behind a reverse proxy](docs/recipes.md#behind-a-reverse-proxy): HTTPS on a public name with nginx
-- [Docker and Kubernetes](docs/recipes.md#docker-and-kubernetes): a pinned image, a readiness probe that checks the server
-- [Docker Compose](docs/recipes.md#docker-compose): a health check and the key in a file
-- [systemd](docs/recipes.md#systemd): a hardened Linux service
-- [Windows service](docs/recipes.md#windows-service): with WinSW
-- [Render (free)](docs/recipes.md#render-free): one click, no payment method
-- [From your own program](docs/recipes.md#from-your-own-program): a test suite, a desktop app, an agent
+- [A gateway per user](docs/host-mcp-server.md#a-gateway-per-user): each user's own key and token
+- [Behind a reverse proxy](docs/host-mcp-server.md#behind-a-reverse-proxy): HTTPS on a public name with nginx
+- [Docker and Kubernetes](docs/host-mcp-server.md#docker-and-kubernetes): a pinned image, a readiness probe that checks the server
+- [Docker Compose](docs/host-mcp-server.md#docker-compose): a health check and the key in a file
+- [systemd](docs/host-mcp-server.md#systemd): a hardened Linux service
+- [Windows service](docs/host-mcp-server.md#windows-service): with WinSW
+- [Render (free)](docs/host-mcp-server.md#host-an-mcp-server-for-free-on-render): one click, no payment method
+- [From your own program](docs/host-mcp-server.md#from-your-own-program): a test suite, a desktop app, an agent
 
 ### Behind a reverse proxy
 
-Moved to [Behind a reverse proxy](docs/recipes.md#behind-a-reverse-proxy): nginx settings for streams, `--baseUrl` under a path, and web pages.
+Moved to [Behind a reverse proxy](docs/host-mcp-server.md#behind-a-reverse-proxy): nginx settings for streams, `--baseUrl` under a path, and web pages.
 
 ### Docker and Kubernetes
 
-Moved to [Docker and Kubernetes](docs/recipes.md#docker-and-kubernetes): pinned tags, shutdown, readiness and liveness probes, replicas and OAuth volumes.
+Moved to [Docker and Kubernetes](docs/host-mcp-server.md#docker-and-kubernetes): pinned tags, shutdown, readiness and liveness probes, replicas and OAuth volumes.
 
 ## Using with Claude Desktop (SSE → stdio mode)
 
@@ -701,7 +701,7 @@ The gateway has a key (`--apiKey`, `--apiKeyFile` or `SUPERGATEWAY_API_KEY`). Cl
 
 ### The remote server answers `401`
 
-It needs a login or a token. Add `--oauth` to have the gateway sign in ([Signing in](docs/signing-in.md)), or send a token with `--oauth2Bearer`.
+It needs a login or a token. Add `--oauth` to have the gateway sign in ([Signing in](docs/mcp-oauth.md)), or send a token with `--oauth2Bearer`.
 
 ### `403 Forbidden: origin not allowed` or `host not allowed`
 

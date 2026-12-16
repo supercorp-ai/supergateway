@@ -1,4 +1,4 @@
-# Verifying what you downloaded
+# Verify Supergateway downloads: npm provenance, signed Docker images and SBOM
 
 Everything we publish can be traced to the exact commit and GitHub workflow that built it. You don't have to check, and nothing changes if you don't. These steps are for anyone who wants to, or whose company requires it.
 

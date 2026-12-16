@@ -1,6 +1,6 @@
-# Signing in to remote servers (OAuth)
+# MCP OAuth: sign in to remote MCP servers, and require sign-in from clients (JWT)
 
-A remote server that asks for a login can be signed in to by the gateway, which then keeps the tokens fresh. Turn it on with `oauth` on a `url` entry of a [config file](config-file.md#several-servers-from-a-config-file):
+A remote server that asks for a login can be signed in to by the gateway, which then keeps the tokens fresh. Turn it on with `oauth` on a `url` entry of a [config file](combine-multiple-mcp-servers.md):
 
 ```jsonc
 {
@@ -21,7 +21,7 @@ npx -y supergateway --streamableHttp https://mcp.example.com/mcp --oauth
 npx -y supergateway --streamableHttp https://mcp.example.com/mcp --oauthClientId my-client --oauthScopes "read write" --oauthLoginMethod print
 ```
 
-- **`--oauth`** turns it on, as `"oauth": {}`. These [settings](#oauth-settings) have a flag, `--oauth` and its name: `--oauthClientId`, `--oauthClientSecret`, `--oauthClientSecretFile`, `--oauthScopes` (separated by spaces), `--oauthCallbackPort` and `--oauthLoginMethod`. Any of them turns it on; `--oauth=false` turns it off, and the others are then ignored, with a warning. The other settings have no flag: put them in a [config file](config-file.md#several-servers-from-a-config-file), as above. So does a gateway that is its own account (`grant`).
+- **`--oauth`** turns it on, as `"oauth": {}`. These [settings](#oauth-settings) have a flag, `--oauth` and its name: `--oauthClientId`, `--oauthClientSecret`, `--oauthClientSecretFile`, `--oauthScopes` (separated by spaces), `--oauthCallbackPort` and `--oauthLoginMethod`. Any of them turns it on; `--oauth=false` turns it off, and the others are then ignored, with a warning. The other settings have no flag: put them in a [config file](combine-multiple-mcp-servers.md), as above. So does a gateway that is its own account (`grant`).
 - **The client secret** is better kept out of the process list: `SUPERGATEWAY_OAUTH_CLIENT_SECRET` or `SUPERGATEWAY_OAUTH_CLIENT_SECRET_FILE` in the environment, or `--oauthClientSecretFile`. `--oauthClientSecret` works, with a warning that everyone on the machine can read it. With a secret, the first sign-in is at the authorization server the remote server names. If the remote server later names another one than this login was made at, the secret is not sent there: the sign-in fails, naming both. If the new one is right, set `"issuer"` in a config file, or run `supergateway oauth logout` (which also removes the earlier login) and sign in again.
 - **`--oauthLoginMethod print`** opens no browser: the address is logged and the callback listens. `--oauthLoginMethod device` signs in with a code. (`supergateway oauth login --oauthLoginMethod paste` also reads the address back, below.)
 - **Beside `--config`** the `--oauth*` flags are ignored, with a warning saying where the setting goes in the file.
@@ -145,7 +145,7 @@ Pick a `principalClaim` users can't change. `sub` (the default), Microsoft Entra
 
 `jwt` is an endpoint setting like `apiKey`: top-level for every server, or on one. Unlike `oauth`, a `jwt` that is wrong stops the gateway at startup. It needs `baseUrl` or `resource`, a listening output (not stdio), and Node 20 or later.
 
-Without a config file, two keys have a flag (4.5.0): `--jwtIssuer` and `--jwtAudience`, each of which can be repeated. The other keys have no flag: put them in a [config file](config-file.md#several-servers-from-a-config-file). A mistake names the flag: `Error: --jwtIssuer[1]: …`. `--jwtIssuer` with `--oauth` is refused: whose account the remote server sees ([`tokenSharing`](#each-users-own-account-tokensharing-user)) is set in a config file.
+Without a config file, two keys have a flag (4.5.0): `--jwtIssuer` and `--jwtAudience`, each of which can be repeated. The other keys have no flag: put them in a [config file](combine-multiple-mcp-servers.md). A mistake names the flag: `Error: --jwtIssuer[1]: …`. `--jwtIssuer` with `--oauth` is refused: whose account the remote server sees ([`tokenSharing`](#each-users-own-account-tokensharing-user)) is set in a config file.
 
 ```bash
 npx -y supergateway --stdio "npx -y @modelcontextprotocol/server-filesystem ./my-folder" \

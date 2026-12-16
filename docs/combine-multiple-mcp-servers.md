@@ -1,4 +1,4 @@
-# Several servers from a config file
+# Combine multiple MCP servers behind one URL (config file)
 
 `--config` reads the `mcpServers` file that Claude Desktop and other MCP clients use, so a client's file works as-is. Each server is served at `/<name>` on one port:
 
@@ -23,7 +23,7 @@ npx -y supergateway --config servers.json
 
 - `git` is served over SSE at `http://localhost:8000/git/sse` and `/git/message`; `files` over Streamable HTTP at `http://localhost:8000/files/mcp`.
 - **A server** is `command` + `args` (run without a shell, as clients run them), `stdio` (a shell command line, as `--stdio`), or `url` + `type` (`sse` or `http`). `env` and `cwd` set its environment and directory.
-- **Any option** from [the flags](cli.md) can be set on a server, by its flag name (`outputTransport`, `stateful`, `cors`, `headers`, `apiKey`, `healthEndpoint`, `toolPrefix`, `tools`, ...). Set at the top level, it is the default for every server. Defaults are the command line's: a local server is served over SSE, a `url` one on stdio. A top-level `headers` or `oauth2Bearer` in a file that also has a remote server is that server's: a local or combined server that only inherits it doesn't put its credentials (the bearer token and headers named like `Authorization`, `*-Token` or `*-Key`) on its responses. Set them on the server itself to do that.
+- **Any option** from [the flags](command-line-flags.md) can be set on a server, by its flag name (`outputTransport`, `stateful`, `cors`, `headers`, `apiKey`, `healthEndpoint`, `toolPrefix`, `tools`, ...). Set at the top level, it is the default for every server. Defaults are the command line's: a local server is served over SSE, a `url` one on stdio. A top-level `headers` or `oauth2Bearer` in a file that also has a remote server is that server's: a local or combined server that only inherits it doesn't put its credentials (the bearer token and headers named like `Authorization`, `*-Token` or `*-Key`) on its responses. Set them on the server itself to do that.
 - **`toolNames`** gives some of a server's tools other names, by the server's own name: `"toolNames": { "doctor": "environment_check" }`. On the command line, it is `--toolName doctor=environment_check`, once per tool.
   - Clients see and call each renamed tool by exactly its new name: `toolPrefix` goes on the other tools only. A call by the old name is refused, as for a tool the server doesn't have.
   - A new name is 1 to 128 letters, digits, `_`, `-` and `.`, and two tools can't get the same one. Two tools may swap names.
@@ -86,7 +86,7 @@ A client of `http://localhost:8000/dev/mcp` sees the tools, prompts and resource
 
 By default every client gets a server process of its own: one per SSE or WebSocket connection, one per stateful Streamable HTTP session, and one per request in stateless mode and for 2026-07-28 requests. When the client is done, its process stops. That keeps clients apart, but each process costs memory, and a server that is slow to start is slow for every request.
 
-These settings change that. They go in a [config file](#several-servers-from-a-config-file): on a server, on a combined server, or at the top level as a default. There are no flags for them yet.
+These settings change that. They go in a [config file](#combine-multiple-mcp-servers-behind-one-url-config-file): on a server, on a combined server, or at the top level as a default. There are no flags for them yet.
 
 ```jsonc
 {

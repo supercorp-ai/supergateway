@@ -1,5 +1,5 @@
 # A Render Blueprint: deploys the published image on a free web service.
-# See "Render (free)" in docs/recipes.md. Change the server in dockerCommand.
+# See "Render (free)" in docs/host-mcp-server.md. Change the server in dockerCommand.
 services:
   - type: web
     name: supergateway

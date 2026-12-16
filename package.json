@@ -1,7 +1,10 @@
 {
   "name": "supergateway",
   "version": "4.5.0",
-  "description": "Run MCP stdio servers over SSE, Streamable HTTP or visa versa",
+  "description": "MCP gateway and MCP proxy: run stdio MCP servers over Streamable HTTP, SSE or WebSockets. MCP bridge: use remote MCP servers from stdio clients. API keys, OAuth, several servers on one port.",
+  "mcpName": "io.github.supercorp-ai/supergateway",
+  "homepage": "https://github.com/supercorp-ai/supergateway#readme",
+  "bugs": "https://github.com/supercorp-ai/supergateway/issues",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -9,11 +12,25 @@
   },
   "keywords": [
     "mcp",
+    "model-context-protocol",
+    "mcp-gateway",
+    "mcp-proxy",
+    "mcp-bridge",
+    "mcp-server",
+    "streamable-http",
     "stdio",
+    "stdio-to-http",
+    "stdio-to-sse",
     "sse",
+    "websocket",
     "gateway",
     "proxy",
-    "bridge"
+    "bridge",
+    "remote-mcp",
+    "oauth",
+    "ai-gateway",
+    "n8n",
+    "open-webui"
   ],
   "type": "module",
   "main": "dist/api.js",
@@ -48,7 +65,8 @@
     "pretest:released": "npm run build",
     "test:released": "node scripts/released-tests.mjs",
     "pack:release": "node scripts/pack-release.mjs",
-    "publish:next": "npm publish --tag next"
+    "publish:next": "npm publish --tag next",
+    "check:docs": "node scripts/check-docs.mjs"
   },
   "lint-staged": {
     "**/*": "prettier --write --ignore-unknown"

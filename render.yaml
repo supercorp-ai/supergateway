@@ -1,11 +1,11 @@
 # A Render Blueprint: deploys the published image on a free web service.
-# See "Render (free)" in README.md. Change the server in dockerCommand.
+# See "Render (free)" in docs/host-mcp-server.md. Change the server in dockerCommand.
 services:
   - type: web
     name: supergateway
     runtime: image
     image:
-      url: docker.io/supercorp/supergateway:4.4.0-uvx
+      url: docker.io/supercorp/supergateway:4.5.0-uvx
     plan: free
     # Starts with `supergateway`: Render runs this in place of the image's
     # entrypoint. Render's PORT is 10000.

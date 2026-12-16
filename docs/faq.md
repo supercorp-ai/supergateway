@@ -278,7 +278,7 @@ Clients connect to `ws://localhost:8000/message`. `--cors` lists the web apps al
 
 ## My MCP server is slow, or forgets state between calls
 
-Stateless Streamable HTTP (the default) starts a server process for each request. Add `--stateful` to keep one process per client session, or share warm processes with [`processSharing`](combine-multiple-mcp-servers.md#server-processes).
+Stateless Streamable HTTP (its default mode) starts a server process for each request. Add `--stateful` to keep one process per client session, or share warm processes with [`processSharing`](combine-multiple-mcp-servers.md#server-processes).
 
 ## Can I use Supergateway without Node?
 

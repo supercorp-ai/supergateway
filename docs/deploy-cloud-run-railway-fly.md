@@ -50,4 +50,4 @@ Fly doesn't set `PORT` unless you do, so the `8000` fallback is used. Set the ke
 
 ## Several instances
 
-Stateless Streamable HTTP (the default) works behind any number of instances. SSE connections, `--stateful` sessions and 2026-07-28 continuations live in one instance's memory, so with more than one instance each client must keep reaching the same one. See [Docker and Kubernetes](host-mcp-server.md#docker-and-kubernetes).
+Stateless Streamable HTTP (its default mode) works behind any number of instances. SSE connections, `--stateful` sessions and 2026-07-28 continuations live in one instance's memory, so with more than one instance each client must keep reaching the same one. See [Docker and Kubernetes](host-mcp-server.md#docker-and-kubernetes).

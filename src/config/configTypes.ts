@@ -120,6 +120,14 @@ export interface Config {
    * names.
    */
   oauth?: OAuthBlock | false
+  /**
+   * Each value a `${VAR}` changed, keyed by what it became, with the text
+   * the file wrote. Printed in
+   * its place by `--printConfig` and the startup log, so that a secret given
+   * as `${VAR}` is never printed; the server gets the expanded value. Left
+   * out when nothing was expanded.
+   */
+  written?: Map<string, string>
 }
 
 export type Loaded =

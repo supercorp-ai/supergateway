@@ -530,6 +530,56 @@ test(
   },
 )
 
+// A secret given as `${VAR}` reaches the server expanded, and is shown as
+// the file wrote it: in the startup log and in --printConfig.
+test(
+  '${VAR} values reach the server expanded and are printed as written',
+  options,
+  async (t) => {
+    const env = { SG_ARG_TOKEN: 'ARGTOKEN55', SG_DB_PASS: 'DBPASS66' }
+    const peer = {
+      command: node,
+      args: [
+        envPeer,
+        '--token',
+        '${SG_ARG_TOKEN}',
+        'pg://u:${SG_DB_PASS}@db/x',
+      ],
+      outputTransport: 'streamableHttp',
+    }
+    const { port, file, gateway } = await serve(
+      t,
+      { mcpServers: { peer } },
+      [],
+      env,
+    )
+    const { messages } = await rpc(
+      `http://127.0.0.1:${port}/peer/mcp`,
+      initialize(),
+    )
+    assert.deepEqual(instructions(messages[0]).argv, [
+      '--token',
+      'ARGTOKEN55',
+      'pg://u:DBPASS66@db/x',
+    ])
+    const logged = gateway.output() + gateway.errors()
+    assert.ok(
+      logged.includes(
+        `stdio: ${node} ${envPeer} --token \${SG_ARG_TOKEN} pg://u:\${SG_DB_PASS}@db/x`,
+      ),
+      logged,
+    )
+    const printed = await outcome(
+      launchGateway(t, ['--config', file, '--printConfig'], env),
+    )
+    assert.equal(printed.code, 0)
+    assert.deepEqual(JSON.parse(printed.stdout).mcpServers.peer.args, peer.args)
+    for (const text of [logged, printed.stdout, printed.stderr])
+      for (const secret of Object.values(env))
+        assert.equal(text.includes(secret), false, `${secret} was printed`)
+  },
+)
+
 // What `"command": "npx"` needs: a command found on PATH that is a script, not
 // an executable. On Windows that is npx.cmd, which only a shell can run, so a
 // client's config of `npx` worked there in every client but this gateway.

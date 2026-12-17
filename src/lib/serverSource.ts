@@ -42,6 +42,8 @@ export type ServerSource = (
   client?: Client
   /** The server itself, when this is one client's view of it. */
   base?: ServerSource
+  /** A config file's values as it wrote them: see `Config.written`. */
+  written?: Map<string, string>
 }
 
 /** The servers combined on one entry's URL, in the order the config lists them. */
@@ -68,8 +70,9 @@ export function announceServer(
     )
   } else if (source.upstream) {
     line(`${source.upstream.type}: ${redactUrl(source.upstream.url)}`)
-    line(`Upstream headers: ${describeHeaders(source.upstream.headers)}`)
-  } else line(`stdio: ${describeCommand(source.stdioCmd)}`)
+    const { headers } = source.upstream
+    line(`Upstream headers: ${describeHeaders(headers, source.written)}`)
+  } else line(`stdio: ${describeCommand(source.stdioCmd, source.written)}`)
   source.toolNames?.describe().forEach(line)
 }
 

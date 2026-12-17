@@ -126,7 +126,8 @@ function readConfig(
   fail: Fail,
   warnings: string[],
 ): Config {
-  const raw = expand(getNodeValue(root), [], env, fail)
+  const expanded = new Map<string, string>()
+  const raw = expand(getNodeValue(root), [], env, fail, expanded)
   // Defaults for every remote server's sign-in; read before the keys are
   // checked, which would set it aside as a client app's.
   const written = asWritten(raw)
@@ -164,6 +165,7 @@ function readConfig(
     entries,
     ...written,
     ...(topOAuth !== undefined && { oauth: topOAuth }),
+    ...(expanded.size > 0 && { written: expanded }),
   }
 }
 

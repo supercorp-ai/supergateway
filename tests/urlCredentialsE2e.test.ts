@@ -1,6 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer, type IncomingHttpHeaders } from 'node:http'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { initialize, launchGateway } from './helpers/gateway-process.js'
 
 const PASSWORD = 'PASSW0RD9',
@@ -79,5 +82,79 @@ for (const mode of ['sse', 'streamableHttp'] as const) {
     assert.match(printed, /--header "Authorization: Basic/)
     assert.equal(printed.includes(PASSWORD), false, 'the password was printed')
     assert.deepEqual(upstream.seen, [], 'nothing was sent upstream')
+  })
+
+  // A key in the query goes by any name: Tavily's, Azure Functions' `code`,
+  // a shared access signature's `sig`.
+  test(`${mode} bridge never prints a query value, whatever its name`, async (t) => {
+    const upstream = await rejectingUpstream(t)
+    const query = `tavilyApiKey=${TOKEN}&code=${HEADER}&sig=${PASSWORD}`
+    const bridge = launchGateway(t, [
+      `--${mode}`,
+      `http://127.0.0.1:${upstream.port}/${path}?${query}`,
+    ])
+    await bridge.ready()
+    bridge.child.stdin.write(JSON.stringify(initialize(1)) + '\n')
+    await bridge.waitFor(
+      () =>
+        bridge.child.exitCode !== null || bridge.output().includes('"id":1'),
+      'answer or exit after the rejected connection',
+    )
+    const printed = bridge.output() + bridge.errors()
+    for (const secret of [TOKEN, HEADER, PASSWORD])
+      assert.equal(printed.includes(secret), false, `${secret} was printed`)
+    assert.match(
+      printed,
+      /\?tavilyApiKey=redacted&code=redacted&sig=redacted/,
+      'the URL is printed with its query names',
+    )
+    assert.ok(upstream.seen.length > 0, 'the bridge reached the upstream')
+    assert.equal(upstream.seen[0].url, `/${path}?${query}`)
+  })
+
+  // A config file's URL and header, with a secret in the path, the query and
+  // a header given as `${VAR}`: sent expanded, printed as the file wrote them.
+  test(`${mode} bridge from a config file prints its \${VAR} values as written`, async (t) => {
+    const upstream = await rejectingUpstream(t)
+    const dir = mkdtempSync(join(tmpdir(), 'sg-written-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10 }))
+    const file = join(dir, 'servers.json')
+    writeFileSync(
+      file,
+      JSON.stringify({
+        mcpServers: {
+          remote: {
+            type: mode,
+            url: `http://127.0.0.1:${upstream.port}/\${SG_PATH_KEY}/${path}?k=\${SG_QUERY_KEY}`,
+            headers: { 'X-Tenant': '${SG_TENANT}' },
+          },
+        },
+      }),
+    )
+    const bridge = launchGateway(t, ['--config', file], {
+      SG_PATH_KEY: PASSWORD,
+      SG_QUERY_KEY: TOKEN,
+      SG_TENANT: HEADER,
+    })
+    await bridge.ready()
+    bridge.child.stdin.write(JSON.stringify(initialize(1)) + '\n')
+    await bridge.waitFor(
+      () =>
+        bridge.child.exitCode !== null || bridge.output().includes('"id":1'),
+      'answer or exit after the rejected connection',
+    )
+    const printed = bridge.output() + bridge.errors()
+    for (const secret of [TOKEN, HEADER, PASSWORD])
+      assert.equal(printed.includes(secret), false, `${secret} was printed`)
+    assert.ok(
+      printed.includes(
+        `${mode}: http://127.0.0.1:${upstream.port}/\${SG_PATH_KEY}/${path}?k=redacted`,
+      ),
+      printed,
+    )
+    assert.ok(printed.includes('{"X-Tenant":"${SG_TENANT}"}'), printed)
+    assert.ok(upstream.seen.length > 0, 'the bridge reached the upstream')
+    assert.equal(upstream.seen[0].url, `/${PASSWORD}/${path}?k=${TOKEN}`)
+    assert.equal(upstream.seen[0].headers['x-tenant'], HEADER)
   })
 }

@@ -23,6 +23,8 @@ export interface StreamableHttpToStdioArgs {
   toolNames?: ToolNames
   /** How to sign in to the server, if configured. */
   oauth?: EntryOAuth
+  /** A config file's values as it wrote them: see `Config.written`. */
+  written?: Map<string, string>
 }
 
 export async function streamableHttpToStdio(args: StreamableHttpToStdioArgs) {
@@ -32,15 +34,16 @@ export async function streamableHttpToStdio(args: StreamableHttpToStdioArgs) {
     headers,
     toolNames,
     oauth,
+    written,
     lifecycle = {
       register: (cleanup) => onSignals({ logger, cleanup }),
       exit: (code) => process.exit(code),
     },
   } = args
-  const upstreamUrl = parseUpstreamUrl(streamableHttpUrl)
+  const upstreamUrl = parseUpstreamUrl(streamableHttpUrl, written)
 
   logger.info(`  - streamableHttp: ${redactUrl(upstreamUrl)}`)
-  logger.info(`  - Headers: ${describeHeaders(headers)}`)
+  logger.info(`  - Headers: ${describeHeaders(headers, written)}`)
   toolNames?.describe().forEach((setting) => logger.info(`  - ${setting}`))
   logger.info('Connecting to Streamable HTTP...')
 

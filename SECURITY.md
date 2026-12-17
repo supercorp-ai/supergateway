@@ -13,7 +13,7 @@ Anything that lets someone get past what the gateway is set up to allow, for exa
 - reaching a server without a valid key when `--apiKey` (or `apiKey` in a config file) is set
 - a browser on another origin reaching a gateway that doesn't allow it with `--cors`
 - one client reading or affecting another client's session or server
-- secrets (keys, `env` values, headers) ending up in logs or `--printConfig` output
+- secrets (keys, `env` values, headers, URL query values, `${VAR}` values) ending up in logs or `--printConfig` output
 
 The MCP servers you run behind the gateway, and what they can do, are out of scope: report those to their authors.
 

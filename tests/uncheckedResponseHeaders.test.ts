@@ -434,7 +434,7 @@ test(
       JSON.stringify({
         port,
         outputTransport: 'streamableHttp',
-        headers: { 'X-JFrog-Art-Api': 'art', 'x-team': 'core' },
+        headers: { 'X-JFrog-Art-Api': 'art', 'X-Deployment': 'blue' },
         mcpServers: {
           tools: {
             command: process.execPath,
@@ -456,13 +456,13 @@ test(
     assert.equal(refused.status, 401)
     await refused.text()
     assert.equal(refused.headers.get('x-jfrog-art-api'), null)
-    assert.equal(refused.headers.get('x-team'), 'core')
+    assert.equal(refused.headers.get('x-deployment'), 'blue')
 
     // Let in: as before.
     const served = await post(endpoint, { 'x-api-key': KEY })
     assert.equal(served.status, 200)
     await served.text()
     assert.equal(served.headers.get('x-jfrog-art-api'), 'art')
-    assert.equal(served.headers.get('x-team'), 'core')
+    assert.equal(served.headers.get('x-deployment'), 'blue')
   },
 )

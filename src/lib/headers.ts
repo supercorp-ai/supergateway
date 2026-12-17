@@ -133,3 +133,62 @@ export const setResponseHeaders = (
   Object.entries(headers).forEach(([key, value]) => {
     res.setHeader(key, value)
   })
+
+// Any of these anywhere in a header's name, `-` and `_` aside, and it may
+// hold a credential. Broader than isSensitiveHeader: `X-JFrog-Art-Api`,
+// `X-AccessToken`, `X-JWT`, and `X-Honeycomb-Team` (some services name the
+// key after the team or account it belongs to). Used only for answers to
+// requests that have not passed a server's key or token check, where hiding
+// a header that holds nothing secret costs nothing.
+const CREDENTIAL_PARTS = [
+  'api',
+  'auth',
+  'bearer',
+  'cookie',
+  'credential',
+  'jwt',
+  'key',
+  'pass',
+  'private',
+  'secret',
+  'session',
+  'sig',
+  'team',
+  'token',
+]
+
+// What a browser reads to use an answer it was refused (CORS, and where to
+// get a token): never a credential, and kept.
+const READ_BY_BROWSERS = /^(?:access-control-.*|(?:www|proxy)-authenticate)$/i
+
+/** Whether a configured header may hold a credential, matched broadly. */
+export const isCredentialLike = (name: string): boolean =>
+  !READ_BY_BROWSERS.test(name) &&
+  CREDENTIAL_PARTS.some((part) =>
+    name.toLowerCase().replace(/[-_]/g, '').includes(part),
+  )
+
+/** The configured headers, without those that may hold a credential. */
+export const withoutCredentials = (headers: Record<string, string>) =>
+  Object.fromEntries(
+    Object.entries(headers).filter(([name]) => !isCredentialLike(name)),
+  )
+
+/**
+ * Keeps `names` off `res` if it is written before the returned function is
+ * called, which a server's key or token check does when it lets the request
+ * in. Every header is set as before; only an answer written before that
+ * point (a refusal, a preflight, a health check) goes without these. One
+ * written after is exactly as it was.
+ */
+export function withholdUntilAdmitted(res: ServerResponse, names: string[]) {
+  let admitted = false
+  const writeHead = res.writeHead
+  res.writeHead = ((...args: Parameters<ServerResponse['writeHead']>) => {
+    if (!admitted) names.forEach((name) => res.removeHeader(name))
+    return writeHead.apply(res, args)
+  }) as ServerResponse['writeHead']
+  return () => {
+    admitted = true
+  }
+}

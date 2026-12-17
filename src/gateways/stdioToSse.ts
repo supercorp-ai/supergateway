@@ -33,7 +33,7 @@ import express from 'express'
 import { escapeSseJsonSeparators } from '../lib/escapeSseJsonSeparators.js'
 import { sseMessageBody } from '../lib/exactNumbers.js'
 import bodyParser from 'body-parser'
-import { setResponseHeaders } from '../lib/headers.js'
+import { setResponseHeaders, withoutCredentials } from '../lib/headers.js'
 import {
   type InboundJwt,
   corsOptionsOf,
@@ -177,10 +177,16 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
     return bodyParser.json()(req, res, next)
   })
 
+  // With keys or tokens, a health check passes no check, so it goes without
+  // the configured headers that may hold a credential; the others it has.
+  const healthHeaders =
+    apiKeys.length > 0 || guard !== undefined
+      ? withoutCredentials(headers)
+      : headers
   for (const ep of healthEndpoints)
     app.get(
       ep,
-      healthHandler(health, (res) => setResponseHeaders(res, headers)),
+      healthHandler(health, (res) => setResponseHeaders(res, healthHeaders)),
     )
 
   // After CORS and the health endpoints, which stay open; before the stream

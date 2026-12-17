@@ -7,6 +7,7 @@ import type { Logger } from '../types.js'
 import type { ServerStatus } from './serverStatus.js'
 import type { InboundAuth } from './inboundAuth.js'
 import { keepConnectionsAlive } from './keepConnectionsAlive.js'
+import { sendPlainText } from './plainText.js'
 import { listenOn, type ListenerOptions } from './listenHost.js'
 
 /**
@@ -220,7 +221,7 @@ function shared(
   const app = express()
   for (const ep of healthEndpoints)
     app.get(ep, (_req, res) => {
-      res.send('ok')
+      sendPlainText(res, 'ok')
     })
   if (pages) app.use(pages)
   const metadata = metadataOwners(mounts)

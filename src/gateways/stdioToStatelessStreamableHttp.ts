@@ -22,6 +22,7 @@ import {
 } from '../lib/processSupply.js'
 import { modernRelayFor } from '../lib/modernHttp.js'
 import { streamableHttpApp } from '../lib/streamableHttpApp.js'
+import { sendPlainText } from '../lib/plainText.js'
 import {
   type InboundJwt,
   guardedMount,
@@ -130,7 +131,7 @@ export function stdioToStatelessStreamableHttpMount(
 
   app.post(streamableHttpPath, async (req, res) => {
     if (children.closing) {
-      res.status(503).send('Gateway is shutting down')
+      sendPlainText(res.status(503), 'Gateway is shutting down')
       return
     }
     if (await modern?.handle(req, res)) return

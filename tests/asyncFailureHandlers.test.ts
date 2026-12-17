@@ -37,6 +37,12 @@ class Response extends EventEmitter {
   status() {
     return this
   }
+  type() {
+    return this
+  }
+  set() {
+    return this
+  }
   send() {
     return this
   }
@@ -221,8 +227,8 @@ for (const [label, moduleId, gatewayName, args] of [
     const trackChild = observeChildSignals(t)
     t.mock.module('child_process', {
       namedExports: {
-      // On Windows the gateway ends a child's tree with taskkill.
-      execFile: trackChild.execFile,
+        // On Windows the gateway ends a child's tree with taskkill.
+        execFile: trackChild.execFile,
         spawn() {
           const child = new Child()
           children.push(child)

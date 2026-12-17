@@ -370,10 +370,24 @@ test('the default interval is ten seconds of Date.now', async (t) => {
 
 // A response that records what the handler did with it.
 function fakeResponse() {
-  const seen: { status?: number; body?: string; before?: boolean } = {}
+  const seen: {
+    status?: number
+    type?: string
+    headers?: Record<string, string>
+    body?: string
+    before?: boolean
+  } = {}
   const res = {
     status(code: number) {
       seen.status = code
+      return res
+    },
+    type(type: string) {
+      seen.type = type
+      return res
+    },
+    set(name: string, value: string) {
+      seen.headers = { ...seen.headers, [name]: value }
       return res
     },
     send(body: string) {
@@ -384,12 +398,18 @@ function fakeResponse() {
   return { res: res as unknown as Response, seen }
 }
 
+// How every answer is sent: plain text, never sniffed.
+const plain = {
+  type: 'text/plain',
+  headers: { 'X-Content-Type-Options': 'nosniff' },
+}
+
 const req = {} as Request
 
 test('a health endpoint without a server to check answers ok', async () => {
   const { res, seen } = fakeResponse()
   await healthHandler(undefined)(req, res)
-  assert.deepEqual(seen, { body: 'ok' })
+  assert.deepEqual(seen, { ...plain, body: 'ok' })
 })
 
 test('a health endpoint answers ok, or 503 with the reason', async () => {
@@ -397,7 +417,7 @@ test('a health endpoint answers ok, or 503 with the reason', async () => {
   const healthy = new ServerHealth(async () => ({ ok: true }), quiet)
   const ok = fakeResponse()
   await healthHandler(healthy)(req, ok.res)
-  assert.deepEqual(ok.seen, { body: 'ok' })
+  assert.deepEqual(ok.seen, { ...plain, body: 'ok' })
 
   const unhealthy = new ServerHealth(
     async () => ({
@@ -410,6 +430,7 @@ test('a health endpoint answers ok, or 503 with the reason', async () => {
   await healthHandler(unhealthy)(req, down.res)
   assert.deepEqual(down.seen, {
     status: 503,
+    ...plain,
     body: 'unhealthy: the server exited (code=1, signal=null)',
   })
 })

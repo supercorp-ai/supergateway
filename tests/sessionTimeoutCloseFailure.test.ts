@@ -31,6 +31,12 @@ class Response extends EventEmitter {
   status() {
     return this
   }
+  type() {
+    return this
+  }
+  set() {
+    return this
+  }
   send() {
     return this
   }
@@ -114,9 +120,8 @@ test('a failing transport close on session timeout is logged, not thrown', async
     namedExports: { onSignals() {} },
   })
 
-  const { stdioToStatefulStreamableHttp } = await import(
-    '../src/gateways/stdioToStatefulStreamableHttp.js'
-  )
+  const { stdioToStatefulStreamableHttp } =
+    await import('../src/gateways/stdioToStatefulStreamableHttp.js')
   const errors: string[] = []
   enableFakeTimers(t)
   await stdioToStatefulStreamableHttp({

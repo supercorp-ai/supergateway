@@ -12,7 +12,7 @@ test('redactUrl hides the user, the password and every query value', () => {
   )
   assert.equal(
     redactUrl(url),
-    'https://redacted:redacted@example.com/sse?token=redacted&api_key=redacted&page=2',
+    'https://redacted:redacted@example.com/sse?token=redacted&api_key=redacted&page=redacted',
   )
   assert.equal(url.password, 'hunter2', 'the URL itself is left alone')
   assert.equal(

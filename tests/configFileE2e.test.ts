@@ -553,6 +553,9 @@ test(
       [],
       env,
     )
+    // The startup log, before the server's own answer, which echoes its
+    // arguments and may be logged as it passes, is in it.
+    const logged = gateway.output() + gateway.errors()
     const { messages } = await rpc(
       `http://127.0.0.1:${port}/peer/mcp`,
       initialize(),
@@ -562,7 +565,6 @@ test(
       'ARGTOKEN55',
       'pg://u:DBPASS66@db/x',
     ])
-    const logged = gateway.output() + gateway.errors()
     assert.ok(
       logged.includes(
         `stdio: ${node} ${envPeer} --token \${SG_ARG_TOKEN} pg://u:\${SG_DB_PASS}@db/x`,

@@ -117,7 +117,16 @@ for (const mode of ['sse', 'stateful', 'stateless', 'ws'] as const) {
       // map: sse-response-headers
       assert.deepEqual(
         [connected!.res.headers, accepted.res.headers, missing.res.headers],
-        [args.headers, args.headers, args.headers],
+        [
+          args.headers,
+          args.headers,
+          // The missing-session answer is plain text, with sniffing off.
+          {
+            ...args.headers,
+            'Content-Type': 'text/plain',
+            'X-Content-Type-Options': 'nosniff',
+          },
+        ],
       )
     }
     if (mode === 'stateless') {

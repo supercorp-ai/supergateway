@@ -21,7 +21,7 @@ import {
 } from '../lib/loginDenial.js'
 import type { EntryOAuth } from '../config/cliForEntry.js'
 import { relayServerMessages } from '../lib/relayServerMessages.js'
-import { redactUrl } from '../lib/urlCredentials.js'
+import { clientUrl } from '../lib/urlCredentials.js'
 
 // A compliant MCP SSE server sends `event: endpoint` — the URL to POST
 // messages to — as the first thing on a new stream, and the SDK's handshake
@@ -146,8 +146,8 @@ const connectWithin = async (
       reject(
         new SseHandshakeTimeout(
           stream.opened
-            ? `SSE server at ${redactUrl(upstreamUrl)} opened an event stream but sent no \`endpoint\` event within ${seconds}s. An MCP SSE server must first send \`event: endpoint\` with the URL to POST messages to. If this server uses Streamable HTTP, connect with --streamableHttp instead.`
-            : `SSE server at ${redactUrl(upstreamUrl)} did not open an event stream within ${seconds}s.`,
+            ? `SSE server at ${clientUrl(upstreamUrl)} opened an event stream but sent no \`endpoint\` event within ${seconds}s. An MCP SSE server must first send \`event: endpoint\` with the URL to POST messages to. If this server uses Streamable HTTP, connect with --streamableHttp instead.`
+            : `SSE server at ${clientUrl(upstreamUrl)} did not open an event stream within ${seconds}s.`,
         ),
       )
     }, stream.within)

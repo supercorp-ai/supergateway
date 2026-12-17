@@ -1,5 +1,7 @@
+import { isSensitiveHeader } from './headers.js'
+
 /**
- * The URL as it may be logged or shown to a client: any user name and
+ * The URL as it may be logged: any user name and
  * password, and the value of every query parameter, are replaced. A key in
  * the query goes by any name (`?tavilyApiKey=`, `?code=`, `?sig=`), so only
  * the names are shown, and a part with no `=`, which may be the key itself,
@@ -13,6 +15,22 @@ export const redactUrl = (url: URL): string => {
   if (parsed.username) parsed.username = 'redacted'
   if (parsed.password) parsed.password = 'redacted'
   if (parsed.search) parsed.search = queryNames(parsed.search)
+  return parsed.href
+}
+
+/**
+ * The URL as text a client is sent names it (an error over the MCP
+ * connection, which a health check may also answer with): as every release
+ * has written it, so that no client sees a change. Any user name and
+ * password, and the values of query parameters with sensitive names
+ * (`token`, `api_key`, …), are replaced; the log hides the rest.
+ */
+export const clientUrl = (url: URL): string => {
+  const parsed = new URL(url.href)
+  if (parsed.username) parsed.username = 'redacted'
+  if (parsed.password) parsed.password = 'redacted'
+  for (const key of new Set(parsed.searchParams.keys()))
+    if (isSensitiveHeader(key)) parsed.searchParams.set(key, 'redacted')
   return parsed.href
 }
 

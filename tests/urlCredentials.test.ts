@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  clientUrl,
   parseUpstreamUrl,
   printedUrl,
   redactUrl,
@@ -36,6 +37,27 @@ test('redactUrl hides a query value whatever its name, and a part with no =', ()
       `https://h/mcp?${shown}#top`,
       query,
     )
+})
+
+// What a client is sent of a URL is as every release wrote it.
+test('clientUrl hides the user, the password and sensitive query values, as before', () => {
+  const url = new URL(
+    'https://me:hunter2@example.com/sse?token=abc&api_key=k&page=2',
+  )
+  assert.equal(
+    clientUrl(url),
+    'https://redacted:redacted@example.com/sse?token=redacted&api_key=redacted&page=2',
+  )
+  assert.equal(
+    clientUrl(new URL('https://example.com/mcp?page=2')),
+    'https://example.com/mcp?page=2',
+  )
+  // A config file's URL with a `${VAR}` in it, too.
+  const written = parseUpstreamUrl(
+    'https://h/k/mcp?a=1',
+    new Map([['https://h/k/mcp?a=1', 'https://h/${K}/mcp?a=${A}']]),
+  )
+  assert.equal(clientUrl(written), 'https://h/k/mcp?a=1')
 })
 
 test('parseUpstreamUrl refuses a user or password, and names neither', () => {

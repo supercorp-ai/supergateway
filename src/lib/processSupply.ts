@@ -676,7 +676,8 @@ export function supplyOf(
   if (
     !processes ||
     ((processes.processSharing ?? 'none') === 'none' &&
-      processes.maxProcesses === undefined)
+      processes.maxProcesses === undefined &&
+      !processes.minProcesses)
   )
     return undefined
   let bySource = supplies.get(children)

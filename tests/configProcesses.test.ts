@@ -219,14 +219,19 @@ test('a remote server has no process to manage', () => {
   )
 })
 
-test('keeping processes ready needs processes that are kept', () => {
-  const none =
-    'with "processSharing": "none" every client starts its own process, so none can be kept ready. Use "sequential" or "all"'
-  doesNotApply({ a: { ...sse, minProcesses: 1 } }, 'minProcesses', none)
-  doesNotApply(
-    { a: { ...sse, processSharing: 'none', minProcesses: 1 } },
-    'minProcesses',
-    none,
+test('processes are kept ready in every sharing mode, within the maximum', () => {
+  // Without sharing they are spares: each goes to one client (#433).
+  for (const sharing of [{}, { processSharing: 'none' }])
+    assert.equal(
+      run(configOf({ a: { ...sse, ...sharing, minProcesses: 1 } })).processes
+        ?.minProcesses,
+      1,
+    )
+  assert.equal(
+    errorOf({
+      a: { ...sse, processSharing: 'none', minProcesses: 3, maxProcesses: 2 },
+    }),
+    `mcpServers.a.minProcesses: Can't be more than "maxProcesses" (2)`,
   )
   // Each condition on its own: no maximum, within it, above it.
   configOf({ a: { ...sse, processSharing: 'all', minProcesses: 2 } })

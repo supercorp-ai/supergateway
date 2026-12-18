@@ -93,6 +93,13 @@ async function run(
   }
 }
 
+// Where the gateway says it serves the server, as it says it.
+const endpointOf = (log: string) => {
+  const url = /StreamableHttp endpoint: (\S+)/.exec(log)?.[1]
+  assert.ok(url, log)
+  return url
+}
+
 const refusal = (log: string) =>
   log
     .split('\n')
@@ -164,19 +171,18 @@ export async function serverProcesses(t: TestContext, entry: string) {
   // that answers at once: nothing is slow about the server.
   {
     const dir = workspace()
-    const { port, log } = await run(t, entry, (port) => ({
+    const { log } = await run(t, entry, (port) => ({
       port,
       host: '127.0.0.1',
       outputTransport: 'streamableHttp',
       mcpServers: {
         one: {
           ...counted(join(dir, 'starts'), 'one'),
-          path: '/one',
           maxProcesses: 1,
         },
       },
     }))
-    const url = `http://127.0.0.1:${port}/one`
+    const url = endpointOf(log())
     let waited = 0
     const held = post(url, {
       jsonrpc: '2.0',
@@ -213,15 +219,15 @@ export async function serverProcesses(t: TestContext, entry: string) {
 
   // 5. A server that takes 10.5 s to answer initialize.
   {
-    const { port, log } = await run(t, entry, (port) => ({
+    const { log } = await run(t, entry, (port) => ({
       port,
       host: '127.0.0.1',
       outputTransport: 'streamableHttp',
       stateful: true,
-      mcpServers: { slow: { ...slowStart(10_500), path: '/slow' } },
+      mcpServers: { slow: slowStart(10_500) },
     }))
     const asked = Date.now()
-    const response = await post(`http://127.0.0.1:${port}/slow`, initialize())
+    const response = await post(endpointOf(log()), initialize())
     await response.text()
     await delay(300)
     assert.equal(response.status, 200, log())

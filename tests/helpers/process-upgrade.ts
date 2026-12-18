@@ -171,18 +171,24 @@ export async function serverProcesses(t: TestContext, entry: string) {
     }
   }
 
-  // 4. A client that waits about 11 s for room under maxProcesses, for a server
-  // that answers at once: nothing is slow about the server.
+  // 4. A combined server's member under maxProcesses: one client holds its
+  // only process for 12 s, and a second client's initialize waits for it.
+  // The member answers at once once it has room: nothing is slow about it.
+  // (A server of its own admits its client before any message reaches it,
+  // so only a member waits after its initialize.)
   {
     const dir = workspace()
+    const starts = join(dir, 'starts')
     const served = await run(t, entry, (port) => ({
       port,
       host: '127.0.0.1',
       outputTransport: 'streamableHttp',
       mcpServers: {
-        one: {
-          ...counted(join(dir, 'starts'), 'one'),
-          maxProcesses: 1,
+        both: {
+          mcpServers: {
+            one: { ...counted(starts, 'one'), maxProcesses: 1 },
+            two: { ...counted(starts, 'two'), toolPrefix: 'two_' },
+          },
         },
       },
     }))
@@ -195,7 +201,7 @@ export async function serverProcesses(t: TestContext, entry: string) {
       method: 'tools/call',
       params: { name: 'hold', arguments: { ms: 12_000 } },
     })
-    await delay(500)
+    await delay(1000)
     const asked = Date.now()
     const waiting = post(url, initialize(2)).then((response) => {
       waited = Date.now() - asked
@@ -216,9 +222,42 @@ export async function serverProcesses(t: TestContext, entry: string) {
     // Not a comparison: what makes the case what it says it is.
     assert.deepEqual(statuses, [200, 200], log())
     assert.ok(waited > 10_000, `the second client waited ${waited} ms`)
-    seen['a client waiting 11 s for room, then answered at once'] = {
+    seen["a combined server's client waiting for its member's room"] = {
       statuses,
       warnings: warnings(log()),
+    }
+  }
+
+  // 6. A remote server that takes 10.5 s to answer initialize: it is the
+  // gateway's url server, not a process the gateway started, so nothing it
+  // can install or pin. The far side is the same version, and only the near
+  // side's log is compared.
+  {
+    const far = await run(t, entry, (port) => ({
+      port,
+      host: '127.0.0.1',
+      outputTransport: 'streamableHttp',
+      stateful: true,
+      mcpServers: { slow: slowStart(10_500) },
+    }))
+    const remote = await endpointOf(far)
+    const near = await run(t, entry, (port) => ({
+      port,
+      host: '127.0.0.1',
+      outputTransport: 'streamableHttp',
+      stateful: true,
+      mcpServers: { remote: { url: remote, type: 'streamableHttp' } },
+    }))
+    const url = await endpointOf(near)
+    const asked = Date.now()
+    const response = await post(url, initialize())
+    await response.text()
+    await delay(300)
+    assert.equal(response.status, 200, near.log())
+    assert.ok(Date.now() - asked > 10_000, 'the far server took its 10.5 s')
+    seen['a remote server that takes 10.5 s to answer initialize'] = {
+      status: response.status,
+      warnings: warnings(near.log()),
     }
   }
 

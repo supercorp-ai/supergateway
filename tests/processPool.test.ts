@@ -881,3 +881,78 @@ test("with partitions and no room, a client shares its key's process, or else on
   assert.equal(spawned.length, 3)
   await pool.close()
 })
+
+// Spares (#433): without sharing or reuse, `min` processes wait unused, so a
+// client of a slow-starting server gets one already started.
+
+test('without reuse, a spare goes to the next client and another is started at once', async () => {
+  const { pool, spawned } = poolOf({ min: 1 })
+  pool.prestart()
+  assert.equal(spawned.length, 1)
+  const a = await pool.lease('k')
+  // Never used, so as new as one started for the client.
+  assert.equal(a.fresh, true)
+  assert.equal(a.slot.process, spawned[0])
+  assert.equal(spawned.length, 2)
+  assert.equal(pool.snapshot.idle, 1)
+  const b = await pool.lease('other')
+  assert.equal(b.slot.process, spawned[1])
+  assert.equal(spawned.length, 3)
+  // A used process is never kept: it stops, and the spare stays one.
+  a.release(true)
+  assert.equal(spawned[0].stopped, true)
+  assert.equal(pool.size, 2)
+  assert.equal(spawned.length, 3)
+  await pool.close()
+})
+
+test('spares stay within maxProcesses: one is started only once there is room', async () => {
+  const { pool, spawned } = poolOf({ min: 2, max: 2 })
+  pool.prestart()
+  assert.equal(spawned.length, 2)
+  const a = await pool.lease('k')
+  // Two run already: the one taken and a spare.
+  assert.equal(spawned.length, 2)
+  const b = await pool.lease('k')
+  assert.equal(b.slot.process, spawned[1])
+  assert.equal(pool.size, 2)
+  a.release(true)
+  // One busy and one new spare: the cap allows no second.
+  assert.equal(spawned.length, 3)
+  assert.equal(pool.size, 2)
+  b.release(true)
+  assert.equal(spawned.length, 4)
+  assert.equal(pool.snapshot.idle, 2)
+  await pool.close()
+})
+
+test('a spare that stops is replaced after a wait; a used one that stops is not', async () => {
+  const { pool, spawned } = poolOf({ min: 1 })
+  pool.prestart()
+  spawned[0].crash()
+  assert.equal(pool.size, 0)
+  await delay(30)
+  assert.equal(pool.size, 1)
+  const lease = await pool.lease('k')
+  assert.equal(spawned.length, 3)
+  lease.slot.process.crash()
+  await delay(30)
+  // The spare started when it was taken still waits: nothing to replace.
+  assert.equal(spawned.length, 3)
+  assert.equal(pool.snapshot.restarts, 1)
+  await pool.close()
+})
+
+test('a client that needs its own env never gets a spare; one with a key but no env does', async () => {
+  const { pool, spawned } = poolOf({ min: 1 })
+  pool.prestart()
+  const own = (await pool.reserve()).bind('k', {
+    partition: 'p',
+    env: { TOKEN: 'x' },
+  })
+  assert.notEqual(own.slot.process, spawned[0])
+  assert.equal(spawned.length, 2)
+  const keyed = (await pool.reserve()).bind('k', { partition: 'q', env: {} })
+  assert.equal(keyed.slot.process, spawned[0])
+  await pool.close()
+})

@@ -24,7 +24,11 @@ export interface PoolProcess {
 export interface PoolSettings {
   /** How many processes may run at once; unlimited when unset. */
   max?: number
-  /** How many are started up front and kept running. */
+  /**
+   * How many are started up front and kept running. A pool that neither
+   * shares nor reuses processes (`none`) keeps this many unused ones ready
+   * instead: spares, each given to one client and replaced at once.
+   */
   min: number
   /** How long an idle process is kept, when processes are reused. */
   idleTimeout?: number
@@ -379,6 +383,15 @@ export class ProcessPool<P extends PoolProcess> {
       bind: (given, client) => {
         const key = within(given, client)
         if (!done()) throw new Error('A reservation is bound once')
+        if (!this.options.reuse) {
+          const spare = this.spareFor(client)
+          if (spare) {
+            // Never used, so as new as one started for this client.
+            const lease = this.take(spare, key, true, client)
+            this.refill()
+            return lease
+          }
+        }
         const kept = this.options.reuse
           ? this.idleFor(key, mayClaim(client))
           : undefined
@@ -393,6 +406,14 @@ export class ProcessPool<P extends PoolProcess> {
         if (done()) this.serveWaiting()
       },
     }
+  }
+
+  // A spare a client may have: a process started up front that nobody has
+  // used. Without reuse every idle process is one, since a used one is
+  // stopped when its client is done.
+  private spareFor(client?: PoolClient) {
+    if (!mayClaim(client)) return undefined
+    return [...this.held].find((slot) => slot.holders === 0)
   }
 
   // An idle, reusable process that made this handshake, or none yet.
@@ -464,7 +485,7 @@ export class ProcessPool<P extends PoolProcess> {
       // A leased process's client failed with it: the slot goes, and a
       // process kept from the start is replaced, after the same backoff.
       this.remove(slot)
-      if (this.held.size < this.settings.min)
+      if (this.short)
         this.afterBackoff(
           undefined,
           () => this.refill(),
@@ -595,10 +616,23 @@ export class ProcessPool<P extends PoolProcess> {
     clearTimeout(slot.idle)
   }
 
+  // Whether fewer processes are kept than `min` asks for: all of them, or,
+  // without reuse, the spares.
+  private get short() {
+    if (this.options.reuse || this.options.shared)
+      return this.held.size < this.settings.min
+    const spares = [...this.held].filter((slot) => slot.holders === 0).length
+    return (
+      spares < this.settings.min &&
+      this.held.size < (this.settings.max ?? Infinity)
+    )
+  }
+
   // Processes kept from the start are started again once one is gone. The
-  // config keeps `min` within `max`, so there is always room for them.
+  // config keeps `min` within `max`, so there is always room for them; a
+  // spare waits for room while every process is busy.
   private refill() {
-    while (this.held.size < this.settings.min) this.start(undefined)
+    while (this.short) this.start(undefined)
   }
 
   private wait(signal?: AbortSignal) {

@@ -53,8 +53,6 @@ function processReason(
   const sharing = applied.processSharing ?? 'none'
   switch (key) {
     case 'minProcesses':
-      if (sharing === 'none')
-        return 'with "processSharing": "none" every client starts its own process, so none can be kept ready. Use "sequential" or "all"'
       if (
         applied.maxProcesses !== undefined &&
         applied.minProcesses! > applied.maxProcesses

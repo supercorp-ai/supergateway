@@ -219,14 +219,19 @@ test('a remote server has no process to manage', () => {
   )
 })
 
-test('keeping processes ready needs processes that are kept', () => {
-  const none =
-    'with "processSharing": "none" every client starts its own process, so none can be kept ready. Use "sequential" or "all"'
-  doesNotApply({ a: { ...sse, minProcesses: 1 } }, 'minProcesses', none)
-  doesNotApply(
-    { a: { ...sse, processSharing: 'none', minProcesses: 1 } },
-    'minProcesses',
-    none,
+test('processes are kept ready in every sharing mode, within the maximum', () => {
+  // Without sharing they are spares: each goes to one client (#433).
+  for (const sharing of [{}, { processSharing: 'none' }])
+    assert.equal(
+      run(configOf({ a: { ...sse, ...sharing, minProcesses: 1 } })).processes
+        ?.minProcesses,
+      1,
+    )
+  assert.equal(
+    errorOf({
+      a: { ...sse, processSharing: 'none', minProcesses: 3, maxProcesses: 2 },
+    }),
+    `mcpServers.a.minProcesses: Can't be more than "maxProcesses" (2)`,
   )
   // Each condition on its own: no maximum, within it, above it.
   configOf({ a: { ...sse, processSharing: 'all', minProcesses: 2 } })
@@ -335,7 +340,6 @@ test('a top-level setting must apply to some server', () => {
   for (const [top, key] of [
     [{ processIdleTimeout: 5 }, 'processIdleTimeout'],
     [{ maxSessions: 2 }, 'maxSessions'],
-    [{ minProcesses: 1 }, 'minProcesses'],
   ] as const)
     assert.equal(
       errorOf(
@@ -345,6 +349,14 @@ test('a top-level setting must apply to some server', () => {
       `${key}: ${nowhere}`,
       key,
     )
+  // minProcesses applies to every command's server, with spares when they
+  // are not shared; never to a remote one.
+  const spares = configOf(
+    { r: { ...remote, outputTransport: 'streamableHttp' }, a: http },
+    { minProcesses: 1 },
+  )
+  assert.equal(run(spares, 'a').processes?.minProcesses, 1)
+  assert.equal('processes' in run(spares, 'r'), false)
   // With only a remote server, process settings have nothing to apply to.
   assert.equal(
     errorOf(

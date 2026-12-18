@@ -171,11 +171,12 @@ export async function serverProcesses(t: TestContext, entry: string) {
     }
   }
 
-  // 4. A combined server's member under maxProcesses: one client holds its
-  // only process for 12 s, and a second client's initialize waits for it.
-  // The member answers at once once it has room: nothing is slow about it.
-  // (A server of its own admits its client before any message reaches it,
-  // so only a member waits after its initialize.)
+  // 4. A combined server's member under maxProcesses: one client's session
+  // holds its only process until it is closed 11.5 s later, and a second
+  // client's initialize waits for it. The member answers at once once it has
+  // room: nothing is slow about it. (A server of its own admits its client
+  // before any message reaches it, so only a member waits after its
+  // initialize.)
   {
     const dir = workspace()
     const starts = join(dir, 'starts')
@@ -183,6 +184,7 @@ export async function serverProcesses(t: TestContext, entry: string) {
       port,
       host: '127.0.0.1',
       outputTransport: 'streamableHttp',
+      stateful: true,
       mcpServers: {
         both: {
           mcpServers: {
@@ -194,33 +196,26 @@ export async function serverProcesses(t: TestContext, entry: string) {
     }))
     const { log } = served
     const url = await endpointOf(served)
-    let waited = 0
-    const held = post(url, {
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'tools/call',
-      params: { name: 'hold', arguments: { ms: 12_000 } },
-    })
-    await delay(1000)
+    const first = await post(url, initialize(1))
+    await first.text()
+    const session = first.headers.get('mcp-session-id')
+    assert.ok(session, log())
     const asked = Date.now()
-    const waiting = post(url, initialize(2)).then((response) => {
+    let waited = 0
+    const waiting = post(url, initialize(2)).then(async (response) => {
+      await response.text()
       waited = Date.now() - asked
-      return response
+      return response.status
     })
-    const statuses = await Promise.all(
-      [held, waiting].map(async (answer) => {
-        try {
-          const response = await answer
-          await response.text()
-          return response.status
-        } catch (error) {
-          return String((error as Error).name)
-        }
-      }),
-    )
+    await delay(11_500)
+    const closed = await fetch(url, {
+      method: 'DELETE',
+      headers: { 'mcp-session-id': session },
+    })
+    const statuses = [first.status, closed.status, await waiting]
     await delay(300)
     // Not a comparison: what makes the case what it says it is.
-    assert.deepEqual(statuses, [200, 200], log())
+    assert.deepEqual(statuses, [200, 200, 200], log())
     assert.ok(waited > 10_000, `the second client waited ${waited} ms`)
     seen["a combined server's client waiting for its member's room"] = {
       statuses,

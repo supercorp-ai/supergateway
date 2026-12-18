@@ -34,6 +34,7 @@ import { escapeSseJsonSeparators } from '../lib/escapeSseJsonSeparators.js'
 import { sseMessageBody } from '../lib/exactNumbers.js'
 import bodyParser from 'body-parser'
 import { setResponseHeaders } from '../lib/headers.js'
+import { sendPlainText } from '../lib/plainText.js'
 import {
   type InboundJwt,
   corsOptionsOf,
@@ -231,7 +232,7 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
 
     setResponseHeaders(res, headers)
     if (children.closing) {
-      res.status(503).send('Gateway is shutting down')
+      sendPlainText(res.status(503), 'Gateway is shutting down')
       return
     }
 
@@ -285,7 +286,7 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
     setResponseHeaders(res, headers)
 
     if (!sessionId) {
-      return res.status(400).send('Missing sessionId parameter')
+      return sendPlainText(res.status(400), 'Missing sessionId parameter')
     }
 
     const session = sessions.get(sessionId)
@@ -299,7 +300,10 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
         await sseMessageBody(req),
       )
     } else {
-      res.status(503).send(`No active SSE connection for session ${sessionId}`)
+      sendPlainText(
+        res.status(503),
+        `No active SSE connection for session ${sessionId}`,
+      )
     }
   })
 

@@ -81,6 +81,49 @@ const emptyAnswers: Record<string, Intended> = {
   'stateful: DELETE the session': emptyAnswer(200, stateful),
 }
 
+// The gateway's own short answers in words were sent as text/html, the
+// type Express gives a string. They are plain text now, with sniffing off:
+// the same status, headers and words otherwise.
+const plainAnswer = (
+  status: number,
+  body: string,
+  headers: Record<string, string> = {
+    'access-control-allow-origin': '*',
+    'x-team': 'core',
+  },
+): Intended => ({
+  was: {
+    status,
+    headers: { 'content-type': 'text/html; charset=utf-8', ...headers },
+    sessionHeader: 'absent',
+    body,
+  },
+  now: {
+    status,
+    headers: { 'content-type': 'text/plain; charset=utf-8', ...headers },
+    sessionHeader: 'absent',
+    body,
+  },
+  why: "The gateway's own text answers are plain text, never read as a page; no client reads an error's or a health check's type.",
+})
+const plainAnswers: Record<string, Intended> = {
+  'sse: health': plainAnswer(200, 'ok'),
+  'sse: a message with no session': plainAnswer(
+    400,
+    'Missing sessionId parameter',
+  ),
+  'sse: a message for an unknown session': plainAnswer(
+    503,
+    'No active SSE connection for session <uuid>',
+  ),
+  'stateless: health': plainAnswer(200, 'ok'),
+  'stateful: GET with no session': plainAnswer(
+    400,
+    'Invalid or missing session ID',
+    stateful,
+  ),
+}
+
 const anonymousWarning = {
   warnings: {
     was: 0,
@@ -93,7 +136,9 @@ export const intended: Record<
   string,
   Record<string, Record<string, Intended>>
 > = {
+  '4.5.0': { 'HTTP answers': plainAnswers },
   '4.4.0': {
+    'HTTP answers': plainAnswers,
     mixed: {
       unlistedProxy: {
         was: 200,
@@ -158,15 +203,22 @@ export const intended: Record<
     },
     'application error through --sse': applicationError,
     'application error through --streamableHttp': applicationError,
-    'HTTP answers': emptyAnswers,
+    'HTTP answers': { ...emptyAnswers, ...plainAnswers },
   },
   '4.2.0': {
     'command line': { ...listenerWarnings, ...browserWarnings },
-    'HTTP answers': emptyAnswers,
+    'HTTP answers': { ...emptyAnswers, ...plainAnswers },
   },
   '4.2.1': {
     'command line': { ...listenerWarnings, ...browserWarnings },
-    'HTTP answers': emptyAnswers,
+    'HTTP answers': { ...emptyAnswers, ...plainAnswers },
   },
-  '4.2.2': { 'command line': browserWarnings, 'HTTP answers': emptyAnswers },
+  '4.2.2': {
+    'command line': browserWarnings,
+    'HTTP answers': { ...emptyAnswers, ...plainAnswers },
+  },
+  '4.2.3': { 'HTTP answers': plainAnswers },
+  '4.2.4': { 'HTTP answers': plainAnswers },
+  '4.3.0': { 'HTTP answers': plainAnswers },
+  '4.3.1': { 'HTTP answers': plainAnswers },
 }

@@ -25,6 +25,14 @@ export class Response extends EventEmitter {
   writeHead(code: number) {
     return this.status(code)
   }
+  type(type: string) {
+    this.headers['Content-Type'] = type
+    return this
+  }
+  set(key: string, value: string) {
+    this.headers[key] = value
+    return this
+  }
   send(body: any) {
     this.body = body
     return this

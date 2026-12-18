@@ -14,6 +14,7 @@ import type { UrlLimits } from '../config/cliForEntry.js'
 import type { OwnedChildProcesses } from '../lib/ownedChildProcesses.js'
 import type { Logger } from '../types.js'
 import { StatefulSession } from './statefulSession.js'
+import { sendPlainText } from '../lib/plainText.js'
 import { spawn } from 'child_process'
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js'
 
@@ -231,7 +232,7 @@ export class StatefulSessions {
   async request(req: express.Request, res: express.Response) {
     const sessionId = req.headers['mcp-session-id'] as string | undefined
     if (!sessionId) {
-      res.status(400).send('Invalid or missing session ID')
+      sendPlainText(res.status(400), 'Invalid or missing session ID')
       return
     }
     if (
@@ -240,7 +241,7 @@ export class StatefulSessions {
     ) {
       // Unknown session id -> 404 so the client re-initializes instead of
       // retrying a dead id. See rejectSession for the spec citation.
-      res.status(404).send('Session not found')
+      sendPlainText(res.status(404), 'Session not found')
       return
     }
 

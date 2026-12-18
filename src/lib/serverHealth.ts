@@ -5,6 +5,7 @@ import type { ServerHooks } from './hooks.js'
 import type { Logger } from '../types.js'
 import type { Peer, StartPeer } from './childHandoff.js'
 import { getVersion } from './getVersion.js'
+import { sendPlainText } from './plainText.js'
 import { DEFAULT_PROTOCOL_VERSION } from './childInitialization.js'
 
 /** What a health endpoint reports: the gateway alone, or its MCP server. */
@@ -176,12 +177,12 @@ export const healthHandler =
   async (_req: Request, res: Response) => {
     before(res)
     if (!health) {
-      res.send('ok')
+      sendPlainText(res, 'ok')
       return
     }
     const result = await health.check()
-    if (result.ok) res.send('ok')
-    else res.status(503).send(`unhealthy: ${result.reason}`)
+    if (result.ok) sendPlainText(res, 'ok')
+    else sendPlainText(res.status(503), `unhealthy: ${result.reason}`)
   }
 
 /**

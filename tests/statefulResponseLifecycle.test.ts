@@ -40,6 +40,12 @@ test('stateful response completion releases once and cleanup cancels session tim
       this.code = code
       return this
     }
+    type() {
+      return this
+    }
+    set() {
+      return this
+    }
     send(body: unknown) {
       this.body = body
       return this
@@ -128,12 +134,10 @@ test('stateful response completion releases once and cleanup cancels session tim
   t.mock.module(new URL('../src/lib/onSignals.js', import.meta.url).href, {
     namedExports: { onSignals() {} },
   })
-  const { SessionAccessCounter } = await import(
-    '../src/lib/sessionAccessCounter.js'
-  )
-  const { stdioToStatefulStreamableHttp } = await import(
-    '../src/gateways/stdioToStatefulStreamableHttp.js'
-  )
+  const { SessionAccessCounter } =
+    await import('../src/lib/sessionAccessCounter.js')
+  const { stdioToStatefulStreamableHttp } =
+    await import('../src/gateways/stdioToStatefulStreamableHttp.js')
   // Spies preserve the real methods, including their state transitions.
   const decrement = t.mock.method(SessionAccessCounter.prototype, 'dec')
   const clear = t.mock.method(SessionAccessCounter.prototype, 'clear')

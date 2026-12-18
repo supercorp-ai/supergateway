@@ -340,6 +340,9 @@ test('a top-level setting must apply to some server', () => {
   for (const [top, key] of [
     [{ processIdleTimeout: 5 }, 'processIdleTimeout'],
     [{ maxSessions: 2 }, 'maxSessions'],
+    // Spares come only from a server's own minProcesses (#505): a top-level
+    // one passes an unshared server by, as it always did.
+    [{ minProcesses: 1 }, 'minProcesses'],
   ] as const)
     assert.equal(
       errorOf(
@@ -349,14 +352,6 @@ test('a top-level setting must apply to some server', () => {
       `${key}: ${nowhere}`,
       key,
     )
-  // minProcesses applies to every command's server, with spares when they
-  // are not shared; never to a remote one.
-  const spares = configOf(
-    { r: { ...remote, outputTransport: 'streamableHttp' }, a: http },
-    { minProcesses: 1 },
-  )
-  assert.equal(run(spares, 'a').processes?.minProcesses, 1)
-  assert.equal('processes' in run(spares, 'r'), false)
   // With only a remote server, process settings have nothing to apply to.
   assert.equal(
     errorOf(
@@ -378,6 +373,29 @@ test('a top-level setting must apply to some server', () => {
   )
   assert.equal(run(passed, 'a').processes?.processIdleTimeout, 5)
   assert.equal(run(passed, 'b').processes?.processIdleTimeout, undefined)
+  // The same for a top-level minProcesses: the shared server keeps one
+  // ready, the unshared one starts none up front (#505 must not change it).
+  const kept = configOf(
+    { a: { ...sse, processSharing: 'sequential' }, b: sse },
+    { minProcesses: 1 },
+  )
+  assert.equal(run(kept, 'a').processes?.minProcesses, 1)
+  assert.equal(run(kept, 'b').processes?.minProcesses, undefined)
+  // Nor does an entry's own for its unshared members.
+  const members = run(
+    configOf({
+      a: {
+        outputTransport: 'sse',
+        minProcesses: 1,
+        mcpServers: {
+          shared: { ...local, processSharing: 'all' },
+          unshared: local,
+        },
+      },
+    }),
+  ).members!
+  assert.equal(members[0].processes?.minProcesses, 1)
+  assert.equal(members[1].processes?.minProcesses, undefined)
   // Set by an entry, a combined server takes it as its own default.
   configOf({
     a: {

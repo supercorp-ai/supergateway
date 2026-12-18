@@ -340,7 +340,6 @@ test('a top-level setting must apply to some server', () => {
   for (const [top, key] of [
     [{ processIdleTimeout: 5 }, 'processIdleTimeout'],
     [{ maxSessions: 2 }, 'maxSessions'],
-    [{ minProcesses: 1 }, 'minProcesses'],
   ] as const)
     assert.equal(
       errorOf(
@@ -350,6 +349,14 @@ test('a top-level setting must apply to some server', () => {
       `${key}: ${nowhere}`,
       key,
     )
+  // minProcesses applies to every command's server, with spares when they
+  // are not shared; never to a remote one.
+  const spares = configOf(
+    { r: { ...remote, outputTransport: 'streamableHttp' }, a: http },
+    { minProcesses: 1 },
+  )
+  assert.equal(run(spares, 'a').processes?.minProcesses, 1)
+  assert.equal('processes' in run(spares, 'r'), false)
   // With only a remote server, process settings have nothing to apply to.
   assert.equal(
     errorOf(

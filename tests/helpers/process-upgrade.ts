@@ -93,11 +93,15 @@ async function run(
   }
 }
 
-// Where the gateway says it serves the server, as it says it.
-const endpointOf = (log: string) => {
-  const url = /StreamableHttp endpoint: (\S+)/.exec(log)?.[1]
-  assert.ok(url, log)
-  return url
+// Where the gateway says it serves the server, as it says it: the line
+// comes just after the ready line.
+const ENDPOINT = /StreamableHttp endpoint: (\S+)/
+const endpointOf = async (served: Awaited<ReturnType<typeof run>>) => {
+  await served.gateway.waitFor(
+    () => ENDPOINT.test(served.log()),
+    'say where it serves',
+  )
+  return ENDPOINT.exec(served.log())![1]
 }
 
 const refusal = (log: string) =>
@@ -171,7 +175,7 @@ export async function serverProcesses(t: TestContext, entry: string) {
   // that answers at once: nothing is slow about the server.
   {
     const dir = workspace()
-    const { log } = await run(t, entry, (port) => ({
+    const served = await run(t, entry, (port) => ({
       port,
       host: '127.0.0.1',
       outputTransport: 'streamableHttp',
@@ -182,7 +186,8 @@ export async function serverProcesses(t: TestContext, entry: string) {
         },
       },
     }))
-    const url = endpointOf(log())
+    const { log } = served
+    const url = await endpointOf(served)
     let waited = 0
     const held = post(url, {
       jsonrpc: '2.0',
@@ -219,15 +224,17 @@ export async function serverProcesses(t: TestContext, entry: string) {
 
   // 5. A server that takes 10.5 s to answer initialize.
   {
-    const { log } = await run(t, entry, (port) => ({
+    const served = await run(t, entry, (port) => ({
       port,
       host: '127.0.0.1',
       outputTransport: 'streamableHttp',
       stateful: true,
       mcpServers: { slow: slowStart(10_500) },
     }))
+    const { log } = served
+    const url = await endpointOf(served)
     const asked = Date.now()
-    const response = await post(endpointOf(log()), initialize())
+    const response = await post(url, initialize())
     await response.text()
     await delay(300)
     assert.equal(response.status, 200, log())

@@ -28,6 +28,8 @@ export interface SseToStdioArgs {
   toolNames?: ToolNames
   /** How to sign in to the server, if configured. */
   oauth?: EntryOAuth
+  /** A config file's values as it wrote them: see `Config.written`. */
+  written?: Map<string, string>
 }
 
 export async function sseToStdio(args: SseToStdioArgs) {
@@ -37,6 +39,7 @@ export async function sseToStdio(args: SseToStdioArgs) {
     headers,
     toolNames,
     oauth,
+    written,
     // It has nothing of its own to clean up at a signal.
     lifecycle = {
       register: () => onSignals({ logger }),
@@ -44,10 +47,10 @@ export async function sseToStdio(args: SseToStdioArgs) {
     },
   } = args
 
-  const upstreamUrl = parseUpstreamUrl(sseUrl)
+  const upstreamUrl = parseUpstreamUrl(sseUrl, written)
 
   logger.info(`  - sse: ${redactUrl(upstreamUrl)}`)
-  logger.info(`  - Headers: ${describeHeaders(headers)}`)
+  logger.info(`  - Headers: ${describeHeaders(headers, written)}`)
   toolNames?.describe().forEach((setting) => logger.info(`  - ${setting}`))
   logger.info('Connecting to SSE...')
 

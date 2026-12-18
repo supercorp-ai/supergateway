@@ -3,26 +3,42 @@ import type { Fail } from './configTypes.js'
 // ${VAR}, ${VAR:-default} and ${env:VAR} in string values, after parsing, so
 // a comment can never be expanded. `stdio` is a shell command line: the shell
 // expands $VAR there itself, from the environment the child inherits.
+//
+// Each value expansion changed goes in `written`, keyed by what it became,
+// with the text the file wrote: what is printed in its place (see
+// `Config.written`).
 export function expand(
   value: unknown,
   path: (string | number)[],
   env: Record<string, string | undefined>,
   fail: Fail,
+  written: Map<string, string>,
 ): any {
   if (typeof value === 'string')
     return isShellCommandLine(path)
       ? value
-      : expandString(value, path, env, fail)
+      : remember(expandString(value, path, env, fail), value, written)
   if (Array.isArray(value))
-    return value.map((item, i) => expand(item, [...path, i], env, fail))
+    return value.map((item, i) =>
+      expand(item, [...path, i], env, fail, written),
+    )
   if (value && typeof value === 'object')
     return Object.fromEntries(
       Object.entries(value).map(([key, item]) => [
         key,
-        expand(item, [...path, key], env, fail),
+        expand(item, [...path, key], env, fail, written),
       ]),
     )
   return value
+}
+
+function remember(
+  expanded: string,
+  text: string,
+  written: Map<string, string>,
+) {
+  if (expanded !== text) written.set(expanded, text)
+  return expanded
 }
 
 // A server's own keys sit at odd depths (mcpServers.<name>.stdio, and

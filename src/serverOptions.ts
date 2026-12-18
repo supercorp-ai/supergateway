@@ -55,13 +55,31 @@ type ServerOptions = Listening & {
 // or --streamableHttp server, with --header and --oauth2Bearer as what the
 // gateway sends it.
 export const serverOf = (argv: Cli, logger: Logger): ServerSource => {
-  const source = sourceOf(argv, logger)
+  const written = writtenOf(argv)
+  const source: ServerSource = {
+    ...sourceOf(argv, logger, written),
+    ...(written && { written }),
+  }
   // A config file's `requestTimeout`, for whatever the server is.
   const { requestTimeout } = (argv.limits ?? {}) as UrlLimits
   return requestTimeout === undefined ? source : { ...source, requestTimeout }
 }
 
-const sourceOf = (argv: Cli, logger: Logger): ServerSource => {
+/**
+ * A config file's values as it wrote them (see `Config.written`), which
+ * `servedEntries` gives each entry's command line. A command line's own
+ * `--written`, if typed, is an unknown option, and not one of these.
+ */
+export const writtenOf = (argv: Cli) =>
+  argv.written instanceof Map
+    ? (argv.written as Map<string, string>)
+    : undefined
+
+const sourceOf = (
+  argv: Cli,
+  logger: Logger,
+  written: Map<string, string> | undefined,
+): ServerSource => {
   const url = argv.sse ?? argv.streamableHttp
   const toolNames = toolNamesOf(argv, logger)
   // A combined entry's servers, which no command line can name.
@@ -70,7 +88,7 @@ const sourceOf = (argv: Cli, logger: Logger): ServerSource => {
     return {
       combined: {
         name: argv.stdio!,
-        members: members.map((member) => memberSource(member, logger)),
+        members: members.map((member) => memberSource(member, logger, written)),
         warned: new Set(),
       },
       toolNames,
@@ -86,7 +104,7 @@ const sourceOf = (argv: Cli, logger: Logger): ServerSource => {
     }
   return {
     upstream: {
-      url: parseUpstreamUrl(url),
+      url: parseUpstreamUrl(url, written),
       type: argv.sse ? 'sse' : 'streamableHttp',
       headers: headers({ argv, logger }),
       ...(argv.signIn ? { oauth: argv.signIn as EntryOAuth } : {}),
@@ -107,13 +125,19 @@ const memberSource = (
     processes,
   }: MemberServer,
   logger: Logger,
+  written: Map<string, string> | undefined,
 ): ServerSource & { name: string } => {
   const names = ToolNames.of({ toolPrefix, tools, toolNames }, logger)
+  const shown = written && { written }
   return upstream
     ? {
         name,
-        upstream: { ...upstream, url: parseUpstreamUrl(upstream.url) },
+        upstream: {
+          ...upstream,
+          url: parseUpstreamUrl(upstream.url, written),
+        },
         toolNames: names,
+        ...shown,
       }
     : // The loader gives a server a command or a url.
       {
@@ -121,6 +145,7 @@ const memberSource = (
         stdioCmd: command!,
         toolNames: names,
         ...(processes ? { processes } : {}),
+        ...shown,
       }
 }
 

@@ -62,7 +62,7 @@ import { busy, OAuthBusyError, OAuthHttpError, printable } from './oauthHttp.js'
 import { probing } from './serverHealth.js'
 import type { Connect, LoginChallenge, Started } from './connectPage.js'
 import type { Fetch } from './upstreamFetch.js'
-import { redactUrl } from './urlCredentials.js'
+import { clientUrl, redactUrl } from './urlCredentials.js'
 
 /** Browsers opened for one server without a login completing, at most. */
 export const OPENS = 3
@@ -344,7 +344,7 @@ export class UpstreamAuth {
     if (challenge.status !== 401)
       throw this.denial(
         'loginFailed',
-        `${redactUrl(this.options.url)} wants the scopes ${challenge.scope ?? '(not named)'} for this, which the client was not granted: add them to "scopes"`,
+        `${clientUrl(this.options.url)} wants the scopes ${challenge.scope ?? '(not named)'} for this, which the client was not granted: add them to "scopes"`,
         found,
         'scopeRequired',
       )
@@ -939,7 +939,7 @@ export class UpstreamAuth {
     if (!needsToken(response) && found.authServer.guessed)
       throw new OAuthLoginError(
         'unsupported',
-        `${redactUrl(this.options.url)} does not ask for a login (it answered ${response.status} without a token), and names no authorization server`,
+        `${clientUrl(this.options.url)} does not ask for a login (it answered ${response.status} without a token), and names no authorization server`,
       )
     return found
   }
@@ -1139,7 +1139,7 @@ export class UpstreamAuth {
     const { settings } = this.options.oauth
     return this.denial(
       'tokenRejected',
-      `${redactUrl(this.options.url)} refused the token ${found.authServer.issuer} issued for it (resource ${found.resource ?? 'not named'}, scopes ${[settings.scopes ?? 'as the server chose'].flat().join(' ')}): check "resource", "authorizationParams" and "scopes"`,
+      `${clientUrl(this.options.url)} refused the token ${found.authServer.issuer} issued for it (resource ${found.resource ?? 'not named'}, scopes ${[settings.scopes ?? 'as the server chose'].flat().join(' ')}): check "resource", "authorizationParams" and "scopes"`,
       found,
     )
   }

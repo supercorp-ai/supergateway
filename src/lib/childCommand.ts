@@ -73,9 +73,18 @@ export const withEnv = (
     ? { stdio: command, env }
     : { ...command, env: { ...command.env, ...env } }
 
-/** The command as the startup log shows it. */
-export function describeCommand(command: ChildCommand): string {
+/**
+ * The command as the startup log shows it: a config file's `command` and
+ * `args` as it wrote them (see `Config.written`), which the server gets
+ * expanded.
+ */
+export function describeCommand(
+  command: ChildCommand,
+  written?: Map<string, string>,
+): string {
   if (typeof command === 'string') return command
   if ('stdio' in command) return command.stdio
-  return [command.command, ...command.args].join(' ')
+  return [command.command, ...command.args]
+    .map((part) => written?.get(part) ?? part)
+    .join(' ')
 }

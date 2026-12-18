@@ -44,7 +44,8 @@ export function announceGateway(
     jwt?: InboundJwt
   },
 ) {
-  if (headers) logger.info(`  - Headers: ${describeHeaders(headers)}`)
+  if (headers)
+    logger.info(`  - Headers: ${describeHeaders(headers, source.written)}`)
   if (port !== undefined) {
     logger.info(`  - port: ${port}`)
     announceHost(logger, host)

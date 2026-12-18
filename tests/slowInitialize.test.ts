@@ -1,6 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import { startSupergateway, type Logger } from 'supergateway'
 import { ChildLink, type ChildOwner } from '../src/lib/childHandoff.js'
@@ -239,6 +242,53 @@ test('a server that answers initialize quickly logs no warning', async (t) => {
   const response = await post(gateway.servers[0].url!, initialize())
   assert.equal(response.status, 200)
   await response.text()
+  await delay(200)
+  assert.ok(
+    !lines.some((l) => /to answer initialize/.test(l)),
+    JSON.stringify(lines),
+  )
+})
+
+// Only the server's own time counts. A client that waits for room under
+// maxProcesses, while the clock moves on 11 s, is answered at once by a
+// server that is not slow: nothing is logged about it.
+test('a client that waits for room is not taken for a slow server', async (t) => {
+  const skew = skewedClock(t)
+  const { lines, logger } = recording()
+  const starts = join(mkdtempSync(join(tmpdir(), 'slow-init-')), 'starts')
+  const gateway = await startSupergateway(
+    {
+      ...local,
+      config: {
+        mcpServers: {
+          one: {
+            command: process.execPath,
+            args: ['tests/helpers/counted-peer.mjs', starts, 'one'],
+            outputTransport: 'streamableHttp',
+            maxProcesses: 1,
+          },
+        },
+      },
+    },
+    { logger },
+  )
+  t.after(() => gateway.close())
+  const url = gateway.servers[0].url!
+  const held = post(url, {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'hold', arguments: { ms: 1500 } },
+  })
+  await delay(300)
+  const waiting = post(url, initialize(2))
+  await delay(300)
+  skew()
+  for (const answer of [held, waiting]) {
+    const response = await answer
+    assert.equal(response.status, 200)
+    await response.text()
+  }
   await delay(200)
   assert.ok(
     !lines.some((l) => /to answer initialize/.test(l)),

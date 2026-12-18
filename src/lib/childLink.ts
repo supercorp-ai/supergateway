@@ -1,4 +1,5 @@
 import type { Peer, StartPeer, ChildOwner } from './peer.js'
+import { SLOW_INITIALIZE_MS } from './slowInitialize.js'
 import {
   type JSONRPCMessage,
   type InitializeRequest,
@@ -19,6 +20,14 @@ export const isHandshake = (
 export const isResponseTo = (message: any, id: string | number | undefined) =>
   !('method' in message) && 'id' in message && message.id === id
 
+/** What a link reports about its server, beyond its messages. */
+export interface LinkWatch {
+  /** The server took `ms`, more than SLOW_INITIALIZE_MS, to answer initialize. */
+  slowInitialize?: (ms: number) => void
+  /** The clock; Date.now unless a test sets it. */
+  now?: () => number
+}
+
 /**
  * One server, delivered to whichever owner holds it.
  *
@@ -29,16 +38,25 @@ export const isResponseTo = (message: any, id: string | number | undefined) =>
 export class ChildLink {
   initialize?: { id: string | number; params: unknown }
   answered = false
+  // When the initialize was written, to tell a slow server's owner (#433).
+  private initializeSent = 0
+  private readonly now: () => number
   readonly peer: Peer
   readonly stop: () => Promise<void>
 
   constructor(
     start: StartPeer,
     public owner: ChildOwner,
+    private readonly watch: LinkWatch = {},
   ) {
+    this.now = watch.now ?? (() => Date.now())
     this.peer = start({
       message: (message, line) => {
-        if (isResponseTo(message, this.initialize?.id)) this.answered = true
+        if (!this.answered && isResponseTo(message, this.initialize?.id)) {
+          this.answered = true
+          const took = this.now() - this.initializeSent
+          if (took > SLOW_INITIALIZE_MS) this.watch.slowInitialize?.(took)
+        }
         this.owner.message(message, line)
       },
       nonJson: (line) => this.owner.nonJson(line),
@@ -57,8 +75,10 @@ export class ChildLink {
 
   write(message: JSONRPCMessage) {
     // Only the first initialize is the handshake the child is answering.
-    if (!this.initialize && isHandshake(message))
+    if (!this.initialize && isHandshake(message)) {
       this.initialize = { id: message.id, params: message.params }
+      this.initializeSent = this.now()
+    }
     this.peer.write(message)
   }
 }

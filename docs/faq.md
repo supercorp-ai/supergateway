@@ -280,6 +280,15 @@ Clients connect to `ws://localhost:8000/message`. `--cors` lists the web apps al
 
 Stateless Streamable HTTP (its default mode) starts a server process for each request. Add `--stateful` to keep one process per client session, or share warm processes with [`processSharing`](combine-multiple-mcp-servers.md#server-processes).
 
+## A client says it had trouble connecting, or gives up on initialize
+
+Some clients wait only a few seconds for a server to answer `initialize`. Gemini's custom apps drop a server that takes more than about 15 s, and say only that they "had trouble connecting". The gateway logs a warning when a server takes more than 10 s.
+
+Each client session (and, in stateless mode, each request) starts its own server process, so a server that is slow to start is slow for every client. The usual cause is `npx -y` downloading the server: on a first run, after the npm cache was cleared, or when a new release of an unpinned package is out. To fix it:
+
+- Install the server and start it directly, for example `npm install -g @scope/server` and then `--stdio "node /path/to/server/dist/index.js"`, or its own command.
+- Or pin its version, `npx -y @scope/server@1.2.3`, so npx downloads it once.
+
 ## Can I use Supergateway without Node?
 
 Yes. The [standalone executables](../README.md#without-node-standalone-executables) and Homebrew have Node built in, and the [Docker images](run-mcp-server-in-docker.md) include it. The server you wrap still needs its own runtime: `uvx` needs uv (the `uvx` image has it).

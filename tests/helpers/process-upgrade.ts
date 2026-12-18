@@ -1,4 +1,5 @@
 import type { TestContext } from 'node:test'
+import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -29,6 +30,8 @@ const scrub = (line: string) =>
     .replace(/\d+(\.\d+)? s\b/g, '<n> s')
     .replace(/\b\d{4,5}\b/g, '<n>')
     .replace(/^.*?(WARNING|Error|error)/, '$1')
+    // Where the config file is, and the line and column in it.
+    .replace(/\S*config\.json:\d+:\d+: /, '<config>: ')
 
 const warnings = (text: string) =>
   text
@@ -157,7 +160,7 @@ export async function serverProcesses(t: TestContext, entry: string) {
     }
   }
 
-  // 4. A client that waits 11 s for room under maxProcesses, for a server
+  // 4. A client that waits about 11 s for room under maxProcesses, for a server
   // that answers at once: nothing is slow about the server.
   {
     const dir = workspace()
@@ -166,18 +169,27 @@ export async function serverProcesses(t: TestContext, entry: string) {
       host: '127.0.0.1',
       outputTransport: 'streamableHttp',
       mcpServers: {
-        one: { ...counted(join(dir, 'starts'), 'one'), maxProcesses: 1 },
+        one: {
+          ...counted(join(dir, 'starts'), 'one'),
+          path: '/one',
+          maxProcesses: 1,
+        },
       },
     }))
     const url = `http://127.0.0.1:${port}/one`
+    let waited = 0
     const held = post(url, {
       jsonrpc: '2.0',
       id: 1,
       method: 'tools/call',
-      params: { name: 'hold', arguments: { ms: 11_000 } },
+      params: { name: 'hold', arguments: { ms: 12_000 } },
     })
     await delay(500)
-    const waiting = post(url, initialize(2))
+    const asked = Date.now()
+    const waiting = post(url, initialize(2)).then((response) => {
+      waited = Date.now() - asked
+      return response
+    })
     const statuses = await Promise.all(
       [held, waiting].map(async (answer) => {
         try {
@@ -190,6 +202,9 @@ export async function serverProcesses(t: TestContext, entry: string) {
       }),
     )
     await delay(300)
+    // Not a comparison: what makes the case what it says it is.
+    assert.deepEqual(statuses, [200, 200], log())
+    assert.ok(waited > 10_000, `the second client waited ${waited} ms`)
     seen['a client waiting 11 s for room, then answered at once'] = {
       statuses,
       warnings: warnings(log()),
@@ -203,11 +218,14 @@ export async function serverProcesses(t: TestContext, entry: string) {
       host: '127.0.0.1',
       outputTransport: 'streamableHttp',
       stateful: true,
-      mcpServers: { slow: slowStart(10_500) },
+      mcpServers: { slow: { ...slowStart(10_500), path: '/slow' } },
     }))
+    const asked = Date.now()
     const response = await post(`http://127.0.0.1:${port}/slow`, initialize())
     await response.text()
     await delay(300)
+    assert.equal(response.status, 200, log())
+    assert.ok(Date.now() - asked > 10_000, 'the server took its 10.5 s')
     seen['a server that takes 10.5 s to answer initialize'] = {
       status: response.status,
       warnings: warnings(log()),

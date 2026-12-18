@@ -126,7 +126,9 @@ jobs:
     outputs:
       source: ${{ steps.files.outputs.source }}
     steps:
-      - name: Does it touch src/ or package*.json
+      # The side-by-side comparisons themselves count too: a check added
+      # there has to be seen to run against the releases it compares.
+      - name: Does it touch src/, package*.json or the side-by-side checks
         id: files
         env:
           GH_TOKEN: ${{ github.token }}
@@ -139,12 +141,12 @@ jobs:
           fi
           gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
             --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/files.txt"
-          if grep -Eq '^(src/|package[^/]*\.json$)' "$RUNNER_TEMP/files.txt"; then
+          if grep -Eq '^(src/|package[^/]*\.json$|tests/crossVersion|tests/helpers/process-upgrade\.ts$|tests/helpers/counted-peer\.mjs$)' "$RUNNER_TEMP/files.txt"; then
             source=true
           else
             source=false
           fi
-          echo "Touches src/ or package*.json: $source"
+          echo "Touches src/, package*.json or the side-by-side checks: $source"
           echo "source=$source" >> "$GITHUB_OUTPUT"
 
   # Ten seconds, and it found nine real defects the suite never did — the three

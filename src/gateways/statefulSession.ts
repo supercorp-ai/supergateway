@@ -10,6 +10,7 @@ import { SessionLivenessProbe } from '../lib/sessionLivenessProbe.js'
 import { drained } from '../lib/outputBackpressure.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import { failPendingCalls } from '../lib/failPendingCalls.js'
+import { slowInitializeWarning } from '../lib/slowInitialize.js'
 
 /**
  * One session: its SDK server and transport, its child, the calls the child
@@ -93,19 +94,25 @@ export class StatefulSession {
     private readonly responses: Set<express.Response>,
     peer: StartPeer,
   ) {
-    this.link = new ChildLink(peer, {
-      failure: (_kind, err) => this.fail(err),
-      exit: (code, signal) => {
-        logger.error(`Child exited: code=${code}, signal=${signal}`)
-        // HTTP EOF alone does not settle an SDK request. Use the same
-        // idempotent error delivery as spawn/stdin failure before closing.
-        this.fail()
+    this.link = new ChildLink(
+      peer,
+      {
+        failure: (_kind, err) => this.fail(err),
+        exit: (code, signal) => {
+          logger.error(`Child exited: code=${code}, signal=${signal}`)
+          // HTTP EOF alone does not settle an SDK request. Use the same
+          // idempotent error delivery as spawn/stdin failure before closing.
+          this.fail()
+        },
+        message: (jsonMsg, line) => this.fromChild(jsonMsg, line),
+        nonJson: (line) => logger.error(`Child non-JSON: ${line}`),
+        stderr: (text) => logger.error(`Child stderr: ${text}`),
+        output: () => drained(this.responses),
       },
-      message: (jsonMsg, line) => this.fromChild(jsonMsg, line),
-      nonJson: (line) => logger.error(`Child non-JSON: ${line}`),
-      stderr: (text) => logger.error(`Child stderr: ${text}`),
-      output: () => drained(this.responses),
-    })
+      {
+        slowInitialize: (ms) => logger.error(slowInitializeWarning(ms)),
+      },
+    )
 
     transport.onmessage = (msg: JSONRPCMessage) => this.fromClient(msg)
 

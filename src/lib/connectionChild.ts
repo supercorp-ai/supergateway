@@ -8,6 +8,7 @@ import {
   type StartPeer,
 } from './childHandoff.js'
 import { ChildInitialization } from './childInitialization.js'
+import { slowInitializeWarning } from './slowInitialize.js'
 
 /**
  * The child of one SSE or WebSocket connection, which since 4.1.0 has its own:
@@ -50,7 +51,9 @@ export class ConnectionChild {
         owner.message(message, line)
       },
     }
-    this.link = new ChildLink(start, this.owner)
+    this.link = new ChildLink(start, this.owner, {
+      slowInitialize: (ms) => logger.error(slowInitializeWarning(ms)),
+    })
   }
 
   /**

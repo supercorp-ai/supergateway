@@ -1,4 +1,3 @@
-import { slowInitializeWarning } from '../lib/slowInitialize.js'
 import { ChildLink, type StartPeer } from '../lib/childHandoff.js'
 import { StatelessInitialization } from '../lib/statelessInitialization.js'
 import { type ServerSource, startServer } from '../lib/serverSource.js'
@@ -90,25 +89,19 @@ export class StatelessRequest {
       this.finish()
     })
 
-    this.link = new ChildLink(
-      peer,
-      {
-        failure: (_kind, err) => this.fail(err),
-        exit: (code, signal) => {
-          logger.error(`Child exited: code=${code}, signal=${signal}`)
-          // HTTP EOF alone does not settle an SDK request. Use the same
-          // idempotent error delivery as spawn/stdin failure before closing.
-          this.fail()
-        },
-        message: (jsonMsg, line) => this.fromChild(jsonMsg, line),
-        nonJson: (line) => logger.error(`Child non-JSON: ${line}`),
-        stderr: (text) => logger.error(`Child stderr: ${text}`),
-        output: () => drained([res]),
+    this.link = new ChildLink(peer, {
+      failure: (_kind, err) => this.fail(err),
+      exit: (code, signal) => {
+        logger.error(`Child exited: code=${code}, signal=${signal}`)
+        // HTTP EOF alone does not settle an SDK request. Use the same
+        // idempotent error delivery as spawn/stdin failure before closing.
+        this.fail()
       },
-      {
-        slowInitialize: (ms) => logger.error(slowInitializeWarning(ms)),
-      },
-    )
+      message: (jsonMsg, line) => this.fromChild(jsonMsg, line),
+      nonJson: (line) => logger.error(`Child non-JSON: ${line}`),
+      stderr: (text) => logger.error(`Child stderr: ${text}`),
+      output: () => drained([res]),
+    })
 
     this.initialization = new StatelessInitialization(
       (message) => this.link.write(message),

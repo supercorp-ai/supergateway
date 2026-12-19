@@ -1,11 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { startSupergateway, type Logger } from 'supergateway'
-import { ChildLink, type ChildOwner } from '../src/lib/childHandoff.js'
 import {
   SLOW_INITIALIZE_MS,
+  initializeWatch,
   slowInitializeWarning,
 } from '../src/lib/slowInitialize.js'
 import { initialize } from './helpers/gateway-process.js'
@@ -14,52 +16,22 @@ import { initialize } from './helpers/gateway-process.js'
 // client that gives up on it (Gemini) tells its user only that it "had trouble
 // connecting".
 
-const handshake = (id: string | number = 1) =>
-  initialize(id) as unknown as JSONRPCMessage
+const handshake = (id: string | number = 1) => initialize(id)
 const answer = (id: string | number = 1) => ({
   jsonrpc: '2.0',
   id,
   result: { protocolVersion: '2024-11-05', capabilities: {}, serverInfo: {} },
 })
 
-// A link over a fake server: `say` is the server's output, `clock` the time.
-const linked = (watch: boolean) => {
-  let deliver!: ChildOwner
-  const written: JSONRPCMessage[] = []
+// One process's watch, on a clock the test moves.
+const watched = (watching = true) => {
   const slow: number[] = []
-  const seen: unknown[] = []
   let clock = 1_000_000
-  const owner = {
-    message: (message: unknown) => seen.push(message),
-    nonJson: () => {},
-    stderr: () => {},
-    failure: () => {},
-    exit: () => {},
-    output: () => undefined,
-  }
-  const link = new ChildLink(
-    (o) => {
-      deliver = o
-      return {
-        write: (message) => written.push(message),
-        end: () => {},
-        stop: async () => {},
-        gone: false,
-      }
-    },
-    owner,
-    watch
-      ? { slowInitialize: (ms) => slow.push(ms), now: () => clock }
-      : { now: () => clock },
+  const watch = initializeWatch(
+    watching ? (ms) => slow.push(ms) : undefined,
+    () => clock,
   )
-  return {
-    link,
-    written,
-    slow,
-    seen,
-    say: (message: object) => deliver.message(message, JSON.stringify(message)),
-    pass: (ms: number) => (clock += ms),
-  }
+  return { watch, slow, pass: (ms: number) => (clock += ms) }
 }
 
 test('the warning gives the time in seconds and where to read about it', () => {
@@ -77,61 +49,91 @@ test('the warning gives the time in seconds and where to read about it', () => {
 })
 
 test('an initialize answered after more than 10 s is reported once, with how long it took', () => {
-  const { link, slow, seen, say, pass } = linked(true)
-  link.write(handshake())
+  const { watch, slow, pass } = watched()
+  watch.asked(handshake())
   pass(SLOW_INITIALIZE_MS + 1)
-  say(answer())
+  watch.answered(answer())
   assert.deepEqual(slow, [SLOW_INITIALIZE_MS + 1])
-  assert.equal(link.answered, true)
-  // A repeated answer to the same id is passed on, and not reported again.
+  // Answered again, or asked again: once is all.
   pass(SLOW_INITIALIZE_MS)
-  say(answer())
+  watch.answered(answer())
+  watch.asked(handshake(2))
+  pass(SLOW_INITIALIZE_MS * 2)
+  watch.answered(answer(2))
   assert.deepEqual(slow, [SLOW_INITIALIZE_MS + 1])
-  assert.equal(seen.length, 2)
 })
 
 test('an initialize answered within 10 s is not reported', () => {
-  const { link, slow, say, pass } = linked(true)
-  link.write(handshake())
+  const { watch, slow, pass } = watched()
+  watch.asked(handshake())
   pass(SLOW_INITIALIZE_MS)
-  say(answer())
+  watch.answered(answer())
   assert.deepEqual(slow, [])
-  assert.equal(link.answered, true)
 })
 
-test('only the answer to the initialize counts, timed from the first initialize written', () => {
-  const { link, slow, written, say, pass } = linked(true)
-  // A ping first is not the handshake, and starts no clock.
-  link.write({ jsonrpc: '2.0', id: 'p', method: 'ping' })
+test('only the answer to the first initialize written counts, timed from its writing', () => {
+  const { watch, slow, pass } = watched()
+  // Nothing asked yet: what the process says starts nothing.
+  watch.answered(answer(7))
+  // A request that is not initialize starts no clock.
+  watch.asked({ jsonrpc: '2.0', id: 'p', method: 'ping' })
   pass(SLOW_INITIALIZE_MS * 3)
-  link.write(handshake(7))
+  watch.asked(handshake(7))
   pass(SLOW_INITIALIZE_MS / 2)
-  // A second initialize is passed on, but the first is the one answered.
-  link.write(handshake(8))
-  say(answer('p'))
-  assert.equal(link.answered, false)
+  // A second initialize is not timed: the first is.
+  watch.asked(handshake(8))
   pass(SLOW_INITIALIZE_MS / 2 + 5)
-  say(answer(8))
-  assert.equal(link.answered, false)
+  // Other answers, the server's own requests, and lines that are not
+  // objects are not the answer.
+  watch.answered(answer('p'))
+  watch.answered(answer(8))
+  watch.answered({ jsonrpc: '2.0', id: 7, method: 'roots/list' })
+  watch.answered(7)
+  watch.answered('7')
+  watch.answered(null)
   assert.deepEqual(slow, [])
-  say(answer(7))
-  assert.equal(link.answered, true)
+  watch.answered(answer(7))
   assert.deepEqual(slow, [SLOW_INITIALIZE_MS + 5])
-  assert.equal(written.length, 3)
 })
 
-test('a link nobody watches still notes the answer, and reports nothing', () => {
-  const { link, slow, say, pass } = linked(false)
-  link.write(handshake())
+test('an error answer counts as the answer too', () => {
+  const { watch, slow, pass } = watched()
+  watch.asked(handshake('i'))
+  pass(SLOW_INITIALIZE_MS + 2)
+  watch.answered({
+    jsonrpc: '2.0',
+    id: 'i',
+    error: { code: -1, message: 'no' },
+  })
+  assert.deepEqual(slow, [SLOW_INITIALIZE_MS + 2])
+})
+
+test('a watch with no one to tell does nothing', () => {
+  const { watch, slow, pass } = watched(false)
+  watch.asked(handshake())
   pass(SLOW_INITIALIZE_MS * 2)
-  say(answer())
-  assert.equal(link.answered, true)
+  watch.answered(answer())
   assert.deepEqual(slow, [])
 })
 
-// End to end: each transport's child link reports to the gateway's log. The
-// server takes 1.5 s; once the initialize is on its way, the clock is moved 11 s
-// on, as if the server had taken that long.
+test('the clock is Date.now unless one is given', (t) => {
+  const realNow = Date.now
+  let clock = 5_000
+  Date.now = () => clock
+  t.after(() => {
+    Date.now = realNow
+  })
+  const slow: number[] = []
+  const watch = initializeWatch((ms) => slow.push(ms))
+  watch.asked(handshake())
+  clock += SLOW_INITIALIZE_MS + 3
+  watch.answered(answer())
+  assert.deepEqual(slow, [SLOW_INITIALIZE_MS + 3])
+})
+
+// End to end: each way a server process is started reports to the gateway's
+// log. The server takes 1.5 s; once the initialize is on its way, the clock is
+// moved 11 s on, as if the server had taken that long.
 const slowStart = `"${process.execPath}" tests/helpers/slow-start-peer.mjs 1500`
 const local = { port: 0, host: '127.0.0.1' }
 
@@ -243,5 +245,227 @@ test('a server that answers initialize quickly logs no warning', async (t) => {
   assert.ok(
     !lines.some((l) => /to answer initialize/.test(l)),
     JSON.stringify(lines),
+  )
+})
+
+// Only the server's own time counts. A plain server admits its client before
+// any message reaches it, so a client waiting for room under maxProcesses,
+// while the clock moves on 11 s, is answered at once by a server that is not
+// slow: nothing is logged about it.
+test('a client that waits for room is not taken for a slow server', async (t) => {
+  const skew = skewedClock(t)
+  const { lines, logger } = recording()
+  const starts = join(mkdtempSync(join(tmpdir(), 'slow-init-')), 'starts')
+  const gateway = await startSupergateway(
+    {
+      ...local,
+      config: {
+        mcpServers: {
+          one: {
+            command: process.execPath,
+            args: ['tests/helpers/counted-peer.mjs', starts, 'one'],
+            outputTransport: 'streamableHttp',
+            maxProcesses: 1,
+          },
+        },
+      },
+    },
+    { logger },
+  )
+  t.after(() => gateway.close())
+  const url = gateway.servers[0].url!
+  const held = post(url, {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'hold', arguments: { ms: 1500 } },
+  })
+  await delay(300)
+  const waiting = post(url, initialize(2))
+  await delay(300)
+  skew()
+  for (const answer of [held, waiting]) {
+    const response = await answer
+    assert.equal(response.status, 200)
+    await response.text()
+  }
+  await delay(200)
+  assert.ok(
+    !lines.some((l) => /to answer initialize/.test(l)),
+    JSON.stringify(lines),
+  )
+})
+
+// A process from a pool (any process setting) is timed the same way.
+test('a pooled server process logs a slow initialize', async (t) => {
+  const skew = skewedClock(t)
+  const { lines, logger } = recording()
+  const gateway = await startSupergateway(
+    {
+      ...local,
+      config: {
+        mcpServers: {
+          slow: {
+            command: process.execPath,
+            args: ['tests/helpers/slow-start-peer.mjs', '1500'],
+            outputTransport: 'streamableHttp',
+            stateful: true,
+            maxProcesses: 2,
+          },
+        },
+      },
+    },
+    { logger },
+  )
+  t.after(() => gateway.close())
+  const answered = post(gateway.servers[0].url!, initialize())
+  await delay(500)
+  skew()
+  const response = await answered
+  assert.equal(response.status, 200)
+  await response.text()
+  await until(
+    () => lines.some((l) => /took 1\d\.\d s to answer initialize/.test(l)),
+    `a slow-initialize warning in ${JSON.stringify(lines)}`,
+  )
+})
+
+// A spare is timed from its client's initialize, not from when it started:
+// one that waited long and answers at once is not slow.
+test('a spare that waited a long time for its client is not taken for a slow server', async (t) => {
+  const skew = skewedClock(t)
+  const { lines, logger } = recording()
+  const starts = join(mkdtempSync(join(tmpdir(), 'slow-init-')), 'starts')
+  const gateway = await startSupergateway(
+    {
+      ...local,
+      config: {
+        mcpServers: {
+          spare: {
+            command: process.execPath,
+            args: ['tests/helpers/counted-peer.mjs', starts, 'spare'],
+            outputTransport: 'streamableHttp',
+            stateful: true,
+            minProcesses: 1,
+          },
+        },
+      },
+    },
+    { logger },
+  )
+  t.after(() => gateway.close())
+  await until(
+    () => gateway.status().servers[0].processes.running === 1,
+    'the spare runs',
+  )
+  skew()
+  const response = await post(gateway.servers[0].url!, initialize())
+  assert.equal(response.status, 200)
+  await response.text()
+  await delay(200)
+  assert.ok(
+    !lines.some((l) => /to answer initialize/.test(l)),
+    JSON.stringify(lines),
+  )
+})
+
+// A combined server's member waits for its own room after the client's
+// initialize: that wait is not the member starting.
+test("a combined server's client waiting for its member's room is not taken for a slow server", async (t) => {
+  const skew = skewedClock(t)
+  const { lines, logger } = recording()
+  const starts = join(mkdtempSync(join(tmpdir(), 'slow-init-')), 'starts')
+  const member = (name: string) => ({
+    command: process.execPath,
+    args: ['tests/helpers/counted-peer.mjs', starts, name],
+  })
+  const gateway = await startSupergateway(
+    {
+      ...local,
+      config: {
+        mcpServers: {
+          both: {
+            outputTransport: 'streamableHttp',
+            stateful: true,
+            mcpServers: {
+              one: { ...member('one'), maxProcesses: 1 },
+              two: { ...member('two'), toolPrefix: 'two_' },
+            },
+          },
+        },
+      },
+    },
+    { logger },
+  )
+  t.after(() => gateway.close())
+  const url = gateway.servers[0].url!
+  const first = await post(url, initialize(1))
+  assert.equal(first.status, 200)
+  await first.text()
+  const waiting = post(url, initialize(2))
+  await delay(300)
+  skew()
+  const closed = await fetch(url, {
+    method: 'DELETE',
+    headers: { 'mcp-session-id': first.headers.get('mcp-session-id')! },
+  })
+  assert.equal(closed.status, 200)
+  const second = await waiting
+  assert.equal(second.status, 200)
+  await second.text()
+  await delay(200)
+  assert.ok(
+    !lines.some((l) => /to answer initialize/.test(l)),
+    JSON.stringify(lines),
+  )
+})
+
+// A remote server is no process of the gateway's: however long it takes,
+// there is nothing to install or pin, and only the gateway that started the
+// slow process says so.
+test('a slow remote server is not taken for a slow server process', async (t) => {
+  const skew = skewedClock(t)
+  const far = recording()
+  const near = recording()
+  const farGateway = await startSupergateway(
+    {
+      stdio: slowStart,
+      outputTransport: 'streamableHttp',
+      stateful: true,
+      ...local,
+    },
+    { logger: far.logger },
+  )
+  t.after(() => farGateway.close())
+  const gateway = await startSupergateway(
+    {
+      ...local,
+      config: {
+        mcpServers: {
+          remote: {
+            url: farGateway.servers[0].url!,
+            type: 'streamableHttp',
+            outputTransport: 'streamableHttp',
+            stateful: true,
+          },
+        },
+      },
+    },
+    { logger: near.logger },
+  )
+  t.after(() => gateway.close())
+  const answered = post(gateway.servers[0].url!, initialize())
+  await delay(500)
+  skew()
+  const response = await answered
+  assert.equal(response.status, 200)
+  await response.text()
+  await until(
+    () => far.lines.some((l) => /to answer initialize/.test(l)),
+    'the far gateway names its slow process',
+  )
+  assert.ok(
+    !near.lines.some((l) => /to answer initialize/.test(l)),
+    JSON.stringify(near.lines),
   )
 })

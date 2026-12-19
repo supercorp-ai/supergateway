@@ -932,6 +932,24 @@ for (const version of older) {
     )
 }
 
+// A config file's server processes, as an operator sees them: what starts
+// before any client, what is refused, and what is logged while serving.
+// Process settings came with 4.5.0, so only it and later releases have them.
+if (chosen('4.5.0'))
+  test(
+    "a config file's server processes are what they were in 4.5.0",
+    { ...options, skip },
+    async (t) => {
+      const { serverProcesses } = await import('./helpers/process-upgrade.js')
+      compare(
+        'server processes',
+        '4.5.0',
+        await serverProcesses(t, entryOf('4.5.0')),
+        await serverProcesses(t, candidate),
+      )
+    },
+  )
+
 // Freeze the last baseline before the gateway interpreted a client app's
 // OAuth settings. Run only in its existing side-by-side job.
 if (chosen('4.4.0')) {

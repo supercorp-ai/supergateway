@@ -1,3 +1,4 @@
+import { slowInitializeWarning } from './slowInitialize.js'
 import {
   LATEST_PROTOCOL_VERSION,
   type JSONRPCMessage,
@@ -100,6 +101,7 @@ export class ProcessSupply {
           children,
           processes,
           idleOwner(() => server, logger),
+          (ms) => logger.error(slowInitializeWarning(ms)),
         )
         return server
       },

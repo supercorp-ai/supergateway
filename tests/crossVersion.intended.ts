@@ -110,14 +110,11 @@ export const intended: Record<
         },
         why: '#505: minProcesses set on an unshared server keeps spare processes ready, each for one client. It was refused, so no working file changes.',
       },
-      'a server that takes 10.5 s to answer initialize': {
-        was: { status: 200, warnings: [] },
-        now: {
-          status: 200,
-          warnings: [
-            'WARNING: The MCP server took <n> s to answer initialize. Some clients give up sooner: Gemini, for one, drops a custom app whose server takes more than about <n> s, and says only that it had trouble connecting. A server started with npx may have been downloading it: install it, or pin its version. See https://github.com/supercorp-ai/supergateway/blob/main/docs/faq.md#a-client-says-it-had-trouble-connecting-or-gives-up-on-initialize',
-          ],
-        },
+      'a server that takes 10.5 s to answer initialize: its warning': {
+        was: [],
+        now: [
+          '[supergateway] WARNING: The MCP server took <n> s to answer initialize. Some clients give up sooner: Gemini, for one, drops a custom app whose server takes more than about <n> s, and says only that it had trouble connecting. A server started with npx may have been downloading it: install it, or pin its version. See https://github.com/supercorp-ai/supergateway/blob/main/docs/faq.md#a-client-says-it-had-trouble-connecting-or-gives-up-on-initialize',
+        ],
         why: '#504: a server process that takes over 10 s to answer initialize is named in the log, with the usual fix. Logs only.',
       },
     },

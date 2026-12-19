@@ -116,6 +116,11 @@ export function matrix(): MatrixCase[] {
 // What names a run, not a version: ports, paths, process ids, durations.
 export const scrubLog = (line: string, dir: string) =>
   line
+    // Where in the file a refusal points, before ports are read.
+    .replace(/\bconfig:\d+:\d+/g, 'config:<at>')
+    .replace(/\b127\.0\.0\.1\b/g, '<loopback>')
+    // The test servers report their process id as their version.
+    .replace(/"version":"\d+"/g, '"version":"<pid>"')
     .split(dir)
     .join('<dir>')
     .split(process.execPath)

@@ -279,10 +279,16 @@ export async function serverProcesses(t: TestContext, entry: string) {
     await delay(300)
     assert.equal(response.status, 200, log())
     assert.ok(Date.now() - asked > 10_000, 'the server took its 10.5 s')
+    // The slow-start warning (#504) has a key of its own, so the rest of the
+    // log is compared as it is.
+    const lines = logged(log())
+    const slow = (line: string) => /to answer initialize/.test(line)
     seen['a server that takes 10.5 s to answer initialize'] = {
       status: response.status,
-      log: logged(log()),
+      log: lines.filter((line) => !slow(line)),
     }
+    seen['a server that takes 10.5 s to answer initialize: its warning'] =
+      lines.filter(slow)
   }
   return seen
 }

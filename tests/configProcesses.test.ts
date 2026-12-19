@@ -397,7 +397,7 @@ test('a top-level setting must apply to some server', () => {
   assert.equal(members[0].processes?.minProcesses, 1)
   assert.equal(members[1].processes?.minProcesses, undefined)
   // An entry's minProcesses that none of its members can keep is refused,
-  // as it was; the reason now names spares too.
+  // as it was, in the same words.
   assert.match(
     errorOf({
       a: {
@@ -406,7 +406,7 @@ test('a top-level setting must apply to some server', () => {
         mcpServers: { one: local, two: local },
       },
     }),
-    /^mcpServers\.a\.minProcesses: .*none can be kept ready\. Use "sequential" or "all", or set minProcesses on the server itself for spare processes/,
+    /^mcpServers\.a\.minProcesses: .*none can be kept ready\. Use "sequential" or "all"$/,
   )
   // Set by an entry, a combined server takes it as its own default.
   configOf({

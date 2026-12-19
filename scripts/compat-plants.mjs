@@ -63,6 +63,44 @@ const plants = [
 const only = process.argv[2] ?? ''
 const chosen = plants.filter((plant) => plant.name.includes(only))
 assert.ok(chosen.length > 0, `No plant matches ${only}`)
+// The comparison each plant is judged by, run on this build as it is.
+function comparison(pattern) {
+  return spawnSync(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      '--test',
+      '--test-concurrency=1',
+      `--test-name-pattern=${pattern}`,
+      'tests/crossVersion.test.ts',
+    ],
+    {
+      encoding: 'utf8',
+      maxBuffer: 256 * 1024 * 1024,
+      env: {
+        ...process.env,
+        SUPERGATEWAY_BASELINES: '.baselines',
+        SUPERGATEWAY_RELEASE: release,
+      },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    },
+  )
+}
+
+// First, unplanted, every comparison the plants use must pass: one that
+// fails anyway would count every plant as caught.
+const patterns = [...new Set(chosen.map((plant) => plant.caught.source))]
+const control = comparison(patterns.join('|'))
+if (control.status !== 0) {
+  console.log(control.stdout.slice(-6000))
+  console.error(
+    'NOT JUDGED: the comparisons fail without any plant, so no plant can be judged',
+  )
+  process.exit(1)
+}
+console.log('Control: the comparisons pass on this build as it is.')
+
 const problems = []
 for (const plant of chosen) {
   const original = readFileSync(plant.file, 'utf8')
@@ -77,27 +115,7 @@ for (const plant of chosen) {
   writeFileSync(plant.file, original.replace(plant.find, plant.replace))
   try {
     execFileSync('npm', ['run', 'build'], { stdio: 'inherit' })
-    const { status, stdout } = spawnSync(
-      process.execPath,
-      [
-        '--import',
-        'tsx',
-        '--test',
-        '--test-concurrency=1',
-        `--test-name-pattern=${plant.caught.source}`,
-        'tests/crossVersion.test.ts',
-      ],
-      {
-        encoding: 'utf8',
-        maxBuffer: 256 * 1024 * 1024,
-        env: {
-          ...process.env,
-          SUPERGATEWAY_BASELINES: '.baselines',
-          SUPERGATEWAY_RELEASE: release,
-        },
-        stdio: ['ignore', 'pipe', 'inherit'],
-      },
-    )
+    const { status, stdout } = comparison(plant.caught.source)
     const differs = stdout.includes(`differs from ${release}`)
     const ran = /# tests [1-9]/.test(stdout) || /ℹ tests [1-9]/.test(stdout)
     if (status !== 0 && differs)

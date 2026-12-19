@@ -2,7 +2,11 @@ import type { CorsOptions } from 'cors'
 import type { Express, NextFunction, Request, Response } from 'express'
 import type { Logger } from '../types.js'
 import { escapeSseJsonSeparators } from './escapeSseJsonSeparators.js'
-import { setResponseHeaders } from './headers.js'
+import {
+  isCredentialLike,
+  setResponseHeaders,
+  withholdUntilAdmitted,
+} from './headers.js'
 import { jsonBodyErrors } from './jsonBodyErrors.js'
 import {
   type JwtGuard,
@@ -51,6 +55,12 @@ export function streamableHttpApp(
   },
 ): Express {
   const app = express()
+  // With keys or tokens, an answer to a request that has not passed the
+  // check (a refusal, a preflight, a health check) goes without the
+  // configured headers that may hold a credential; the others it has.
+  const guarded = apiKeys.length > 0 || guard !== undefined
+  const withheld = guarded ? Object.keys(headers).filter(isCredentialLike) : []
+  const admit = new WeakMap<Response, () => void>()
   // First: a page reaching this machine by DNS rebinding gets nothing.
   app.use(
     refuseRebinding({ cors: corsOrigin, apiKeys, jwt: guard?.jwt, logger }),
@@ -61,6 +71,7 @@ export function streamableHttpApp(
     // --header applies to every response, as it does in SSE mode. It used to
     // reach only the health endpoint.
     setResponseHeaders(res, headers)
+    if (withheld.length) admit.set(res, withholdUntilAdmitted(res, withheld))
     next()
   })
   // Same ceiling the SDK applies to SSE messages; express defaults to 100 kB.
@@ -78,7 +89,6 @@ export function streamableHttpApp(
   // tokens, not until the request has presented one: an unauthenticated
   // caller must not make the gateway read and parse up to 4 MB, and gets
   // 401, not 400 or 413.
-  const guarded = apiKeys.length > 0 || guard !== undefined
   if (!guarded) app.use(parseJson)
 
   if (corsOrigin)
@@ -88,7 +98,13 @@ export function streamableHttpApp(
 
   // After CORS and the health endpoints, which stay open; before POST, GET
   // and DELETE on the path, modern 2026-07-28 requests included.
-  app.use(requireAuth(apiKeys, guard, logger))
+  const check = requireAuth(apiKeys, guard, logger)
+  app.use((req, res, next) =>
+    check(req, res, (err?: unknown) => {
+      admit.get(res)?.()
+      next(err)
+    }),
+  )
   if (guard) app.use(endAtExpiry(logger))
   if (guarded) app.use(parseJson)
   return app

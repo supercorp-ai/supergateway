@@ -1,3 +1,4 @@
+import { slowInitializeWarning } from './slowInitialize.js'
 import type { Logger } from '../types.js'
 import { processPeer, type StartPeer } from './childHandoff.js'
 import {
@@ -139,5 +140,6 @@ function serverPeer(
     child,
     children.own(child),
     source.processes?.processStartTimeout,
+    (ms) => logger.error(slowInitializeWarning(ms)),
   )
 }

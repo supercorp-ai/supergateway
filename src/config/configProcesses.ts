@@ -42,17 +42,24 @@ interface Served {
   stateful: boolean
 }
 
-// Why a setting can't apply to a process holder, given what applies so far.
+// Why a setting can't apply to a process holder, given what applies so far
+// and whether the holder set it itself.
 function processReason(
   key: keyof ProcessOptions,
   holder: Holder,
   applied: ProcessOptions,
+  own: boolean,
 ): string | undefined {
   if (!holder.local)
     return 'it reaches a remote server, so there is no server process to manage'
   const sharing = applied.processSharing ?? 'none'
   switch (key) {
     case 'minProcesses':
+      // Unshared processes kept ready are spares (#505), which a server
+      // asks for itself: an inherited minProcesses passes it by, as it did
+      // before spares.
+      if (!own && sharing === 'none')
+        return 'with "processSharing": "none" every client starts its own process, so none can be kept ready. Use "sequential" or "all", or set minProcesses on the server itself for spare processes'
       if (
         applied.maxProcesses !== undefined &&
         applied.minProcesses! > applied.maxProcesses
@@ -100,7 +107,7 @@ function resolveHolder(holder: Holder, top: ProcessOptions) {
     const value = own ?? fromEntry ?? top[key]
     if (value === undefined) return
     Object.assign(applied, { [key]: value })
-    const reason = processReason(key, holder, applied)
+    const reason = processReason(key, holder, applied, own !== undefined)
     if (reason !== undefined) delete applied[key]
     if (own !== undefined) {
       if (reason !== undefined) errors.push({ key, reason })

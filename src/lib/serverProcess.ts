@@ -10,6 +10,7 @@ import { spawnCommand, type ChildCommand } from './childCommand.js'
 import type { OwnedChildProcesses } from './ownedChildProcesses.js'
 import type { PoolProcess } from './processPool.js'
 import { parseMessage } from './exactNumbers.js'
+import { initializeWatch } from './slowInitialize.js'
 
 /**
  * A server process that can outlive one client: what it says goes to its
@@ -22,6 +23,7 @@ export class ServerProcess implements PoolProcess {
   private readonly stopIt: () => Promise<void>
   private readonly exits: (() => void)[] = []
   private readonly starting
+  private readonly initializing
   owner: ChildOwner
 
   constructor(
@@ -29,8 +31,11 @@ export class ServerProcess implements PoolProcess {
     children: OwnedChildProcesses,
     processes: ProcessOptions,
     owner: ChildOwner,
+    /** Told how long it took to answer initialize, if too long. */
+    slow?: (ms: number) => void,
   ) {
     this.owner = owner
+    this.initializing = initializeWatch(slow)
     const child = spawnCommand(spawn, command, children.spawnOptions)
     this.child = child
     this.stopIt = children.own(child)
@@ -64,6 +69,7 @@ export class ServerProcess implements PoolProcess {
           this.owner.nonJson(line)
           return
         }
+        this.initializing.answered(message)
         this.owner.message(message, line)
       })
       holdOutput(child.stdout, this.owner.output())
@@ -85,6 +91,7 @@ export class ServerProcess implements PoolProcess {
   /** A message of either protocol era, written as one line. */
   write(message: object): Promise<void> {
     this.starting.asked(message)
+    this.initializing.asked(message)
     return new Promise((resolve, reject) => {
       this.child.stdin.write(JSON.stringify(message) + '\n', (error) =>
         error ? reject(error) : resolve(),

@@ -4,6 +4,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { LineSplitter } from './lineSplitter.js'
 import { holdOutput } from './outputBackpressure.js'
 import { parseMessage } from './exactNumbers.js'
+import { initializeWatch } from './slowInitialize.js'
 
 /** Where one child's output goes. A handoff moves a child to a new owner. */
 export interface ChildOwner {
@@ -44,8 +45,11 @@ export const processPeer =
     child: ChildProcessWithoutNullStreams,
     stop: () => Promise<void>,
     startTimeoutMs?: number,
+    /** Told how long the process took to answer initialize, if too long. */
+    slow?: (ms: number) => void,
   ): StartPeer =>
   (owner) => {
+    const initializing = initializeWatch(slow)
     const starting = startWatch(startTimeoutMs, () => {
       owner.failure(
         'process',
@@ -65,7 +69,9 @@ export const processPeer =
         if (!line.trim()) return
         starting.answered()
         try {
-          owner.message(parseMessage(line), line)
+          const message = parseMessage(line)
+          initializing.answered(message)
+          owner.message(message, line)
         } catch {
           owner.nonJson(line)
         }
@@ -79,6 +85,7 @@ export const processPeer =
     return {
       write: (message) => {
         starting.asked(message)
+        initializing.asked(message)
         child.stdin.write(JSON.stringify(message) + '\n')
       },
       end: () => child.stdin.end(),

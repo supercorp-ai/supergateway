@@ -170,7 +170,8 @@ const FORBIDDEN = (message: string) =>
  *
  * Refused: a browser request on a loopback connection that is same-origin
  * (`Sec-Fetch-Site: same-origin`, or an `Origin` with the `Host`'s name or
- * `null`),
+ * `null`), or that comes from a page on another origin straight to the
+ * gateway (an `Origin`, and a `Host` naming the port it arrived on),
  * where `Host` is not a name of this machine nor `--baseUrl`'s, and `--cors`
  * does not allow its origin. A page legitimately served on that same name
  * through a tunnel or proxy here is allowed with `--baseUrl` or `--cors`.
@@ -198,7 +199,15 @@ export function rebindingRefusal(
   const sameOrigin =
     req.headers['sec-fetch-site'] === 'same-origin' ||
     (origin !== undefined && (opaque || hostnameOf(origin) === name))
-  if (!sameOrigin) return undefined
+  // A page on another origin is left to CORS, which the gateway answers only
+  // with --cors; a proxy or tunnel in front may answer it itself. But a
+  // browser that kept a preflight answer from the page's own server, from
+  // before its name pointed here, asks nothing and sends the request
+  // straight to this port. So one that talks straight to the gateway is
+  // checked like a same-origin page: without --cors it could never read an
+  // answer anyway.
+  const straight = origin !== undefined && atOwnPort(req)
+  if (!sameOrigin && !straight) return undefined
   if (baseUrl !== undefined && hostnameOf(baseUrl) === name) return undefined
   const atHost = [`http://${host}`, `https://${host}`]
   // `--cors` allows it by the page's origin at Host, or by "null" itself.

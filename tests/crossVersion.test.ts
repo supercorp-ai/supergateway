@@ -950,6 +950,44 @@ if (chosen('4.5.0'))
     },
   )
 
+// Config files from every combination that decides how process settings are
+// inherited: accepted or refused, what starts before any client, and the
+// startup log, on 4.5.0 and on this build.
+if (chosen('4.5.0'))
+  test(
+    'config files of every process-setting combination do what they did in 4.5.0',
+    { ...options, skip },
+    async (t) => {
+      const { configMatrix } = await import('./helpers/config-matrix.js')
+      const was = await configMatrix(t, entryOf('4.5.0'))
+      const now = await configMatrix(t, candidate)
+      // #505's one intended difference, by rule rather than one entry per
+      // file: 4.5.0 refused minProcesses set on an unshared server itself,
+      // and this build keeps spares for it. Such a file may now start, or
+      // stop at the next thing wrong in it. Only that refusal, only for a
+      // server's own setting (never a top-level or entry one), and only
+      // where it no longer refuses for that reason.
+      const spares = Object.keys(was).filter((name) => {
+        const before = (was[name] as { refused: string | false }).refused
+        const after = (now[name] as { refused: string | false }).refused
+        return (
+          /minProcesses \d at (holder|other)\b/.test(name) &&
+          typeof before === 'string' &&
+          /minProcesses: Does not apply here: with "processSharing": "none"/.test(
+            before,
+          ) &&
+          after !== before
+        )
+      })
+      assert.ok(spares.length > 0, 'no file had spares: the rule is unused')
+      for (const name of spares) {
+        delete was[name]
+        delete now[name]
+      }
+      compare('config matrix', '4.5.0', was, now)
+    },
+  )
+
 // Freeze the last baseline before the gateway interpreted a client app's
 // OAuth settings. Run only in its existing side-by-side job.
 if (chosen('4.4.0')) {

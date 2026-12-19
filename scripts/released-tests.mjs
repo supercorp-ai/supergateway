@@ -9,7 +9,14 @@
 // A failure that is not listed fails this script, and so does a listed test
 // that passes.
 //
+// With --source, a release's tests of how a config file is read run against
+// this build's source instead (see checkSource): they import src/config/
+// directly, so they never start a gateway, and no end-to-end test covers what
+// they promise. #505 rewrote a row of one of them and broke existing config
+// files; run unchanged, 4.5.0's would have failed.
+//
 // Usage: node scripts/released-tests.mjs [version] [part of a file name]
+//        node scripts/released-tests.mjs --source <version>
 // Without a version, every release in tests/crossVersion.baselines.json. With
 // part of a file name, only the test files whose name has it.
 // Needs the tag v<version> (it is fetched if absent) and the network, for the
@@ -26,6 +33,8 @@ import { join, resolve } from 'node:path'
 const baselines = JSON.parse(
   readFileSync('tests/crossVersion.baselines.json', 'utf8'),
 )
+const source = process.argv[2] === '--source'
+if (source) process.argv.splice(2, 1)
 const versions = process.argv[2]
   ? [process.argv[2]]
   : Object.keys(baselines).filter(
@@ -183,6 +192,91 @@ function check(version) {
   return problems.length
 }
 
+/**
+ * The release's config tests, unchanged, against this build's source. The
+ * release's tests/ directory is laid out at `.released-<version>/` in this
+ * checkout, so their `../src/...` imports reach this build's src/ and their
+ * `./helpers/...` imports the release's own helpers. Only files whose every
+ * import of src/ is under src/config/: other modules' internals change from
+ * release to release without anyone seeing it. Failures are judged as
+ * above, against tests/releasedTests.intended.json.
+ */
+function checkSource(version) {
+  assert.match(version, /^\d+\.\d+\.\d+$/, `Not a version: ${version}`)
+  const intended = everyIntended[version] ?? {}
+  const root = resolve(`.released-${version}`)
+  if (!existsSync(root)) {
+    mkdirSync(root, { recursive: true })
+    try {
+      git('rev-parse', '--verify', `v${version}^{commit}`)
+    } catch {
+      git('fetch', '--depth', '1', 'origin', 'tag', `v${version}`)
+    }
+    const archive = join(root, 'tests.tar')
+    git('archive', '--output', archive, `v${version}`, 'tests')
+    execFileSync('tar', ['-xf', archive, '-C', root, '--strip-components=1'])
+  }
+  const files = readdirSync(root)
+    .filter((name) => name.endsWith('.test.ts'))
+    .filter((name) => {
+      const text = readFileSync(join(root, name), 'utf8')
+      const imports = [...text.matchAll(/from '(\.\.\/src\/[^']+)'/g)].map(
+        (match) => match[1],
+      )
+      return (
+        imports.length > 0 &&
+        imports.every((path) => path.startsWith('../src/config/'))
+      )
+    })
+    .sort()
+  assert.ok(files.length > 0, `${version}: no config tests found`)
+  console.log(
+    `${version}: ${files.length} config test files against this build's source: ${files.join(', ')}`,
+  )
+  const { stdout, status } = spawnSync(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      '--test',
+      '--test-concurrency=1',
+      '--experimental-test-module-mocks',
+      `--test-reporter=${reporter}`,
+      '--test-reporter-destination=stdout',
+      ...files.map((name) => join(root, name)),
+    ],
+    {
+      encoding: 'utf8',
+      maxBuffer: 256 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'inherit'],
+    },
+  )
+  const results = stdout
+    .split('\n')
+    .filter((line) => line.startsWith('{'))
+    .map((line) => JSON.parse(line))
+  assert.ok(results.length > 0, `No test ran (exit ${status})`)
+  // Named as the release names them, by its own path.
+  const key = ({ file, name }) =>
+    `${file.replace(/^.*\.released-[^/\\]+[/\\]/, 'tests/')}: ${name}`
+  const failed = new Set(results.filter((test) => !test.passed).map(key))
+  const ran = new Set(results.map(key))
+  const problems = [
+    ...[...failed]
+      .filter((name) => !(name in intended))
+      .map((name) => `FAILS, and is not an intended change: ${name}`),
+    ...Object.keys(intended)
+      .filter((name) => ran.has(name) && !failed.has(name))
+      .map((name) => `PASSES, but is listed as an intended change: ${name}`),
+  ]
+  console.log(
+    `${results.length} tests ran: ${results.length - failed.size} pass, ${failed.size} fail.`,
+  )
+  for (const problem of problems) console.error(problem)
+  return problems.length
+}
+
 let failures = 0
-for (const version of versions) failures += check(version)
+for (const version of versions)
+  failures += source ? checkSource(version) : check(version)
 process.exit(failures ? 1 : 0)

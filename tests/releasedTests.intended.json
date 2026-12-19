@@ -85,5 +85,8 @@
     "tests/browserGuardE2e.test.ts: stateful Streamable HTTP: from another machine, the same request is served": "#461: as above.",
     "tests/browserGuardE2e.test.ts: WS: from another machine, the same request is served": "#461: as above.",
     "tests/browserGuardE2e.test.ts: WS without --cors: a page on another site is refused on loopback, served from another machine": "#461: as above."
+  },
+  "4.5.0": {
+    "tests/configProcesses.test.ts: keeping processes ready needs processes that are kept": "#505: minProcesses set on an unshared server itself keeps spare processes ready, each for one client; 4.5.0 refused it. A top-level or entry minProcesses still passes unshared servers by, and still refuses a file where it applies to none, as this test's other checks show."
   }
 }

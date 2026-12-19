@@ -5,3 +5,4 @@ dist
 .binary/
 .baselines/
 .package-manifests/
+.released-*/

@@ -141,7 +141,7 @@ jobs:
           fi
           gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
             --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/files.txt"
-          if grep -Eq '^(src/|package[^/]*\.json$|tests/crossVersion|tests/helpers/process-upgrade\.ts$|tests/helpers/counted-peer\.mjs$)' "$RUNNER_TEMP/files.txt"; then
+          if grep -Eq '^(src/|package[^/]*\.json$|tests/crossVersion|tests/helpers/process-upgrade\.ts$|tests/helpers/config-matrix\.ts$|tests/helpers/counted-peer\.mjs$|scripts/released-tests\.mjs$)' "$RUNNER_TEMP/files.txt"; then
             source=true
           else
             source=false
@@ -162,6 +162,36 @@ jobs:
   # Every rule here catches the same class of defect — an async call in a
   # synchronous context, with nothing holding the rejection — which on Node is
   # not an error but an immediate process exit.
+  # A test that existed before a change says what the gateway promised, and
+  # one the change makes fail is presumed right: #505 rewrote a row of an old
+  # config test to fit its new behaviour, and existing config files started
+  # extra processes (#506). A pull request that removes or rewrites an
+  # existing assertion says why under "## Old tests changed".
+  old-tests:
+    if: github.event_name == 'pull_request'
+    name: Old tests kept, or the change explained
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      # The description as it is now, not as the event carried it: edit it,
+      # then re-run this job.
+      - name: Assertions taken from existing tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          PR_BODY="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.body // ""')" \
+            node scripts/old-assertions.mjs "$BASE" "$HEAD"
+
   lint:
     name: Lint
     runs-on: ubuntu-latest
@@ -607,6 +637,14 @@ jobs:
         run: npm run test:versions
         env:
           SUPERGATEWAY_RELEASE: ${{ matrix.release }}
+      # The latest release's tests of how a config file is read, unchanged,
+      # against this build's source: they never start a gateway, so nothing
+      # above runs them, and #505 broke existing config files by rewriting a
+      # row of one. Move the release here when a new one ships.
+      - name: The latest release's config tests against this build's source
+        if: matrix.release == '4.5.0'
+        timeout-minutes: 5
+        run: node scripts/released-tests.mjs --source ${{ matrix.release }}
       - name: Stop the rest of the run (this job failed)
         if: failure()
         continue-on-error: true
@@ -1050,6 +1088,7 @@ jobs:
     if: always()
     needs:
       - changes
+      - old-tests
       - test
       - lint
       - supercov
@@ -1078,7 +1117,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             # versions only when the change touches src/ or package*.json.
             echo "$RESULTS" | jq -e '
-              ([.changes, .lint, .coverage, .["coverage-gate"]] | all(.result == "success"))
+              ([.changes, .["old-tests"], .lint, .coverage, .["coverage-gate"]] | all(.result == "success"))
               and (.changes.outputs.source == "false" or .versions.result == "success")
             ' > /dev/null
           else

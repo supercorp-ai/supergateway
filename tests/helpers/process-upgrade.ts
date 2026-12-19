@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { launchGateway, initialize, unusedPort } from './gateway-process.js'
+import { scrubLog } from './config-matrix.js'
 
 /**
  * What an operator sees of a config file's server processes, the same for a
@@ -33,11 +34,16 @@ const scrub = (line: string) =>
     // Where the config file is, and the line and column in it.
     .replace(/\S*config\.json:\d+:\d+: /, '<config>: ')
 
-const warnings = (text: string) =>
+// Every line the gateway logged, made comparable: the startup log, and what
+// it said while serving. A new line, or a changed one, is a difference to
+// explain, as a changed answer to a client is.
+const logged = (text: string) =>
   text
     .split('\n')
-    .filter((line) => /WARNING/.test(line))
-    .map(scrub)
+    .filter((line) => line.trim())
+    .map((line) =>
+      scrubLog(line, tmpdir()).replace(/process-upgrade-\w+/g, '<work>'),
+    )
 
 const startsOf = (file: string) =>
   existsSync(file)
@@ -219,7 +225,7 @@ export async function serverProcesses(t: TestContext, entry: string) {
     assert.ok(waited > 10_000, `the second client waited ${waited} ms`)
     seen["a combined server's client waiting for its member's room"] = {
       statuses,
-      warnings: warnings(log()),
+      log: logged(log()),
     }
   }
 
@@ -252,7 +258,7 @@ export async function serverProcesses(t: TestContext, entry: string) {
     assert.ok(Date.now() - asked > 10_000, 'the far server took its 10.5 s')
     seen['a remote server that takes 10.5 s to answer initialize'] = {
       status: response.status,
-      warnings: warnings(near.log()),
+      log: logged(near.log()),
     }
   }
 
@@ -273,10 +279,16 @@ export async function serverProcesses(t: TestContext, entry: string) {
     await delay(300)
     assert.equal(response.status, 200, log())
     assert.ok(Date.now() - asked > 10_000, 'the server took its 10.5 s')
+    // The slow-start warning (#504) has a key of its own, so the rest of the
+    // log is compared as it is.
+    const lines = logged(log())
+    const slow = (line: string) => /to answer initialize/.test(line)
     seen['a server that takes 10.5 s to answer initialize'] = {
       status: response.status,
-      warnings: warnings(log()),
+      log: lines.filter((line) => !slow(line)),
     }
+    seen['a server that takes 10.5 s to answer initialize: its warning'] =
+      lines.filter(slow)
   }
   return seen
 }

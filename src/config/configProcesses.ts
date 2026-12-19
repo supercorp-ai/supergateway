@@ -59,7 +59,7 @@ function processReason(
       // asks for itself: an inherited minProcesses passes it by, as it did
       // before spares.
       if (!own && sharing === 'none')
-        return 'with "processSharing": "none" every client starts its own process, so none can be kept ready. Use "sequential" or "all", or set minProcesses on the server itself for spare processes'
+        return 'with "processSharing": "none" every client starts its own process, so none can be kept ready. Use "sequential" or "all"'
       if (
         applied.maxProcesses !== undefined &&
         applied.minProcesses! > applied.maxProcesses

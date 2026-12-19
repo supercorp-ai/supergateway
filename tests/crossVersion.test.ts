@@ -950,6 +950,24 @@ if (chosen('4.5.0'))
     },
   )
 
+// Config files from every combination that decides how process settings are
+// inherited: accepted or refused, what starts before any client, and the
+// startup log, on 4.5.0 and on this build.
+if (chosen('4.5.0'))
+  test(
+    'config files of every process-setting combination do what they did in 4.5.0',
+    { ...options, skip },
+    async (t) => {
+      const { configMatrix } = await import('./helpers/config-matrix.js')
+      compare(
+        'config matrix',
+        '4.5.0',
+        await configMatrix(t, entryOf('4.5.0')),
+        await configMatrix(t, candidate),
+      )
+    },
+  )
+
 // Freeze the last baseline before the gateway interpreted a client app's
 // OAuth settings. Run only in its existing side-by-side job.
 if (chosen('4.4.0')) {

@@ -1,0 +1,52 @@
+name: Planted breaks
+
+# Breaks planted in this build, one at a time, which the side-by-side checks
+# with the latest release must each catch (scripts/compat-plants.mjs). A
+# comparison that can't fail looks exactly like one that passes: the first
+# process comparison in #506 matched because both sides answered 404.
+#
+# Runs when the checks or the code they plant in change, and by hand. Not a
+# required check: a plant that no longer applies is fixed in the plant, not
+# by holding up the change.
+on:
+  workflow_dispatch: {}
+  pull_request:
+    paths:
+      - 'scripts/compat-plants.mjs'
+      - 'tests/crossVersion*'
+      - 'tests/helpers/process-upgrade.ts'
+      - 'tests/helpers/config-matrix.ts'
+      - 'tests/helpers/counted-peer.mjs'
+      - 'src/config/configProcesses.ts'
+      - 'src/lib/slowInitialize.ts'
+      - 'src/lib/processPool.ts'
+      - 'src/lib/processSupply.ts'
+      - '.github/workflows/compat-plants.yaml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compat-plants-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  plants:
+    name: Each planted break is caught
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Build, and install the releases
+        run: npm run pretest:versions
+      - name: Plant each break, and expect the comparison to fail
+        timeout-minutes: 35
+        run: node scripts/compat-plants.mjs

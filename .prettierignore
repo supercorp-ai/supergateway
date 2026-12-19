@@ -11,3 +11,4 @@ npm-shrinkwrap.json
 charts/*/templates/**
 # Drafts for aqua-registry, kept in its own style
 docs/packaging/aqua/
+.released-*/

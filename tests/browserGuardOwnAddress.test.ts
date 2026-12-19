@@ -174,15 +174,19 @@ test('DNS rebinding from an own address: every other condition still applies, be
   passes(request(sameOrigin(`mymac.localhost:${PORT}`)))
   passes(request(sameOrigin(`${LAN}:${PORT}`)))
   passes(request(sameOrigin(`[fe80::1]:${PORT}`)))
-  // Not same-origin: a client that is not a browser, or a cross-site page.
+  // Not a page: a client that is not a browser, or a browser with no
+  // Origin (a link from another site, the address bar).
   passes(request({ host: `evil.example:${PORT}` }))
   passes(
-    request({
-      host: `evil.example:${PORT}`,
-      'sec-fetch-site': 'cross-site',
-      origin: 'http://other.example',
-    }),
+    request({ host: `evil.example:${PORT}`, 'sec-fetch-site': 'cross-site' }),
   )
+  // A page on another site through a proxy here: its own port, or none.
+  const page = {
+    origin: 'http://other.example',
+    'sec-fetch-site': 'cross-site',
+  }
+  passes(request({ host: 'evil.example:8443', ...page }))
+  passes(request({ host: 'evil.example', ...page }))
   // --baseUrl's name, or allowed by --cors.
   passes(request(sameOrigin(`mcp.example:${PORT}`)), {
     cors: false,
@@ -192,6 +196,38 @@ test('DNS rebinding from an own address: every other condition still applies, be
     cors: [`http://mcp.example:${PORT}`],
   })
   passes(request(sameOrigin(`mcp.example:${PORT}`)), { cors: '*' })
+})
+
+test('DNS rebinding from an own address: a page on another site straight at the port is refused from this machine, served from another', () => {
+  // A kept preflight: the page's browser posts straight to the gateway.
+  const headers = {
+    host: `evil.example:${PORT}`,
+    'sec-fetch-site': 'cross-site',
+    origin: 'http://other.example',
+  }
+  const own = addresses()
+  assert.equal(
+    rebindingRefusal(request(headers), { cors: false }, own),
+    'evil.example',
+  )
+  assert.equal(own.calls, 1)
+  assert.equal(
+    rebindingRefusal(
+      request(headers, { remoteAddress: '192.168.1.20' }),
+      { cors: false },
+      addresses(),
+    ),
+    undefined,
+  )
+  // Allowed by --cors for its origin, before the addresses are read.
+  assert.equal(
+    rebindingRefusal(
+      request(headers),
+      { cors: ['http://other.example'] },
+      unread,
+    ),
+    undefined,
+  )
 })
 
 test('DNS rebinding on loopback is as before: the port and the addresses play no part', () => {

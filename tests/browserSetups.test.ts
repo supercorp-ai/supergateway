@@ -165,6 +165,47 @@ const http: Case[] = [
     served: true,
   },
   {
+    setup:
+      'a reverse proxy here on a port of its own that keeps Host and answers CORS itself, page on another site',
+    headers: () => ({
+      host: 'mcp.example.com:8443',
+      origin: 'https://app.example.com',
+      'sec-fetch-site': 'cross-site',
+    }),
+    served: true,
+  },
+  {
+    // A page's browser that kept a CORS preflight answer from the page's own
+    // server sends the request without asking again once the name points
+    // here, straight to the gateway's port.
+    setup:
+      'a page on another site, at a name that now points here (a kept preflight)',
+    headers: (port) => ({
+      host: `mcp.example.com:${port}`,
+      origin: 'https://app.example.com',
+      'sec-fetch-site': 'cross-site',
+    }),
+    served: false,
+    needs:
+      '--cors https://app.example.com, which a page on another site talking straight to the gateway needs anyway',
+  },
+  {
+    setup: 'a link from another site to a hosts-file name for 127.0.0.1',
+    headers: (port) => ({
+      host: `myapp.test:${port}`,
+      'sec-fetch-site': 'cross-site',
+    }),
+    served: true,
+  },
+  {
+    setup: 'the address bar, at a hosts-file name for 127.0.0.1',
+    headers: (port) => ({
+      host: `myapp.test:${port}`,
+      'sec-fetch-site': 'none',
+    }),
+    served: true,
+  },
+  {
     setup: 'a tunnel here (ngrok), web client on another site',
     headers: () => ({
       host: 'abc.ngrok-free.app',
@@ -240,7 +281,9 @@ const http: Case[] = [
       origin: 'https://app.example.com',
       'sec-fetch-site': 'cross-site',
     }),
-    served: true,
+    served: false,
+    needs:
+      '--cors https://app.example.com, which a page on another site talking straight to the gateway needs anyway',
   },
   {
     setup: 'a dev server page at the mDNS name, gateway on another port of it',

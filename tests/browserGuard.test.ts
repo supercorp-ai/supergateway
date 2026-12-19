@@ -205,6 +205,77 @@ test('DNS rebinding: everything that only looks similar passes', () => {
   )
 })
 
+// A request as it arrived on this port.
+const atPort = (headers: Record<string, string>, port = 8000) =>
+  ({
+    headers,
+    socket: { localAddress: '127.0.0.1', localPort: port },
+  }) as unknown as IncomingMessage
+
+test('DNS rebinding: a page on another origin talking straight to the gateway is refused too', () => {
+  // A kept preflight: the page's own server answered it before the name
+  // moved here, so its browser asks nothing and posts straight to this port.
+  const kept = atPort({
+    host: 'b.attacker.test:8000',
+    origin: 'http://a.attacker.test',
+    'sec-fetch-site': 'same-site',
+  })
+  assert.equal(rebindingRefusal(kept, { cors: false }), 'b.attacker.test')
+  // Without Sec-Fetch-Site, and from another site altogether.
+  assert.equal(
+    rebindingRefusal(
+      atPort({ host: 'b.attacker.test:8000', origin: 'https://other.example' }),
+      { cors: false },
+    ),
+    'b.attacker.test',
+  )
+  // --cors for another page allows nothing.
+  assert.equal(
+    rebindingRefusal(kept, { cors: ['https://mcp.example'] }),
+    'b.attacker.test',
+  )
+  // Allowed as any page is: by --cors for its origin, by any, or --baseUrl.
+  assert.equal(
+    rebindingRefusal(kept, { cors: ['http://a.attacker.test'] }),
+    undefined,
+  )
+  assert.equal(rebindingRefusal(kept, { cors: '*' }), undefined)
+  assert.equal(
+    rebindingRefusal(kept, { cors: false, baseUrl: 'http://b.attacker.test' }),
+    undefined,
+  )
+})
+
+test('DNS rebinding: a page on another origin through a proxy or tunnel is left to CORS, which the proxy may answer', () => {
+  const passes = (req: IncomingMessage) =>
+    assert.equal(rebindingRefusal(req, { cors: false }), undefined)
+  const page = {
+    origin: 'https://app.example.com',
+    'sec-fetch-site': 'cross-site',
+  }
+  // Host with no port, or the proxy's own: not the port it arrived on.
+  passes(atPort({ host: 'mcp.example.com', ...page }))
+  passes(atPort({ host: 'mcp.example.com:8443', ...page }))
+  passes(atPort({ host: 'abc.ngrok-free.app', ...page }))
+  // Port 80, where a browser sends no port, can't be told from a proxy.
+  passes(atPort({ host: 'mcp.example.com', ...page }, 80))
+  // No Origin: a link from another site, the address bar, or no browser.
+  passes(atPort({ host: 'myapp.test:8000', 'sec-fetch-site': 'cross-site' }))
+  passes(atPort({ host: 'myapp.test:8000', 'sec-fetch-site': 'none' }))
+  passes(atPort({ host: 'myapp.test:8000' }))
+  // This machine's own names, and other connections than loopback.
+  passes(atPort({ host: 'localhost:8000', ...page }))
+  passes(atPort({ host: '127.0.0.1:8000', ...page }))
+  passes({
+    headers: { host: 'mcp.example.com:8000', ...page },
+    socket: {
+      localAddress: '192.168.1.5',
+      localPort: 8000,
+      remoteAddress: '192.168.1.9',
+    },
+  } as unknown as IncomingMessage)
+})
+
 const logger = () => {
   const lines: string[] = []
   return {

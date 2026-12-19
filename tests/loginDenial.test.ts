@@ -128,7 +128,7 @@ test('a server that asks for a login, sent no token, is warned about once, and i
   assert.equal(logs.length, 1)
   assert.match(
     logs[0],
-    /^https:\/\/redacted:redacted@r\.example\/mcp\?k=1 answered 401 Unauthorized: it needs a login\. To have supergateway sign in to it, add --oauth, or give its entry "oauth": \{\} in a config file; or send a token with --oauth2Bearer$/,
+    /^https:\/\/redacted:redacted@r\.example\/mcp\?k=redacted answered 401 Unauthorized: it needs a login\. To have supergateway sign in to it, add --oauth, or give its entry "oauth": \{\} in a config file; or send a token with --oauth2Bearer$/,
   )
 })
 

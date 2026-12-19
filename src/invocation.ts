@@ -236,6 +236,8 @@ export function servedEntries(
     if (run.limits) argv.limits = run.limits
     if (run.oauth) argv.signIn = run.oauth
     if (run.jwt) argv.jwt = run.jwt
+    // Only for what is printed: the server gets the values expanded.
+    if (config.written) argv.written = config.written
     return { name: entry.name, path: entry.path, argv }
   })
 }

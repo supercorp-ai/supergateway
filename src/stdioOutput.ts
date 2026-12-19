@@ -1,6 +1,6 @@
 import type { Cli, InputTransport } from './cli.js'
 import type { Logger } from './types.js'
-import { toolNamesOf, serverOf } from './serverOptions.js'
+import { toolNamesOf, serverOf, writtenOf } from './serverOptions.js'
 import type { BridgeLifecycle } from './lib/stdioBridge.js'
 import { sseToStdio } from './gateways/sseToStdio.js'
 import { headers } from './lib/headers.js'
@@ -19,6 +19,7 @@ const bridge = {
       headers: headers({ argv, logger }),
       toolNames: toolNamesOf(argv, logger),
       oauth: argv.signIn as EntryOAuth | undefined,
+      written: writtenOf(argv),
       lifecycle,
     }),
   streamableHttp: (argv: Cli, logger: Logger, lifecycle?: BridgeLifecycle) =>
@@ -28,6 +29,7 @@ const bridge = {
       headers: headers({ argv, logger }),
       toolNames: toolNamesOf(argv, logger),
       oauth: argv.signIn as EntryOAuth | undefined,
+      written: writtenOf(argv),
       lifecycle,
     }),
 }

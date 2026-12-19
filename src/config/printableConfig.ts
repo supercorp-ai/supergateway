@@ -1,14 +1,27 @@
 import type { Config, EndpointOptions, InnerServer } from './configFile.js'
-import { redactQuery } from '../lib/urlCredentials.js'
+import { printedUrl } from '../lib/urlCredentials.js'
 import { isSensitiveHeader } from '../lib/headers.js'
 import { PROCESS_KEYS } from './configKeys.js'
 import { plainOAuthValue } from './oauthSettings.js'
 
 /**
  * The config as a file would write it, secrets redacted unless `redact` is
- * false (the library's `configOf`, whose caller gave the secrets).
+ * false (the library's `configOf`, whose caller gave the secrets). Redacted,
+ * a value the file wrote with a `${VAR}` in it is shown as the file wrote it.
  */
 export function printableConfig(config: Config, redact = true): unknown {
+  const printed = printable(config, redact)
+  const { written } = config
+  if (!redact || !written) return printed
+  // Each string that came of a `${VAR}`, as the file wrote it.
+  return JSON.parse(
+    JSON.stringify(printed, (_, value: unknown) =>
+      typeof value === 'string' ? (written.get(value) ?? value) : value,
+    ),
+  )
+}
+
+function printable(config: Config, redact: boolean): unknown {
   const hidden = (value: string) => (redact ? '<redacted>' : value)
   const redactMap = (map: Record<string, string>) =>
     Object.fromEntries(
@@ -44,7 +57,7 @@ export function printableConfig(config: Config, redact = true): unknown {
     return out
   }
   const server = (s: Omit<InnerServer, 'name'>) => {
-    const out = sourceFields(s.source, redact)
+    const out = sourceFields(s.source, redact, config.written)
     // Every value: a secret goes by any name here (DATABASE_URL, PGPASS).
     if (s.env)
       out.env = Object.fromEntries(
@@ -99,12 +112,13 @@ export function printableConfig(config: Config, redact = true): unknown {
 function sourceFields(
   source: InnerServer['source'],
   redact: boolean,
+  written: Config['written'],
 ): Record<string, unknown> {
   if (source.kind === 'command')
     return { command: source.command, args: source.args }
   if (source.kind === 'stdio') return { stdio: source.stdio }
   return {
     type: source.type,
-    url: redact ? redactQuery(source.url) : source.url,
+    url: redact ? printedUrl(source.url, written?.get(source.url)) : source.url,
   }
 }

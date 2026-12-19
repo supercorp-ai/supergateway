@@ -46,14 +46,20 @@ export const isSensitiveHeader = (name: string): boolean =>
  * log level (GW-029) — and in a container that goes straight to the platform's
  * log store.
  */
-export const describeHeaders = (headers: Record<string, string>): string => {
+export const describeHeaders = (
+  headers: Record<string, string>,
+  /** A config file's values as it wrote them: see `Config.written`. */
+  written?: Map<string, string>,
+): string => {
   const names = Object.keys(headers)
   if (names.length === 0) return '(none)'
   return JSON.stringify(
     Object.fromEntries(
       names.map((name) => [
         name,
-        isSensitiveHeader(name) ? '<redacted>' : headers[name],
+        isSensitiveHeader(name)
+          ? '<redacted>'
+          : (written?.get(headers[name]) ?? headers[name]),
       ]),
     ),
   )

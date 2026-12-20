@@ -198,6 +198,14 @@ npx -y supergateway \
     --header "X-My-Header: another-header-value"
 ```
 
+To verify your setup immediately against a live, keyless public Streamable HTTP server ([Health Vietnam](https://github.com/healthvietnam/healthvietnam.com), 12 read-only tools covering WHO Asia-Pacific clinical/nutrition calculators and multilingual health knowledge), pass an explicit `User-Agent` header:
+
+```bash
+npx -y supergateway \
+    --streamableHttp "https://healthvietnam.com/mcp" \
+    --header "User-Agent: supergateway-mcp/1.0"
+```
+
 ## stdio → Streamable HTTP
 
 Expose an MCP stdio server as a Streamable HTTP server.

@@ -21,6 +21,7 @@ import {
   pooledHealth,
 } from '../lib/processSupply.js'
 import { modernRelayFor } from '../lib/modernHttp.js'
+import { answered, internalError } from '../lib/requestErrors.js'
 import { streamableHttpApp } from '../lib/streamableHttpApp.js'
 import {
   type InboundJwt,
@@ -128,50 +129,43 @@ export function stdioToStatelessStreamableHttpMount(
     logger,
   })
 
-  app.post(streamableHttpPath, async (req, res) => {
-    if (children.closing) {
-      res.status(503).send('Gateway is shutting down')
-      return
-    }
-    if (await modern?.handle(req, res)) return
-    // In stateless mode, create a new instance of transport and server for each request
-    // to ensure complete isolation. A single instance would cause request ID collisions
-    // when multiple clients connect concurrently.
-    // Under its settings: refused with a 503 when every process is busy.
-    // Its client's server: as the library's serverProcess hook chose.
-    const source = forClient(args, req)
-    const supply = localSupply(source, children, logger)
-    const admission = supply && (await admitRequest(supply, 'legacy', res))
-    if (supply && !admission) return
-    try {
-      await StatelessRequest.serve(
-        source,
-        children,
-        logger,
-        protocolVersion,
-        req,
-        res,
-        admission,
-      )
-    } catch (error) {
-      logger.error('Error handling MCP request:', error)
-      if (!res.headersSent) {
-        res.status(500).json({
-          jsonrpc: '2.0',
-          error: {
-            code: -32603,
-            message: 'Internal server error',
-          },
-          id: null,
-        })
+  app.post(
+    streamableHttpPath,
+    answered(logger, async (req, res) => {
+      if (children.closing) {
+        res.status(503).send('Gateway is shutting down')
+        return
       }
-    }
-  })
+      if (await modern?.handle(req, res)) return
+      // In stateless mode, create a new instance of transport and server for each request
+      // to ensure complete isolation. A single instance would cause request ID collisions
+      // when multiple clients connect concurrently.
+      // Under its settings: refused with a 503 when every process is busy.
+      // Its client's server: as the library's serverProcess hook chose.
+      const source = forClient(args, req)
+      const supply = localSupply(source, children, logger)
+      const admission = supply && (await admitRequest(supply, 'legacy', res))
+      if (supply && !admission) return
+      try {
+        await StatelessRequest.serve(
+          source,
+          children,
+          logger,
+          protocolVersion,
+          req,
+          res,
+          admission,
+        )
+      } catch (error) {
+        logger.error('Error handling MCP request:', error)
+        if (!res.headersSent) internalError(res)
+      }
+    }),
+  )
 
   // Every request is a POST: there is no session to stream from or to end.
   const notAllowed =
-    (method: string) =>
-    async (_req: express.Request, res: express.Response) => {
+    (method: string) => (_req: express.Request, res: express.Response) => {
       logger.info(`Received ${method} MCP request`)
       res.writeHead(405).end(
         JSON.stringify({

@@ -31,7 +31,8 @@ import { spawn } from 'child_process'
 import { type SseSessions, SseSession } from './sseSession.js'
 import express from 'express'
 import { escapeSseJsonSeparators } from '../lib/escapeSseJsonSeparators.js'
-import { sseMessageBody } from '../lib/exactNumbers.js'
+import { postSseMessage } from '../lib/exactNumbers.js'
+import { answered } from '../lib/requestErrors.js'
 import bodyParser from 'body-parser'
 import { setResponseHeaders } from '../lib/headers.js'
 import {
@@ -226,82 +227,85 @@ export function stdioToSseMount(args: StdioToSseMountArgs): Mount {
     return { sseTransport, sessionServer }
   }
 
-  app.get(ssePath, async (req, res) => {
-    logger.info(`New SSE connection from ${req.ip}`)
+  app.get(
+    ssePath,
+    answered(logger, async (req, res) => {
+      logger.info(`New SSE connection from ${req.ip}`)
 
-    setResponseHeaders(res, headers)
-    if (children.closing) {
-      res.status(503).send('Gateway is shutting down')
-      return
-    }
+      setResponseHeaders(res, headers)
+      if (children.closing) {
+        res.status(503).send('Gateway is shutting down')
+        return
+      }
 
-    const { maxSessions } = limits
-    if (maxSessions !== undefined && sessions.size >= maxSessions) {
-      refuseSession(res, maxSessions)
-      return
-    }
-    // Under its settings: a session waits for no one, so past the cap it is
-    // refused with a 503 at once.
-    // Its client's server: as the library's serverProcess hook chose.
-    const source = forClient(args, req)
-    const supply = localSupply(source, children, logger)
-    const admission = supply && admitSession(supply, res)
-    if (supply && !admission) return
+      const { maxSessions } = limits
+      if (maxSessions !== undefined && sessions.size >= maxSessions) {
+        refuseSession(res, maxSessions)
+        return
+      }
+      // Under its settings: a session waits for no one, so past the cap it is
+      // refused with a 503 at once.
+      // Its client's server: as the library's serverProcess hook chose.
+      const source = forClient(args, req)
+      const supply = localSupply(source, children, logger)
+      const admission = supply && admitSession(supply, res)
+      if (supply && !admission) return
 
-    const opened = await openSseTransport(res)
-    if (!opened) {
-      supply?.abandon(admission)
-      return
-    }
-    const { sseTransport, sessionServer } = opened
-    const session = new SseSession(
-      sessions,
-      sseTransport,
-      sessionServer,
-      req,
-      res,
-      startServer(
-        spawn,
-        source,
-        children,
-        logger,
-        `Session ${sseTransport.sessionId}`,
-        admission,
-      ),
-      handoff,
-      logger,
-    )
-    // The stream outlives the request that opened it, but not its token.
-    res.on(
-      'close',
-      onExpiry(req, () => session.expire()),
-    )
-  })
-
-  // @ts-ignore
-  app.post(messagePath, async (req, res) => {
-    const sessionId = req.query.sessionId as string
-
-    setResponseHeaders(res, headers)
-
-    if (!sessionId) {
-      return res.status(400).send('Missing sessionId parameter')
-    }
-
-    const session = sessions.get(sessionId)
-    // A session is stored with its transport, and kept only while it is
-    // open; another key's or user's is not this client's to use.
-    if (session && belongs(session.transport, req)) {
-      logger.info(`POST to SSE transport (session ${sessionId})`)
-      await session.transport.handlePostMessage(
+      const opened = await openSseTransport(res)
+      if (!opened) {
+        supply?.abandon(admission)
+        return
+      }
+      const { sseTransport, sessionServer } = opened
+      const session = new SseSession(
+        sessions,
+        sseTransport,
+        sessionServer,
         req,
         res,
-        await sseMessageBody(req),
+        startServer(
+          spawn,
+          source,
+          children,
+          logger,
+          `Session ${sseTransport.sessionId}`,
+          admission,
+        ),
+        handoff,
+        logger,
       )
-    } else {
-      res.status(503).send(`No active SSE connection for session ${sessionId}`)
-    }
-  })
+      // The stream outlives the request that opened it, but not its token.
+      res.on(
+        'close',
+        onExpiry(req, () => session.expire()),
+      )
+    }),
+  )
+
+  app.post(
+    messagePath,
+    answered(logger, async (req, res) => {
+      const sessionId = req.query.sessionId as string
+
+      setResponseHeaders(res, headers)
+
+      if (!sessionId) {
+        return res.status(400).send('Missing sessionId parameter')
+      }
+
+      const session = sessions.get(sessionId)
+      // A session is stored with its transport, and kept only while it is
+      // open; another key's or user's is not this client's to use.
+      if (session && belongs(session.transport, req)) {
+        logger.info(`POST to SSE transport (session ${sessionId})`)
+        await postSseMessage(session.transport, req, res)
+      } else {
+        res
+          .status(503)
+          .send(`No active SSE connection for session ${sessionId}`)
+      }
+    }),
+  )
 
   return {
     status: () => serverStatus(children, sessions.size, health, args),

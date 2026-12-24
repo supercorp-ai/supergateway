@@ -1,7 +1,16 @@
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { Readable } from 'node:stream'
-import type { IncomingMessage } from 'node:http'
+import { once } from 'node:events'
+import {
+  createServer,
+  get,
+  request as clientRequest,
+  type IncomingMessage,
+  type ServerResponse,
+} from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { text } from 'node:stream/consumers'
+import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js'
 import {
   exactNumberTools,
   exactNumbers,
@@ -11,7 +20,7 @@ import {
   plainCopy,
   plainNumber,
   routingPlain,
-  sseMessageBody,
+  postSseMessage,
 } from '../src/lib/exactNumbers.js'
 import { validateToolHeaders } from '../src/lib/toolHeaders.js'
 import { cacheHints } from '../src/lib/combinedModernAsk.js'
@@ -285,68 +294,156 @@ test('cache hints read a kept ttlMs as its value', onNewNode, () => {
   assert.deepEqual(cacheHints(results), { ttlMs: 1500.5 })
 })
 
-const body = (
-  text: string | Buffer,
-  headers: Record<string, string>,
-  fail = false,
-) => {
-  const stream = fail
-    ? new Readable({
-        read() {
-          this.destroy(new Error('aborted'))
-        },
-      })
-    : Readable.from([Buffer.from(text)])
-  return Object.assign(stream, { headers }) as unknown as IncomingMessage
+// The SDK's SSE endpoint, its messages posted by `post`: plainly, or by
+// `postSseMessage`. What it answered, and what it handed on.
+async function sseEndpoint(
+  t: TestContext,
+  post: (
+    transport: SSEServerTransport,
+    req: IncomingMessage,
+    res: ServerResponse,
+  ) => Promise<void>,
+) {
+  let transport!: SSEServerTransport
+  const messages: string[] = []
+  const failures: unknown[] = []
+  let begun!: () => void
+  const posting = new Promise<void>((resolve) => (begun = resolve))
+  const server = createServer((req, res) => {
+    if (req.method === 'GET') {
+      transport = new SSEServerTransport('/message', res)
+      transport.onmessage = (message) => messages.push(JSON.stringify(message))
+      void transport.start()
+      return
+    }
+    post(transport, req, res).catch((error) => failures.push(error))
+    begun()
+  })
+  await once(server.listen(0, '127.0.0.1'), 'listening')
+  const { port } = server.address() as AddressInfo
+  const stream = await new Promise<IncomingMessage>((resolve) =>
+    get({ port, host: '127.0.0.1' }, resolve),
+  )
+  t.after(() => {
+    stream.destroy()
+    server.closeAllConnections()
+    server.close()
+  })
+  /** Sends `parts` one by one, and gives the answer's status and text. */
+  const send = async (
+    parts: (string | Buffer | (() => unknown))[],
+    type?: string,
+  ) => {
+    const req = clientRequest({
+      port,
+      host: '127.0.0.1',
+      method: 'POST',
+      headers: type === undefined ? {} : { 'content-type': type },
+    })
+    const answer = once(req, 'response') as Promise<[IncomingMessage]>
+    for (const part of parts) {
+      if (typeof part === 'function') await part()
+      else await new Promise((sent) => req.write(part, sent))
+    }
+    req.end()
+    const [res] = await answer
+    return `${res.statusCode} ${await text(res)}`
+  }
+  // Once a message is on its way in.
+  const close = () => posting.then(() => transport.close())
+  return { send, messages, failures, close }
 }
 
-test('an SSE message body: read here only when the SDK would take it as JSON', async () => {
-  const json = { 'content-type': 'application/json' }
-  const sized = (text: string, type = 'application/json') => ({
-    'content-type': type,
-    'content-length': String(Buffer.byteLength(text)),
-  })
-  const text = '{"jsonrpc":"2.0","method":"x","params":{"v":9007199254740993}}'
-  // Left to the SDK: Node cannot keep numbers, the type is not plain UTF-8
-  // JSON, the length is not stated, or it is past the SDK's limit.
-  assert.equal(await sseMessageBody(body(text, sized(text)), false), undefined)
-  for (const headers of [
-    sized(text, 'text/plain'),
-    sized(text, 'application/json; charset=latin1'),
-    sized(text, 'application/json+x'),
-    json,
-    { ...json, 'content-length': String(4 * 1024 * 1024 + 1) },
-    { 'content-length': String(text.length) },
-  ])
-    assert.equal(await sseMessageBody(body(text, headers), true), undefined)
-  // Read here.
-  for (const type of [
-    'application/json',
-    'Application/JSON; charset=UTF-8',
-    'application/json;charset="utf-8"',
-  ]) {
-    const parsed = await sseMessageBody(body(text, sized(text, type)), true)
-    assert.deepEqual(JSON.parse(JSON.stringify(parsed)), JSON.parse(text))
-  }
-  // Without its byte order mark, as the SDK decodes it.
-  const marked = '\uFEFF{"jsonrpc":"2.0","method":"x"}'
-  assert.deepEqual(await sseMessageBody(body(marked, sized(marked)), true), {
-    jsonrpc: '2.0',
-    method: 'x',
-  })
-  // Not JSON: passed as text, which the SDK refuses as it always has.
-  assert.equal(await sseMessageBody(body('nope', sized('nope')), true), 'nope')
-  // The client went away while sending it.
-  assert.equal(await sseMessageBody(body('', sized('{}'), true), true), '')
+const plainly = (
+  transport: SSEServerTransport,
+  req: IncomingMessage,
+  res: ServerResponse,
+) => transport.handlePostMessage(req, res)
+
+test('a posted SSE message gets the answer the SDK alone gives it, and reaches the server the same', async (t) => {
+  const alone = await sseEndpoint(t, plainly)
+  // As on Node 22 and later, whichever runs this.
+  const ours = await sseEndpoint(t, (transport, req, res) =>
+    postSseMessage(transport, req, res, true),
+  )
+  const call = '{"jsonrpc":"2.0","id":1,"method":"x","params":{"v":1.5}}'
+  const cases: [(string | Buffer)[], string?][] = [
+    ...[
+      call,
+      `\uFEFF${call}`,
+      '{"jsonrpc":"2.0","method":"x","params":{"é":"ž"}}',
+      // Refused, each in the SDK's words, which quote what was sent.
+      '',
+      'nope',
+      'null',
+      '[]',
+      '[null]',
+      '{}',
+      '"tools/list"',
+      '{"toString":1}',
+      '{"jsonrpc":"2.0","id":null,"method":"ping"}',
+      '{"jsonrpc":"2.0","id":7,"method":1}',
+    ].map((sent): [string[], string] => [[sent], 'application/json']),
+    [[call], 'Application/JSON; charset="UTF-8"'],
+    [[call], 'application/json; charset=latin1'],
+    [[call], 'text/plain'],
+    [[call]],
+    // In parts, one of them ending inside a character.
+    [
+      [
+        Buffer.from(
+          '{"jsonrpc":"2.0","method":"x","params":{"v":"\u00c5',
+        ).subarray(0, -1),
+        Buffer.from([0x85]),
+        '"}}',
+      ],
+      'application/json',
+    ],
+    // Past what the SDK takes.
+    [[`{"v":"${'x'.repeat(4 * 1024 * 1024)}"}`], 'application/json'],
+  ]
+  for (const [parts, type] of cases)
+    assert.equal(
+      await ours.send(parts, type),
+      await alone.send(parts, type),
+      `${String(parts[0]).slice(0, 60)} as ${type}`,
+    )
+  assert.deepEqual(ours.messages, alone.messages)
+  assert.equal(ours.messages.length, 6)
+  assert.deepEqual([...ours.failures, ...alone.failures], [])
 })
 
-test('an SSE message body keeps its numbers as sent', onNewNode, async () => {
-  const text = '{"jsonrpc":"2.0","method":"x","params":{"v":9007199254740993}}'
-  const parsed = await sseMessageBody(
-    body(text, {
-      'content-type': 'application/json',
-      'content-length': String(text.length),
-    }),
+test('an SSE stream that closes while a message is being sent fails nothing', async (t) => {
+  const message = ['{"jsonrpc":"2.0",', '"method":"x"}']
+  for (const post of [
+    plainly,
+    (
+      transport: SSEServerTransport,
+      req: IncomingMessage,
+      res: ServerResponse,
+    ) => postSseMessage(transport, req, res, true),
+  ]) {
+    const { send, close, messages, failures } = await sseEndpoint(t, post)
+    assert.equal(
+      await send([message[0], close, message[1]], 'application/json'),
+      '202 Accepted',
+    )
+    assert.equal(messages.length, 1)
+    assert.deepEqual(failures, [])
+  }
+})
+
+test('a posted SSE message keeps its numbers as sent where Node can', async (t) => {
+  const sent = '{"jsonrpc":"2.0","method":"x","params":{"v":9007199254740993}}'
+  const plain = '{"jsonrpc":"2.0","method":"x","params":{"v":9007199254740992}}'
+  const byDefault = await sseEndpoint(t, (transport, req, res) =>
+    postSseMessage(transport, req, res),
   )
-  assert.equal(JSON.stringify(parsed), text)
+  await byDefault.send([sent], 'application/json')
+  assert.deepEqual(byDefault.messages, [exactNumbers ? sent : plain])
+  const without = await sseEndpoint(t, (transport, req, res) =>
+    postSseMessage(transport, req, res, false),
+  )
+  await without.send([sent], 'application/json')
+  assert.deepEqual(without.messages, [plain])
 })

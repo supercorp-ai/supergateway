@@ -1,4 +1,5 @@
-import type { IncomingMessage } from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js'
 /**
  * Numbers passed on as they were sent (#482).
  *
@@ -166,41 +167,38 @@ export const {
   plainCopy,
 } = exactNumberTools(JSON as unknown as NumberSupport)
 
-// What the SDK accepts for an SSE message body: 4 MB, of JSON.
-const SSE_LIMIT = 4 * 1024 * 1024
 const UTF8_JSON = /^application\/json\s*(?:;\s*charset\s*=\s*"?utf-8"?\s*)?$/i
 
 /**
- * An SSE message's body, for the SDK's `handlePostMessage`, which otherwise
- * reads and parses it itself and changes its numbers. Read here only when it
- * is UTF-8 JSON of a stated length the SDK would take, and Node can keep
- * numbers; `undefined` leaves the body to the SDK, as before. Text that is no
- * JSON is passed as text, which the SDK refuses as it always has.
+ * The SDK's `handlePostMessage`, with the numbers of a UTF-8 JSON message
+ * kept as sent where Node can. The SDK still reads the body, checks the
+ * stream and the message, and words every refusal, in its own order: only
+ * the message it hands on is swapped for the same text read exactly. Reading
+ * the body here first and passing it in changed the refusals, and let the
+ * stream close before the SDK looked at it.
  */
-export async function sseMessageBody(
+export function postSseMessage(
+  transport: SSEServerTransport,
   req: IncomingMessage,
+  res: ServerResponse,
   exact = exactNumbers,
-): Promise<unknown> {
-  const length = Number(req.headers['content-length'])
-  if (
-    !exact ||
-    !UTF8_JSON.test(req.headers['content-type'] ?? '') ||
-    !(length <= SSE_LIMIT)
-  )
-    return undefined
+): Promise<void> {
+  if (!exact || !UTF8_JSON.test(req.headers['content-type'] ?? ''))
+    return transport.handlePostMessage(req, res)
   const chunks: Buffer[] = []
-  try {
-    for await (const chunk of req) chunks.push(chunk as Buffer)
-  } catch {
-    // The client went away while sending it. Empty text gets the SDK's own
-    // refusal, which no one is left to read.
-    return ''
-  }
+  req.on('data', (chunk: Buffer) => chunks.push(chunk))
   // As the SDK decodes it: UTF-8, without a byte order mark.
-  const text = Buffer.concat(chunks).toString('utf8').replace(/^﻿/, '')
-  try {
-    return parseMessage(text)
-  } catch {
-    return text
-  }
+  const asSent = () =>
+    parseMessage(
+      Buffer.concat(chunks)
+        .toString('utf8')
+        .replace(/^\uFEFF/, ''),
+    )
+  const handleMessage: SSEServerTransport['handleMessage'] = (_, extra) =>
+    transport.handleMessage(asSent(), extra)
+  // The same transport for this one request, but for what it hands on.
+  const reading = Object.create(transport, {
+    handleMessage: { value: handleMessage },
+  }) as SSEServerTransport
+  return reading.handlePostMessage(req, res)
 }

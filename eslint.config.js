@@ -14,6 +14,10 @@ import tseslint from '@typescript-eslint/eslint-plugin'
 //     async function where a void callback is expected, so nothing can observe
 //     its failure. Every gateway registers async handlers on transports.
 //
+//   no-restricted-syntax  — Express 4 drops the promise of an async route, so one
+//     that rejects ends the process (GW-004 again, by another way in). #491 did
+//     it twice. `answered` (src/lib/requestErrors.ts) answers 500 instead.
+//
 // `require-await` was tried and dropped: it flagged seven sites, all of them
 // gateway entry points that are async for API shape, and no defects. A lint
 // config that cries wolf gets switched off.
@@ -30,6 +34,14 @@ export default [
     rules: {
       '@typescript-eslint/no-floating-promises': 'error',
       '@typescript-eslint/no-misused-promises': 'error',
+      'no-restricted-syntax': [
+        'error',
+        ...['[async=true]', '[body.type="CallExpression"]'].map((returns) => ({
+          selector: `CallExpression[callee.property.name=/^(get|post|put|patch|delete|options|head|all|use)$/] > ArrowFunctionExpression${returns}`,
+          message:
+            'Express drops the promise of a route: wrap it in answered(logger, ...).',
+        })),
+      ],
     },
   },
 ]

@@ -10,15 +10,40 @@
 // difference from the release. A plant whose text is no longer in the source
 // fails too: the plant has to follow the code.
 //
-// Usage: node scripts/compat-plants.mjs [part of a plant's name]
-// Needs `npm run pretest:versions` once (a build and the releases).
+// Usage: node scripts/compat-plants.mjs <suite> [part of a plant's name]
+//   versions  tests/crossVersion.test.ts: needs `npm run pretest:versions`
+//             once (a build and the releases)
+//   setups    tests/sideBySide.test.ts: needs `npm run pretest:setups` once
+//   images    tests/imagesSideBySide.test.ts, on the base image alone: needs
+//             docker
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 
 const release = '4.5.0'
 
-const plants = [
+const suites = {
+  versions: {
+    test: 'tests/crossVersion.test.ts',
+    build: 'build',
+    env: {
+      SUPERGATEWAY_BASELINES: '.baselines',
+      SUPERGATEWAY_RELEASE: release,
+    },
+  },
+  setups: {
+    test: 'tests/sideBySide.test.ts',
+    build: 'build',
+    env: { SUPERGATEWAY_BASELINES: '.baselines' },
+  },
+  images: {
+    test: 'tests/imagesSideBySide.test.ts',
+    build: 'pack:release',
+    env: { RUN_DOCKER_TESTS: '1', DOCKER_TEST_VARIANTS: 'base' },
+  },
+}
+
+const versions = [
   {
     name: 'a top-level minProcesses starts spares on unshared servers',
     file: 'src/config/configProcesses.ts',
@@ -60,7 +85,70 @@ const plants = [
   },
 ]
 
-const only = process.argv[2] ?? ''
+const setups = [
+  {
+    // What #508 first did, to the setups that use an alias.
+    name: 'extensions, apps and pages refused at another name of this machine',
+    file: 'src/lib/browserGuard.ts',
+    find: "    req.headers['sec-fetch-site'] === 'same-origin' ||\n    (origin",
+    replace:
+      "    req.headers['sec-fetch-site'] === 'same-origin' ||\n    (origin !== undefined && atOwnPort(req)) ||\n    (origin",
+    caught: /web pages, extensions and apps/,
+  },
+  {
+    name: 'another default port',
+    file: 'src/cliOptions.ts',
+    find: 'default: 8000,',
+    replace: 'default: 8080,',
+    caught: /with no --port/,
+    // Nothing answers where the release does: no difference to report.
+    says: 'Nothing listened on 127.0.0.1:8000',
+  },
+  {
+    name: 'a header more on every request to a remote server',
+    file: 'src/gateways/streamableHttpUpstream.ts',
+    find: 'requestInit: { headers: this.headers },',
+    replace: "requestInit: { headers: { ...this.headers, 'X-Planted': '1' } },",
+    caught: /real setups/,
+  },
+  {
+    name: 'a request with no session refused in other words',
+    file: 'src/gateways/statefulSessions.ts',
+    find: "message: 'Bad Request: No valid session ID provided',",
+    replace: "message: 'Bad Request: No session ID provided',",
+    caught: /badly behaved stateful clients/,
+  },
+  {
+    // Newer clients ask server/discover first.
+    name: 'a bridge refuses what comes before initialize',
+    file: 'src/gateways/streamableHttpUpstream.ts',
+    find: '      await this.connect()\n      // The request that triggered',
+    replace:
+      "      if (!this.initializeMessage) throw new Error('planted')\n      await this.connect()\n      // The request that triggered",
+    caught: /badly behaved clients of a bridge/,
+  },
+]
+
+const images = [
+  {
+    name: 'an image that runs as another user',
+    file: 'docker/base.Dockerfile',
+    find: 'EXPOSE 8000',
+    replace: 'USER node\nEXPOSE 8000',
+    caught: /images hold/,
+  },
+  {
+    name: 'something else in front of the gateway as process 1',
+    file: 'docker/base.Dockerfile',
+    find: 'ENTRYPOINT ["supergateway"]',
+    replace: 'ENTRYPOINT ["npm", "exec", "--offline", "supergateway", "--"]',
+    caught: /containers do/,
+  },
+]
+
+const [suite, only = ''] = process.argv.slice(2)
+const plants = { versions, setups, images }[suite]
+assert.ok(plants, `Which suite: ${Object.keys(suites).join(', ')}`)
 const chosen = plants.filter((plant) => plant.name.includes(only))
 assert.ok(chosen.length > 0, `No plant matches ${only}`)
 // The comparison each plant is judged by, run on this build as it is.
@@ -73,15 +161,14 @@ function comparison(pattern) {
       '--test',
       '--test-concurrency=1',
       `--test-name-pattern=${pattern}`,
-      'tests/crossVersion.test.ts',
+      suites[suite].test,
     ],
     {
       encoding: 'utf8',
       maxBuffer: 256 * 1024 * 1024,
       env: {
         ...process.env,
-        SUPERGATEWAY_BASELINES: '.baselines',
-        SUPERGATEWAY_RELEASE: release,
+        ...suites[suite].env,
       },
       stdio: ['ignore', 'pipe', 'inherit'],
     },
@@ -114,9 +201,9 @@ for (const plant of chosen) {
   console.log(`\n=== Planted: ${plant.name}`)
   writeFileSync(plant.file, original.replace(plant.find, plant.replace))
   try {
-    execFileSync('npm', ['run', 'build'], { stdio: 'inherit' })
+    execFileSync('npm', ['run', suites[suite].build], { stdio: 'inherit' })
     const { status, stdout } = comparison(plant.caught.source)
-    const differs = stdout.includes(`differs from ${release}`)
+    const differs = stdout.includes(plant.says ?? `differs from ${release}`)
     const ran = /# tests [1-9]/.test(stdout) || /ℹ tests [1-9]/.test(stdout)
     if (status !== 0 && differs)
       console.log(
@@ -131,7 +218,7 @@ for (const plant of chosen) {
     writeFileSync(plant.file, original)
   }
 }
-execFileSync('npm', ['run', 'build'], { stdio: 'inherit' })
+execFileSync('npm', ['run', suites[suite].build], { stdio: 'inherit' })
 console.log('')
 for (const problem of problems) console.error(`NOT CAUGHT: ${problem}`)
 console.log(

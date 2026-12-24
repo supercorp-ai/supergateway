@@ -1,0 +1,399 @@
+[
+  { "projects": 64, "outputTransport": null, "flags": ["stdio"] },
+  { "projects": 30, "outputTransport": "streamableHttp", "flags": ["stdio"] },
+  {
+    "projects": 27,
+    "outputTransport": null,
+    "flags": ["header", "streamableHttp"]
+  },
+  { "projects": 26, "outputTransport": null, "flags": ["streamableHttp"] },
+  { "projects": 9, "outputTransport": null, "flags": ["sse"] },
+  {
+    "projects": 8,
+    "outputTransport": null,
+    "flags": ["baseUrl", "messagePath", "ssePath", "stdio"]
+  },
+  { "projects": 7, "outputTransport": null, "flags": ["host", "stdio"] },
+  {
+    "projects": 6,
+    "outputTransport": "streamableHttp",
+    "flags": ["stdio", "streamableHttpPath"]
+  },
+  {
+    "projects": 5,
+    "outputTransport": null,
+    "flags": ["messagePath", "ssePath", "stdio"]
+  },
+  {
+    "projects": 5,
+    "outputTransport": "streamableHttp",
+    "flags": ["healthEndpoint", "stateful", "stdio", "streamableHttpPath"]
+  },
+  {
+    "projects": 5,
+    "outputTransport": "streamableHttp",
+    "flags": ["host", "stdio"]
+  },
+  { "projects": 4, "outputTransport": null, "flags": ["config"] },
+  {
+    "projects": 4,
+    "outputTransport": null,
+    "flags": ["cors", "healthEndpoint", "stdio"]
+  },
+  {
+    "projects": 4,
+    "outputTransport": "streamableHttp",
+    "flags": [
+      "healthEndpoint",
+      "sessionTimeout",
+      "stateful",
+      "stdio",
+      "streamableHttpPath"
+    ]
+  },
+  {
+    "projects": 4,
+    "outputTransport": "streamableHttp",
+    "flags": ["healthEndpoint", "stdio"]
+  },
+  { "projects": 3, "outputTransport": "sse", "flags": ["stdio"] },
+  {
+    "projects": 3,
+    "outputTransport": "streamableHttp",
+    "flags": ["sessionTimeout", "stateful", "stdio", "streamableHttpPath"]
+  },
+  {
+    "projects": 2,
+    "outputTransport": null,
+    "flags": ["baseUrl", "config", "messagePath", "ssePath", "stdio"]
+  },
+  {
+    "projects": 2,
+    "outputTransport": null,
+    "flags": ["baseUrl", "cors", "messagePath", "ssePath", "stdio"]
+  },
+  {
+    "projects": 2,
+    "outputTransport": null,
+    "flags": ["baseUrl", "healthEndpoint", "messagePath", "ssePath", "stdio"]
+  },
+  {
+    "projects": 2,
+    "outputTransport": null,
+    "flags": ["cors", "messagePath", "ssePath", "stdio"]
+  },
+  {
+    "projects": 2,
+    "outputTransport": null,
+    "flags": ["header", "oauth2Bearer", "sse"]
+  },
+  {
+    "projects": 2,
+    "outputTransport": null,
+    "flags": ["stateful", "stdio", "streamableHttpPath"]
+  },
+  {
+    "projects": 2,
+    "outputTransport": "streamableHttp",
+    "flags": [
+      "cors",
+      "healthCheck",
+      "healthEndpoint",
+      "host",
+      "stateful",
+      "stdio",
+      "streamableHttpPath"
+    ]
+  },
+  {
+    "projects": 2,
+    "outputTransport": "streamableHttp",
+    "flags": ["cors", "stdio"]
+  },
+  {
+    "projects": 2,
+    "outputTransport": "streamableHttp",
+    "flags": ["healthEndpoint", "stdio", "streamableHttpPath"]
+  },
+  {
+    "projects": 2,
+    "outputTransport": "streamableHttp",
+    "flags": ["sessionTimeout", "stateful", "stdio"]
+  },
+  {
+    "projects": 2,
+    "outputTransport": "streamableHttp",
+    "flags": ["stateful", "stdio", "streamableHttpPath"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": null,
+    "flags": ["apiKey", "host", "stdio"]
+  },
+  { "projects": 1, "outputTransport": null, "flags": ["apiKeyFile", "stdio"] },
+  {
+    "projects": 1,
+    "outputTransport": null,
+    "flags": ["baseUrl", "config", "cors", "messagePath", "ssePath", "stdio"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": null,
+    "flags": ["baseUrl", "healthEndpoint", "stdio"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": null,
+    "flags": ["baseUrl", "host", "messagePath", "ssePath", "stdio"]
+  },
+  { "projects": 1, "outputTransport": null, "flags": ["baseUrl", "stdio"] },
+  {
+    "projects": 1,
+    "outputTransport": null,
+    "flags": ["config", "healthCheck"]
+  },
+  { "projects": 1, "outputTransport": null, "flags": ["config", "stdio"] },
+  {
+    "projects": 1,
+    "outputTransport": null,
+    "flags": ["cors", "header", "stdio"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": null,
+    "flags": ["cors", "healthEndpoint", "host", "stdio", "streamableHttpPath"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": null,
+    "flags": ["cors", "host", "stdio"]
+  },
+  { "projects": 1, "outputTransport": null, "flags": ["cors", "stdio"] },
+  {
+    "projects": 1,
+    "outputTransport": null,
+    "flags": ["header", "oauth2Bearer", "stateful", "streamableHttp"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": null,
+    "flags": ["header", "oauth2Bearer", "streamableHttp"]
+  },
+  { "projects": 1, "outputTransport": null, "flags": ["header", "sse"] },
+  {
+    "projects": 1,
+    "outputTransport": null,
+    "flags": ["healthCheck", "healthEndpoint", "stdio", "streamableHttpPath"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": null,
+    "flags": ["healthEndpoint", "stateful", "stdio", "streamableHttpPath"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": null,
+    "flags": ["healthEndpoint", "stdio"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": null,
+    "flags": ["healthEndpoint", "stdio", "streamableHttpPath"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": null,
+    "flags": ["host", "stateful", "stdio"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": null,
+    "flags": ["oauth2Bearer", "streamableHttp"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": null,
+    "flags": ["sessionTimeout", "stateful", "stdio"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": null,
+    "flags": ["sessionTimeout", "stateful", "stdio", "streamableHttpPath"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": null,
+    "flags": ["sessionTimeout", "stdio"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": null,
+    "flags": ["sse", "streamableHttp"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "sse",
+    "flags": ["baseUrl", "messagePath", "ssePath", "stdio"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "stdio",
+    "flags": [
+      "baseUrl",
+      "header",
+      "messagePath",
+      "oauth2Bearer",
+      "sse",
+      "ssePath",
+      "stdio"
+    ]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": ["apiKey", "apiKeyFile", "cors", "healthEndpoint", "stdio"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": ["apiKey", "header", "oauth2Bearer", "stateful", "streamableHttp"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": ["apiKey", "host", "stdio"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": [
+      "apiKey",
+      "sessionTimeout",
+      "stateful",
+      "stdio",
+      "streamableHttpPath"
+    ]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": ["apiKey", "stdio"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": ["apiKey", "streamableHttp"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": [
+      "apiKeyFile",
+      "healthCheck",
+      "healthEndpoint",
+      "host",
+      "stateful",
+      "stdio"
+    ]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": ["baseUrl", "stdio"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": [
+      "cors",
+      "healthEndpoint",
+      "host",
+      "sessionTimeout",
+      "stateful",
+      "stdio"
+    ]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": ["cors", "healthEndpoint", "host", "stdio"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": ["cors", "healthEndpoint", "host", "stdio", "streamableHttpPath"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": ["cors", "healthEndpoint", "sessionTimeout", "stateful", "stdio"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": ["cors", "healthEndpoint", "stdio"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": ["cors", "healthEndpoint", "stdio", "streamableHttpPath"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": ["cors", "stdio", "streamableHttpPath"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": ["header", "host", "stdio"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": ["healthEndpoint", "host", "stdio", "streamableHttpPath"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": ["healthEndpoint", "sessionTimeout", "stateful", "stdio"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": ["healthEndpoint", "stateful", "stdio"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": ["host", "sessionTimeout", "stateful", "stdio"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": [
+      "host",
+      "sessionTimeout",
+      "stateful",
+      "stdio",
+      "streamableHttpPath"
+    ]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": ["host", "stdio", "streamableHttpPath"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "streamableHttp",
+    "flags": ["stateful", "stdio"]
+  },
+  {
+    "projects": 1,
+    "outputTransport": "ws",
+    "flags": ["apiKey", "cors", "host", "messagePath", "stdio"]
+  },
+  { "projects": 1, "outputTransport": "ws", "flags": ["messagePath", "stdio"] },
+  { "projects": 1, "outputTransport": "ws", "flags": ["stdio"] }
+]

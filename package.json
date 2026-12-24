@@ -62,6 +62,8 @@
     "test:package": "node scripts/test-package.mjs",
     "pretest:versions": "npm run build && node scripts/install-baselines.mjs",
     "test:versions": "SUPERGATEWAY_BASELINES=.baselines node --import tsx --test --test-concurrency=1 tests/crossVersion.test.ts",
+    "pretest:setups": "npm run build && SUPERGATEWAY_RELEASE=latest node scripts/install-baselines.mjs",
+    "test:setups": "SUPERGATEWAY_BASELINES=.baselines node --import tsx --test --test-concurrency=1 tests/sideBySide.test.ts",
     "pretest:released": "npm run build",
     "test:released": "node scripts/released-tests.mjs",
     "pack:release": "node scripts/pack-release.mjs",

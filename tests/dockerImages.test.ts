@@ -1,87 +1,22 @@
 import { test, before } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { request } from 'node:http'
 import { WebSocket } from 'ws'
-import { readFileSync } from 'node:fs'
 import { unusedPort, requestTimeout } from './helpers/gateway-process.js'
+import {
+  ENABLED,
+  PLATFORM,
+  TAG,
+  VARIANTS,
+  buildImages,
+  docker,
+  manifest,
+  shell,
+} from './helpers/images.js'
 
 // Opt-in: verify the packed tarball in every shipping container variant.
-const ENABLED = process.env.RUN_DOCKER_TESTS === '1'
-const PLATFORM =
-  process.env.DOCKER_TEST_PLATFORM ??
-  `linux/${process.arch === 'arm64' ? 'arm64' : 'amd64'}`
-const TAG = `supergateway-test-${PLATFORM.replace('/', '-')}`
-const manifest = () =>
-  JSON.parse(readFileSync('.release/manifest.json', 'utf8'))
-
-const docker = (args: string[], input?: string) =>
-  execFileSync(
-    'docker',
-    args[0] === 'run'
-      ? ['run', '--platform', PLATFORM, ...args.slice(1)]
-      : args,
-    {
-      encoding: 'utf8',
-      input,
-      timeout: 600000,
-      maxBuffer: 32 * 1024 * 1024,
-    },
-  )
-
-// Each published image, and the base its Dockerfile is built on: Alpine
-// (musl) by default, and the same three on Debian (glibc).
-const BASES = { base: 'base', debian: 'debian' } as const
-const DERIVED = {
-  uvx: 'base',
-  deno: 'base',
-  'uvx-debian': 'debian',
-  'deno-debian': 'debian',
-} as const
-const VARIANTS = [...Object.keys(BASES), ...Object.keys(DERIVED)]
-
-const shell = (image: string, script: string) =>
-  docker(['run', '--rm', '--entrypoint', 'sh', image, '-c', script])
-
-before(
-  () => {
-    if (!ENABLED) return
-    // Each base is a build context for its two variants, exactly as
-    // docker-bake.hcl wires them, so an image built here is the image the
-    // registry would get.
-    for (const base of Object.keys(BASES))
-      docker([
-        'build',
-        '--progress=plain',
-        '--platform',
-        PLATFORM,
-        '--build-arg',
-        `VERSION=${manifest().version}`,
-        '--build-arg',
-        `PACKAGE_SHA256=${manifest().sha256}`,
-        '-f',
-        `docker/${base}.Dockerfile`,
-        '-t',
-        `${TAG}:${base}`,
-        '.',
-      ])
-    for (const [variant, base] of Object.entries(DERIVED))
-      docker([
-        'build',
-        '--progress=plain',
-        '--platform',
-        PLATFORM,
-        '-f',
-        `docker/${variant}.Dockerfile`,
-        '--build-context',
-        `base=docker-image://${TAG}:${base}`,
-        '-t',
-        `${TAG}:${variant}`,
-        '.',
-      ])
-  },
-  { timeout: 1800000 },
-)
+before(() => ENABLED && buildImages(), { timeout: 1800000 })
 
 for (const variant of VARIANTS)
   test(

@@ -153,10 +153,10 @@ const images = [
     caught: /images hold/,
   },
   {
-    name: 'something else in front of the gateway as process 1',
+    name: 'a shell in front of the gateway as process 1',
     file: 'docker/base.Dockerfile',
     find: 'ENTRYPOINT ["supergateway"]',
-    replace: 'ENTRYPOINT ["npm", "exec", "--offline", "supergateway", "--"]',
+    replace: 'ENTRYPOINT ["sh", "-c", "supergateway \\"$@\\"; exit $?", "sh"]',
     caught: /containers do/,
   },
 ]
@@ -217,7 +217,10 @@ for (const plant of chosen) {
     continue
   }
   console.log(`\n=== Planted: ${plant.name}`)
-  writeFileSync(plant.file, original.replace(plant.find, plant.replace))
+  writeFileSync(
+    plant.file,
+    original.replace(plant.find, () => plant.replace),
+  )
   try {
     execFileSync('npm', ['run', suites[suite].build], { stdio: 'inherit' })
     const { status, signal, stdout } = comparison(plant.caught.source)

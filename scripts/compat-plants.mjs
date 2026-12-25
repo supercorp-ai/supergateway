@@ -127,6 +127,21 @@ const setups = [
       "      if (!this.initializeMessage) throw new Error('planted')\n      await this.connect()\n      // The request that triggered",
     caught: /badly behaved clients of a bridge/,
   },
+  {
+    name: 'a body in another character set refused in other words',
+    file: 'src/lib/jsonBodyErrors.ts',
+    find: ': `Bad Request: ${err.message}`,',
+    replace: ': `Refused: ${err.message}`,',
+    caught: /random requests/,
+  },
+  {
+    name: 'two seconds more to start',
+    file: 'src/index.ts',
+    find: 'void main()',
+    replace: 'setTimeout(() => void main(), 2000)',
+    caught: /starts and answers about as fast/,
+    says: 'much slower to its first answer',
+  },
 ]
 
 const images = [

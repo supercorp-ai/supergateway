@@ -17,6 +17,11 @@ name: Channel health
 # itself, with the exact client_id (.github/workflows/client-metadata.yaml
 # publishes them).
 #
+# Two more ways a user's setup can change with no release of ours: npm gives
+# each install the newest dependencies our ranges allow, and clients update.
+# So the latest release is compared with itself as it was installed the day it
+# came out, and the newest clients are run against it.
+#
 # A channel that fails gets one open issue, "Channel health: <channel>"
 # labelled channel-health. Each later failure comments on it, and the first
 # run where the channel passes again closes it.
@@ -438,14 +443,130 @@ jobs:
           done < "$RUNNER_TEMP/urls.txt"
           exit "$failed"
 
+  # The latest release as it was installed the hour it was published, beside
+  # the same version installed now. With the same dependencies there is nothing
+  # to compare. With others, everything a client or an operator sees must be
+  # the same (tests/sideBySide.test.ts).
+  dependencies:
+    name: Today's dependencies
+    needs: latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      LATEST: ${{ needs.latest.outputs.version }}
+      PUBLISHED: ${{ needs.latest.outputs.published }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Install it as it was then, and as it is now
+        id: installed
+        run: |
+          set -euo pipefail
+          # A release is compared once it is among the baselines, which a pull
+          # request adds after it ships.
+          if ! jq -e --arg v "$LATEST" 'keys_unsorted | last == $v' tests/crossVersion.baselines.json >/dev/null; then
+            echo "::notice::$LATEST is not the last of tests/crossVersion.baselines.json yet; not compared."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          then=$(node -p 'new Date(Date.parse(process.env.PUBLISHED) + 3600e3).toISOString()')
+          mkdir -p ".baselines/$LATEST" "$RUNNER_TEMP/today"
+          npm install --prefix ".baselines/$LATEST" --before "$then" --no-audit --no-fund --ignore-scripts "supergateway@$LATEST"
+          npm install --prefix "$RUNNER_TEMP/today" --no-audit --no-fund --ignore-scripts "supergateway@$LATEST"
+          tree() { jq -r '.packages | to_entries[] | "\(.key) \(.value.version)"' "$1/node_modules/.package-lock.json" | sort; }
+          tree ".baselines/$LATEST" > "$RUNNER_TEMP/then.txt"
+          tree "$RUNNER_TEMP/today" > "$RUNNER_TEMP/now.txt"
+          test -s "$RUNNER_TEMP/then.txt"
+          if diff "$RUNNER_TEMP/then.txt" "$RUNNER_TEMP/now.txt" > "$RUNNER_TEMP/changed.txt"; then
+            echo "Every dependency is the one it was released with." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            { echo "Dependencies of $LATEST that changed since it was released:"; echo '```'; cat "$RUNNER_TEMP/changed.txt"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: The two side by side
+        if: steps.installed.outputs.changed == 'true'
+        timeout-minutes: 20
+        env:
+          SUPERGATEWAY_BASELINES: .baselines
+          SUPERGATEWAY_SAME_VERSION: '1'
+          SUPERGATEWAY_TEST_ENTRY: ${{ runner.temp }}/today/node_modules/supergateway/dist/index.js
+        run: node --import tsx --test --test-concurrency=1 tests/sideBySide.test.ts
+
+  # The newest version of each client the release was tested with, against the
+  # release. The drivers are the release's own; a client whose new version they
+  # don't fit fails here too, and then the driver is what needs the change.
+  clients:
+    name: Newest ${{ matrix.client }} client
+    needs: latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        client: [TypeScript, Python, Ruby]
+    env:
+      LATEST: ${{ needs.latest.outputs.version }}
+    steps:
+      - name: Checkout the release
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: v${{ needs.latest.outputs.version }}
+      - name: Set up Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Install the release
+        run: |
+          mkdir -p "$RUNNER_TEMP/today"
+          npm install --prefix "$RUNNER_TEMP/today" --no-audit --no-fund "supergateway@$LATEST"
+          echo "SUPERGATEWAY_TEST_ENTRY=$RUNNER_TEMP/today/node_modules/supergateway/dist/index.js" >> "$GITHUB_ENV"
+      - name: The TypeScript SDK
+        if: matrix.client == 'TypeScript'
+        run: |
+          npm install --no-save @modelcontextprotocol/sdk@latest
+          npm ls @modelcontextprotocol/sdk --depth 0
+          node tests/clients/run-battery.mjs node
+      - name: Set up Python
+        if: matrix.client == 'Python'
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.13'
+      - name: The Python SDK
+        if: matrix.client == 'Python'
+        run: |
+          pip install --upgrade mcp
+          node tests/clients/run-battery.mjs python python tests/clients/battery.py
+      - name: Set up Ruby
+        if: matrix.client == 'Ruby'
+        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+        with:
+          ruby-version: '3.3'
+      - name: The Ruby client
+        if: matrix.client == 'Ruby'
+        run: |
+          gem install ruby-mcp-client
+          node tests/clients/run-battery.mjs ruby ruby tests/clients/battery.rb
+
   # One issue per channel, found by its exact title and label, so a channel
   # that keeps failing keeps one issue. A failed job counts, and so does a
   # cancelled one: a job that runs out of time is cancelled. A skipped one
-  # changes nothing. If the whole run is cancelled, this doesn't run.
+  # changes nothing. If the whole run is cancelled, this doesn't run, nor on
+  # another branch, where a failure is the branch's.
   report:
     name: Open, update or close the channel issues
-    if: ${{ !cancelled() }}
-    needs: [latest, npm, docker-hub, ghcr, tap, homebrew-core, winget, scoop, client-metadata]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    needs: [latest, npm, docker-hub, ghcr, tap, homebrew-core, winget, scoop, client-metadata, dependencies, clients]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -467,6 +588,8 @@ jobs:
             winget|${{ needs.winget.result }}
             Scoop|${{ needs.scoop.result }}
             OAuth client documents|${{ needs.client-metadata.result }}
+            Today's dependencies|${{ needs.dependencies.result }}
+            Newest clients|${{ needs.clients.result }}
         run: |
           set -euo pipefail
           gh label create channel-health --color B60205 \
@@ -480,6 +603,10 @@ jobs:
             if [ "$result" = failure ] || [ "$result" = cancelled ]; then
               if [ "$channel" = 'OAuth client documents' ]; then
                 what="It fetches each \`docs/oauth/v<n>/client.json\` URL as an authorization server does, and checks it answers 200 itself, without a redirect, with its exact \`client_id\`. See \`.github/workflows/channels.yaml\` and \`.github/workflows/client-metadata.yaml\`."
+              elif [ "$channel" = "Today's dependencies" ]; then
+                what="It installs npm's \`latest\` with the dependencies npm gives it today, and compares it with the same version as it was installed when it came out. A user who installs it now gets what differs. See \`.github/workflows/channels.yaml\` and \`tests/sideBySide.test.ts\`."
+              elif [ "$channel" = 'Newest clients' ]; then
+                what="It runs the newest version of each client against npm's \`latest\`. The client changed, or its driver in \`tests/clients\` doesn't fit its new version. See \`.github/workflows/channels.yaml\`."
               else
                 what="It installs supergateway from the channel on a clean runner, checks that \`--version\` is npm's \`latest\` (within the hours the channel has to follow a release), and holds a real MCP session through it. See \`.github/workflows/channels.yaml\` and \`scripts/channel-check.mjs\`."
               fi

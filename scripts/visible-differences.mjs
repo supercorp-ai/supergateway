@@ -19,12 +19,24 @@
 // stop the gateway) and tests/releasedTests.intended.json (a release's own
 // tests that no longer hold). An entry taken out needs nothing.
 //
+// Before a release, it says all of them at once: everything listed against the
+// version npm calls `latest`, which is what users with no version of their own
+// run until then. Publishing to `latest` needs the code of that list too
+// (.github/workflows/npm-publish.yaml), given by who decides on the release.
+//
 // Usage: node scripts/visible-differences.mjs <base> <head>
-// with PR and GITHUB_REPOSITORY, and GH_TOKEN for `gh`. Needs Node 24, which
-// reads TypeScript.
+//          with PR and GITHUB_REPOSITORY, and GH_TOKEN for `gh`
+//        node scripts/visible-differences.mjs release <npm latest>
+//          with NOTICED, the code
+// Needs Node 24, which reads TypeScript.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, mkdtempSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -43,6 +55,13 @@ export function entries({ intended = {}, stopsTheGateway = [] }, tests = {}) {
     all[name] = { was: 'known to nobody', now: 'stops the gateway' }
   return all
 }
+
+/** Every entry against one release, and the clients that stop the gateway. */
+export const against = (release, { intended = {}, stopsTheGateway }, tests) =>
+  entries(
+    { intended: { [release]: intended[release] ?? {} }, stopsTheGateway },
+    { [release]: tests[release] ?? {} },
+  )
 
 /** The entries of `head` that `base` doesn't have as they are, by name. */
 export const added = (base, head) =>
@@ -88,8 +107,49 @@ async function at(commit) {
   )
 }
 
+const say = (text) => {
+  console.log(text)
+  const { GITHUB_STEP_SUMMARY } = process.env
+  if (GITHUB_STEP_SUMMARY) appendFileSync(GITHUB_STEP_SUMMARY, `${text}\n`)
+}
+
+const sayEach = (list) => {
+  for (const [name, { was, now }] of list)
+    say(
+      `- ${name}\n  - was: \`${JSON.stringify(was)}\`\n  - now: \`${JSON.stringify(now)}\``,
+    )
+}
+
+async function beforeRelease(latest) {
+  if (!/^\d+\.\d+\.\d+$/.test(latest ?? ''))
+    throw new Error(`Not a stable version: ${latest}`)
+  const listed = await import('../tests/crossVersion.intended.ts')
+  const tests = JSON.parse(
+    readFileSync('tests/releasedTests.intended.json', 'utf8'),
+  )
+  const compared = JSON.parse(
+    readFileSync('tests/crossVersion.baselines.json', 'utf8'),
+  )
+  // A list against another version says nothing about this one.
+  if (!compared[latest])
+    throw new Error(`${latest} is not in tests/crossVersion.baselines.json`)
+  const list = added({}, against(latest, listed, tests))
+  if (list.length === 0)
+    return say(`Nothing is listed that users of ${latest} would notice.`)
+  say(`What users of ${latest} would notice:\n`)
+  sayEach(list)
+  const code = codeOf(list)
+  if (process.env.NOTICED?.trim() === code)
+    return say(`\nAgreed to, as ${code}.`)
+  say(
+    `\nNot agreed to. If all of it is meant, publish with \`noticed\` set to \`${code}\`.`,
+  )
+  process.exitCode = 1
+}
+
 async function main([base, head]) {
-  const { PR, GITHUB_REPOSITORY, GITHUB_STEP_SUMMARY } = process.env
+  if (base === 'release') return beforeRelease(head)
+  const { PR, GITHUB_REPOSITORY } = process.env
   if (!base || !head || !PR || !GITHUB_REPOSITORY)
     throw new Error(
       'Usage: PR=<n> GITHUB_REPOSITORY=<owner/repo> node scripts/visible-differences.mjs <base> <head>',
@@ -97,16 +157,9 @@ async function main([base, head]) {
   // What the pull request adds, not what its base lacks: from where it left.
   const from = run('git', 'merge-base', base, head).trim()
   const list = added(await at(from), await at(head))
-  const say = (text) => {
-    console.log(text)
-    if (GITHUB_STEP_SUMMARY) appendFileSync(GITHUB_STEP_SUMMARY, `${text}\n`)
-  }
   if (list.length === 0) return say('Nothing new that users would notice.')
   say(`${list.length} new thing(s) users of a release would notice:\n`)
-  for (const [name, { was, now }] of list)
-    say(
-      `- ${name}\n  - was: \`${JSON.stringify(was)}\`\n  - now: \`${JSON.stringify(now)}\``,
-    )
+  sayEach(list)
   const code = codeOf(list)
   const comments = JSON.parse(
     run(

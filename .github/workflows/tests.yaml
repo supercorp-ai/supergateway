@@ -143,7 +143,7 @@ jobs:
           gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
             --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/files.txt"
           touches() { if grep -Eq "$1" "$RUNNER_TEMP/files.txt"; then echo true; else echo false; fi; }
-          source=$(touches '^(src/|package[^/]*\.json$|tests/crossVersion|tests/sideBySide|tests/realSetups|tests/helpers/(process-upgrade|config-matrix|side-by-side|real-setups|rude-clients|browser-pages)\.ts$|tests/helpers/(counted|setup)-peer\.mjs$|scripts/(released-tests|install-baselines)\.mjs$)')
+          source=$(touches '^(src/|package[^/]*\.json$|tests/crossVersion|tests/sideBySide|tests/realSetups|tests/helpers/(process-upgrade|config-matrix|side-by-side|real-setups|rude-clients|browser-pages|random-clients|start-time)\.ts$|tests/helpers/(counted|setup)-peer\.mjs$|scripts/(released-tests|install-baselines)\.mjs$)')
           # What an image does depends on the package in it too.
           images=$(touches '^(src/|package[^/]*\.json$|docker/|docker-bake\.hcl$|scripts/pack-release\.mjs$|tests/(dockerImages|imagesSideBySide|crossVersion)|tests/helpers/(images|side-by-side)\.ts$|tests/helpers/setup-peer\.mjs$)')
           echo "Touches src/, package*.json or the side-by-side checks: $source"
@@ -686,9 +686,9 @@ jobs:
 
   # The latest release beside this build again, in the setups people run
   # (tests/sideBySide.test.ts): every combination of options in public
-  # projects, clients that break off or send what they shouldn't, and every
-  # kind of web page, extension and app at every kind of name. In parts at
-  # once, about two minutes each.
+  # projects, clients that break off or send what they shouldn't, every kind
+  # of web page, extension and app at every kind of name, random requests, and
+  # how long it takes to start. In parts at once, a few minutes each.
   setups:
     needs: changes
     if: needs.changes.outputs.source == 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
@@ -703,6 +703,7 @@ jobs:
           - { part: SSE and WebSocket clients, tests: 'badly behaved (sse|ws) clients' }
           - { part: Streamable HTTP clients, tests: 'badly behaved (stateless|stateful) clients' }
           - { part: bridges and web pages, tests: 'clients of a bridge|web pages' }
+          - { part: random requests and start time, tests: 'random requests|starts and answers' }
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -721,6 +722,9 @@ jobs:
         env:
           SUPERGATEWAY_BASELINES: .baselines
           TESTS: ${{ matrix.tests }}
+          # The same random requests on every pull request, so that one never
+          # fails for another's; new ones each time main is tested to release.
+          SUPERGATEWAY_SEED: ${{ github.event_name == 'workflow_dispatch' && github.run_id || '1' }}
         run: |
           set -euo pipefail
           node --import tsx --test --test-reporter=tap --test-concurrency=1 --test-name-pattern="$TESTS" tests/sideBySide.test.ts | tee "$RUNNER_TEMP/setups.tap"

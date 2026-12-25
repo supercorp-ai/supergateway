@@ -18,6 +18,11 @@ on:
         required: false
         type: string
         default: ''
+      noticed:
+        description: For latest, when users will notice anything. The code of that list, which a run without it prints and stops at
+        required: false
+        type: string
+        default: ''
 
 concurrency:
   group: npm-publish
@@ -90,6 +95,14 @@ jobs:
           npm pack "supergateway@$rc" --ignore-scripts --prefer-online --pack-destination "$dir"
           node scripts/compare-candidate.mjs "$dir/supergateway-$rc.tgz" .release/supergateway.tgz "$dir"
           echo "CANDIDATE=$dir/supergateway-$rc.tgz" >> "$GITHUB_ENV"
+
+      # Everything written down as different from what `latest` is now, in one
+      # list, agreed to by its code.
+      - name: What users will notice is agreed to
+        if: inputs.channel == 'latest'
+        env:
+          NOTICED: ${{ inputs.noticed }}
+        run: node scripts/visible-differences.mjs release "$(jq -er .latest "$RUNNER_TEMP/tags-before.json")"
 
       # The soak must have run on the exact RC tarball being promoted, for 15
       # hours, unless soak_waiver gives a reason. On next, a waiver is

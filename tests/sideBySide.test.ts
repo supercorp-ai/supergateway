@@ -26,6 +26,8 @@ import {
   rudeLines,
 } from './helpers/rude-clients.js'
 import { browserPages, pagesServer } from './helpers/browser-pages.js'
+import { randomClients } from './helpers/random-clients.js'
+import { medianStart } from './helpers/start-time.js'
 
 /**
  * The latest release beside this build, in the setups people really run and
@@ -37,7 +39,13 @@ import { browserPages, pagesServer } from './helpers/browser-pages.js'
  * - a client that doesn't behave: rude-clients.ts breaks off anywhere, and
  *   sends what it shouldn't (#491 stopped the SSE gateway that way);
  * - a page, extension or app at a name nobody thought of: browser-pages.ts
- *   asks from every kind at every kind of name (#508 refused some).
+ *   asks from every kind at every kind of name (#508 refused some);
+ * - a request nobody wrote a case for: random-clients.ts makes them from a
+ *   seed, the same one on every pull request and a new one before a release.
+ *
+ * With SUPERGATEWAY_SAME_VERSION, `SUPERGATEWAY_TEST_ENTRY` is that release
+ * too, installed with the dependencies npm gives it today: nothing may
+ * differ, listed or not (.github/workflows/channels.yaml, every day).
  *
  * Only the latest release: most projects follow no version, so that is what
  * they run when the next one comes. A difference is a failure unless it is
@@ -60,7 +68,8 @@ const entries = {
   ),
   build: resolve(process.env.SUPERGATEWAY_TEST_ENTRY ?? 'dist/index.js'),
 }
-const listed = (group: string) => intended[release]?.[group]
+const listed = (group: string) =>
+  process.env.SUPERGATEWAY_SAME_VERSION ? undefined : intended[release]?.[group]
 const options = {
   timeout: gatewayTimeout(480000),
   skip: baselineDir ? false : 'set SUPERGATEWAY_BASELINES: npm run test:setups',
@@ -137,6 +146,40 @@ test(
       listed('badly behaved clients of a bridge'),
     ),
 )
+
+test(
+  `random requests get what they get from ${release}`,
+  options,
+  async (t) => {
+    const seed = process.env.SUPERGATEWAY_SEED || '1'
+    t.diagnostic(`seed ${seed}`)
+    await compareCases(
+      t,
+      release,
+      randomClients(seed, 20),
+      (client, side) => observeRude(t, entries[side], client),
+      listed('random requests'),
+    )
+  },
+)
+
+// Clients give a server only so long: one drops it if its first answer takes
+// 10 to 20 seconds. Far more than a start takes, so what is refused here is a
+// start that got much slower, not a machine that was busy.
+test(`starts and answers about as fast as ${release}`, options, async (t) => {
+  for (const flags of [[], ['--outputTransport', 'streamableHttp']]) {
+    const [was, now] = await medianStart(
+      [entries.release, entries.build],
+      flags,
+    )
+    const told = `${flags.at(-1) ?? 'sse'}: ${was} ms on ${release}, ${now} ms here`
+    t.diagnostic(told)
+    assert.ok(
+      now <= was * 1.5 + 300,
+      `much slower to its first answer, ${told}`,
+    )
+  }
+})
 
 test(
   `web pages, extensions and apps are served where ${release} serves them`,

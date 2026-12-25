@@ -1,7 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import {
   added,
+  against,
   approver,
   codeOf,
   entries,
@@ -82,3 +84,56 @@ test("only an admin's comment with the code, on a line of its own, approves", ()
     'maintainer',
   )
 })
+
+test('before a release: all that is listed against latest, and nothing else', () => {
+  const lists = {
+    intended: {
+      '1.0.0': { group: { old: { was: 1, now: 2, why: '' } } },
+      '1.1.0': { group: { new: { was: 1, now: 2, why: '' } } },
+    },
+    stopsTheGateway: ['sse: a client'],
+  }
+  const tests = { '1.0.0': { 'a: old': '' }, '1.1.0': { 'a: new': '' } }
+  assert.deepEqual(Object.keys(against('1.1.0', lists, tests)), [
+    '1.1.0, group, new',
+    "1.1.0's own test, a: new",
+    'sse: a client',
+  ])
+  assert.deepEqual(Object.keys(against('1.2.0', lists, tests)), [
+    'sse: a client',
+  ])
+})
+
+// The script reads TypeScript, as Node 24, which publishes, can.
+const readsTypeScript = {
+  skip:
+    !(process.features as { typescript?: unknown }).typescript &&
+    'needs a Node that reads TypeScript',
+}
+
+test(
+  'publishing stops at a list whose code was not given, and goes on with it',
+  readsTypeScript,
+  () => {
+    const run = (latest: string, noticed = '') =>
+      spawnSync(
+        process.execPath,
+        ['scripts/visible-differences.mjs', 'release', latest],
+        {
+          encoding: 'utf8',
+          env: { ...process.env, NOTICED: noticed, GITHUB_STEP_SUMMARY: '' },
+        },
+      )
+    // 4.2.2 has differences listed for good: it is behind every later release.
+    const refused = run('4.2.2')
+    assert.equal(refused.status, 1, refused.stderr)
+    const code = /set to `([0-9a-f]{8})`/.exec(refused.stdout)?.[1]
+    assert.ok(code, refused.stdout)
+    const agreed = run('4.2.2', code)
+    assert.equal(agreed.status, 0, agreed.stdout + agreed.stderr)
+    assert.equal(run('4.2.2', 'ffffffff').status, 1)
+    // Not compared with, so nothing can be said of it.
+    assert.match(run('0.0.1').stderr, /not in tests\/crossVersion\.baselines/)
+    assert.match(run('4.6.0-rc.1').stderr, /Not a stable version/)
+  },
+)

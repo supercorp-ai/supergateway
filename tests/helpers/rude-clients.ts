@@ -26,7 +26,7 @@ import {
  * then stopped the whole gateway. Every check passed, as each had clients
  * that behave.
  */
-type Served = 'sse' | 'ws' | 'stateless' | 'stateful'
+export type Served = 'sse' | 'ws' | 'stateless' | 'stateful'
 
 const FLAGS: Record<Served, string[]> = {
   sse: [],
@@ -374,7 +374,7 @@ const sse: Case[] = [
 ]
 
 // A WebSocket's bytes, so that a client can stop anywhere.
-const upgrade = (port: number, extra: Record<string, string> = {}) =>
+export const upgrade = (port: number, extra: Record<string, string> = {}) =>
   `GET /message HTTP/1.1\r\n` +
   Object.entries({
     Host: `127.0.0.1:${port}`,
@@ -391,7 +391,7 @@ const upgrade = (port: number, extra: Record<string, string> = {}) =>
   '\r\n'
 
 /** A client's frame: masked, with a key of zeros, so its bytes are as is. */
-const frame = (payload: string, opcode = 1) => {
+export const frame = (payload: string, opcode = 1) => {
   const data = Buffer.from(payload)
   const head =
     data.length < 126

@@ -535,7 +535,7 @@ jobs:
         if: matrix.client == 'TypeScript'
         run: |
           npm install --no-save @modelcontextprotocol/sdk@latest
-          npm ls @modelcontextprotocol/sdk --depth 0
+          jq -r '"The SDK is \(.version)."' node_modules/@modelcontextprotocol/sdk/package.json
           node tests/clients/run-battery.mjs node
       - name: Set up Python
         if: matrix.client == 'Python'

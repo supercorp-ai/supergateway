@@ -184,7 +184,10 @@ export const comparable = (value: unknown, names: Record<string, string>) => {
         '<uuid>',
       )
       .replace(/\b\d+\.\d+\.\d+(-rc\.\d+)?\b/g, '<version>')
-      .replace(/\bpid[= ]\d+/gi, 'pid=<pid>'),
+      .replace(/\bpid[= ]\d+/gi, 'pid=<pid>')
+      // The page Express answers an error with lists the stack: where each
+      // copy is installed. That there is one is still compared.
+      .replace(/<br> &nbsp; &nbsp;at .*?(?=<\/pre>)/g, '<br><stack>'),
   )
 }
 

@@ -16,6 +16,7 @@ import { OwnedChildProcesses } from '../lib/ownedChildProcesses.js'
 import { pooledHealth, prepareSupplies } from '../lib/processSupply.js'
 import type { UrlLimits } from '../config/cliForEntry.js'
 import { modernRelayFor } from '../lib/modernHttp.js'
+import { answered } from '../lib/requestErrors.js'
 import { streamableHttpApp } from '../lib/streamableHttpApp.js'
 import {
   type InboundJwt,
@@ -134,20 +135,29 @@ export function stdioToStatefulStreamableHttpMount(
   )
 
   // Handle POST requests for client-to-server communication
-  app.post(streamableHttpPath, async (req, res) => {
-    if (children.closing) {
-      res.status(503).send('Gateway is shutting down')
-      return
-    }
-    if (await modern?.handle(req, res)) return
-    await sessions.post(req, res)
-  })
+  app.post(
+    streamableHttpPath,
+    answered(logger, async (req, res) => {
+      if (children.closing) {
+        res.status(503).send('Gateway is shutting down')
+        return
+      }
+      if (await modern?.handle(req, res)) return
+      await sessions.post(req, res)
+    }),
+  )
 
   // Handle GET requests for server-to-client notifications via SSE
-  app.get(streamableHttpPath, (req, res) => sessions.request(req, res))
+  app.get(
+    streamableHttpPath,
+    answered(logger, (req, res) => sessions.request(req, res)),
+  )
 
   // Handle DELETE requests for session termination
-  app.delete(streamableHttpPath, (req, res) => sessions.request(req, res))
+  app.delete(
+    streamableHttpPath,
+    answered(logger, (req, res) => sessions.request(req, res)),
+  )
 
   return {
     status: () => serverStatus(children, sessions.size, health, args),

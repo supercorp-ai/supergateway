@@ -171,6 +171,8 @@ function comparison(pattern) {
         ...suites[suite].env,
       },
       stdio: ['ignore', 'pipe', 'inherit'],
+      // Far more than any takes. One that never ends says so, by its name.
+      timeout: 12 * 60000,
     },
   )
 }
@@ -181,6 +183,7 @@ const patterns = [...new Set(chosen.map((plant) => plant.caught.source))]
 const control = comparison(patterns.join('|'))
 if (control.status !== 0) {
   console.log(control.stdout.slice(-6000))
+  if (control.signal) console.error('The comparisons did not end in time.')
   console.error(
     'NOT JUDGED: the comparisons fail without any plant, so no plant can be judged',
   )
@@ -202,10 +205,12 @@ for (const plant of chosen) {
   writeFileSync(plant.file, original.replace(plant.find, plant.replace))
   try {
     execFileSync('npm', ['run', suites[suite].build], { stdio: 'inherit' })
-    const { status, stdout } = comparison(plant.caught.source)
+    const { status, signal, stdout } = comparison(plant.caught.source)
     const differs = stdout.includes(plant.says ?? `differs from ${release}`)
     const ran = /# tests [1-9]/.test(stdout) || /ℹ tests [1-9]/.test(stdout)
-    if (status !== 0 && differs)
+    if (signal)
+      problems.push(`${plant.name}: the comparison did not end in time`)
+    else if (status !== 0 && differs)
       console.log(
         `Caught: the comparison failed with a difference from ${release}.`,
       )

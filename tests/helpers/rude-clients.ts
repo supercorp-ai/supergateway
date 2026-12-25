@@ -598,14 +598,16 @@ export interface RudeLines {
 }
 
 const initialized = '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+/** Until every request so far has its answer: how long depends on the machine. */
+const ANSWERED = 'answered'
 const LINES: Omit<RudeLines, 'remote'>[] = [
   {
     name: 'asks server/discover first, as Claude Code does, then initializes',
     input: [
       '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}',
-      700,
+      ANSWERED,
       initializeBody(2),
-      700,
+      ANSWERED,
       initialized,
       callBody(3),
     ],
@@ -613,7 +615,7 @@ const LINES: Omit<RudeLines, 'remote'>[] = [
   { name: 'calls before it initializes', input: [callBody(1)] },
   {
     name: 'initializes twice',
-    input: [initializeBody(1), 700, initializeBody(2)],
+    input: [initializeBody(1), ANSWERED, initializeBody(2)],
   },
   {
     name: 'sends lines that are not messages',
@@ -621,12 +623,12 @@ const LINES: Omit<RudeLines, 'remote'>[] = [
   },
   {
     name: 'leaves in the middle of a line',
-    input: [initializeBody(1), 700, { half: callBody(2).slice(0, 30) }],
+    input: [initializeBody(1), ANSWERED, { half: callBody(2).slice(0, 30) }],
     leaves: true,
   },
   {
     name: 'leaves while its call is running',
-    input: [initializeBody(1), 700, initialized, callBody(2, 1500), 200],
+    input: [initializeBody(1), ANSWERED, initialized, callBody(2, 1500), 200],
     leaves: true,
   },
   {
@@ -685,33 +687,37 @@ export async function observeLines(
   const exited = new Promise<string>((done) =>
     child.once('exit', (code, signal) => done(`exited (${code ?? signal})`)),
   )
+  const asked: string[] = []
+  const answers = () =>
+    out
+      .split('\n')
+      .slice(0, -1)
+      .map((line) => {
+        try {
+          return JSON.parse(line)
+        } catch {
+          return line
+        }
+      })
+  const answered = async (within: number) => {
+    const all = () =>
+      asked.every((id) => answers().some((each) => String(each?.id) === id))
+    const deadline = Date.now() + requestTimeout(within)
+    while (!all() && Date.now() < deadline) await delay(25)
+  }
   try {
     // Until it reads: it connects to the remote server first.
     await delay(requestTimeout(1200))
     for (const part of input)
-      if (typeof part === 'number') await delay(requestTimeout(part))
-      else if (typeof part === 'string') child.stdin.write(part + '\n')
-      else child.stdin.write(part.half)
+      if (part === ANSWERED) await answered(10000)
+      else if (typeof part === 'number') await delay(requestTimeout(part))
+      else if (typeof part === 'string') {
+        const id = /"id":(\d+)/.exec(part)?.[1]
+        if (id) asked.push(id)
+        child.stdin.write(part + '\n')
+      } else child.stdin.write(part.half)
     if (leaves) child.stdin.end()
-    const asked = input
-      .filter((part): part is string => typeof part === 'string')
-      .map((line) => /"id":(\d+)/.exec(line)?.[1])
-      .filter((id) => id !== undefined)
-    const answers = () =>
-      out
-        .split('\n')
-        .slice(0, -1)
-        .map((line) => {
-          try {
-            return JSON.parse(line)
-          } catch {
-            return line
-          }
-        })
-    const all = () =>
-      asked.every((id) => answers().some((each) => String(each?.id) === id))
-    const deadline = Date.now() + requestTimeout(leaves ? 1500 : 4000)
-    while (!all() && Date.now() < deadline) await delay(25)
+    await answered(leaves ? 1500 : 4000)
     const ended = await Promise.race([
       exited,
       delay(requestTimeout(leaves ? 6000 : 300)).then(() => 'still running'),

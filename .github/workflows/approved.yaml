@@ -1,0 +1,41 @@
+name: Approved differences
+
+# A maintainer's `approved <code>` comment on a pull request runs the check
+# that asked for it again (scripts/visible-differences.mjs, which reads the
+# comment and decides). Nothing of the pull request runs here.
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  again:
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, 'approved ')
+    name: Run the check again
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Re-run the failed jobs of its last Tests run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.issue.number }}
+          LOGIN: ${{ github.event.comment.user.login }}
+        run: |
+          set -euo pipefail
+          if [ "$(gh api "repos/$GH_REPO/collaborators/$LOGIN/permission" --jq .permission)" != admin ]; then
+            echo "$LOGIN is not an admin; the check would not count this."
+            exit 0
+          fi
+          sha=$(gh pr view "$PR" --json headRefOid --jq .headRefOid)
+          run=$(gh run list --workflow tests.yaml --commit "$sha" --event pull_request --limit 1 --json databaseId,status,conclusion \
+            --jq '.[] | select(.status == "completed" and .conclusion != "success") | .databaseId')
+          if [ -z "$run" ]; then
+            echo "No finished, failed run of Tests for $sha: one still running reads the comment itself."
+            exit 0
+          fi
+          gh run rerun "$run" --failed

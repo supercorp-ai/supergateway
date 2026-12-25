@@ -196,3 +196,10 @@ export const intended: Record<
   },
   '4.2.2': { 'command line': browserWarnings, 'HTTP answers': emptyAnswers },
 }
+
+/**
+ * Clients that stop the whole gateway (tests/helpers/rude-clients.ts), here
+ * as on the latest release: no difference, and not right either. One that
+ * isn't here and stops it fails the test. Empty is how it should be.
+ */
+export const stopsTheGateway: string[] = []

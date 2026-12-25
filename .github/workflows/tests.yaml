@@ -125,6 +125,7 @@ jobs:
       pull-requests: read
     outputs:
       source: ${{ steps.files.outputs.source }}
+      images: ${{ steps.files.outputs.images }}
     steps:
       # The side-by-side comparisons themselves count too: a check added
       # there has to be seen to run against the releases it compares.
@@ -136,18 +137,18 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-            echo "source=true" >> "$GITHUB_OUTPUT"
+            printf 'source=true\nimages=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
             --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/files.txt"
-          if grep -Eq '^(src/|package[^/]*\.json$|tests/crossVersion|tests/helpers/process-upgrade\.ts$|tests/helpers/config-matrix\.ts$|tests/helpers/counted-peer\.mjs$|scripts/released-tests\.mjs$)' "$RUNNER_TEMP/files.txt"; then
-            source=true
-          else
-            source=false
-          fi
+          touches() { if grep -Eq "$1" "$RUNNER_TEMP/files.txt"; then echo true; else echo false; fi; }
+          source=$(touches '^(src/|package[^/]*\.json$|tests/crossVersion|tests/sideBySide|tests/realSetups|tests/helpers/(process-upgrade|config-matrix|side-by-side|real-setups|rude-clients|browser-pages)\.ts$|tests/helpers/(counted|setup)-peer\.mjs$|scripts/(released-tests|install-baselines)\.mjs$)')
+          # What an image does depends on the package in it too.
+          images=$(touches '^(src/|package[^/]*\.json$|docker/|docker-bake\.hcl$|scripts/pack-release\.mjs$|tests/(dockerImages|imagesSideBySide|crossVersion)|tests/helpers/(images|side-by-side)\.ts$|tests/helpers/setup-peer\.mjs$)')
           echo "Touches src/, package*.json or the side-by-side checks: $source"
-          echo "source=$source" >> "$GITHUB_OUTPUT"
+          echo "Touches what the images are made of, or their checks: $images"
+          printf 'source=%s\nimages=%s\n' "$source" "$images" >> "$GITHUB_OUTPUT"
 
   # Ten seconds, and it found nine real defects the suite never did — the three
   # `transport.send()` crashes users reported, three `transport.close()` calls
@@ -191,6 +192,37 @@ jobs:
         run: |
           PR_BODY="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.body // ""')" \
             node scripts/old-assertions.mjs "$BASE" "$HEAD"
+
+  # A difference users of a release would notice is written down in
+  # tests/crossVersion.intended.ts, or the side-by-side checks fail. Writing
+  # it down is up to whoever makes the change, so a new one also needs a
+  # maintainer's comment on the pull request: `approved <code>`, the code this
+  # job prints. approved.yaml then runs this again. It doesn't stop the rest
+  # of the run: what it waits for is a person.
+  approved:
+    if: github.event_name == 'pull_request'
+    name: What users would notice is approved
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: New differences, and who approved them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/visible-differences.mjs "$BASE" "$HEAD"
 
   lint:
     name: Lint
@@ -652,6 +684,96 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
 
+  # The latest release beside this build again, in the setups people run
+  # (tests/sideBySide.test.ts): every combination of options in public
+  # projects, clients that break off or send what they shouldn't, and every
+  # kind of web page, extension and app at every kind of name. In parts at
+  # once, about two minutes each.
+  setups:
+    needs: changes
+    if: needs.changes.outputs.source == 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
+    name: Real setups / ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: command lines, tests: 'real setups|with no --port|--version' }
+          - { part: SSE and WebSocket clients, tests: 'badly behaved (sse|ws) clients' }
+          - { part: Streamable HTTP clients, tests: 'badly behaved (stateless|stateful) clients' }
+          - { part: bridges and web pages, tests: 'clients of a bridge|web pages' }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Build, and install the latest release
+        run: npm run pretest:setups
+      - name: The same setups on the latest release and this build
+        timeout-minutes: 10
+        shell: bash
+        env:
+          SUPERGATEWAY_BASELINES: .baselines
+          TESTS: ${{ matrix.tests }}
+        run: |
+          set -euo pipefail
+          node --import tsx --test --test-reporter=tap --test-concurrency=1 --test-name-pattern="$TESTS" tests/sideBySide.test.ts | tee "$RUNNER_TEMP/setups.tap"
+          # A name that matches no test passes too.
+          grep -Eqx '# pass [1-9][0-9]*' "$RUNNER_TEMP/setups.tap"
+          grep -qx '# skipped 0' "$RUNNER_TEMP/setups.tap"
+      - name: Stop the rest of the run (this job failed)
+        if: failure()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
+
+  # And its published images beside the ones this checkout builds
+  # (tests/imagesSideBySide.test.ts): what they hold, and what a container
+  # does in each way people run one.
+  images:
+    needs: changes
+    if: needs.changes.outputs.images == 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
+    name: Images side by side / ${{ matrix.system }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: Alpine, variants: base uvx deno }
+          - { system: Debian, variants: debian uvx-debian deno-debian }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Pack exact package
+        run: npm run pack:release
+      - name: The same containers on the latest release and this build
+        timeout-minutes: 20
+        env:
+          RUN_DOCKER_TESTS: '1'
+          DOCKER_TEST_VARIANTS: ${{ matrix.variants }}
+        run: node --import tsx --test tests/imagesSideBySide.test.ts
+      - name: Stop the rest of the run (this job failed)
+        if: failure()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
+
   released-tests:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     name: The tests of ${{ matrix.release }} against this build (${{ matrix.shard }}/2)
@@ -1089,6 +1211,7 @@ jobs:
     needs:
       - changes
       - old-tests
+      - approved
       - test
       - lint
       - supercov
@@ -1097,6 +1220,8 @@ jobs:
       - python-client
       - sdk
       - versions
+      - setups
+      - images
       - released-tests
       - compat
       - package
@@ -1115,12 +1240,15 @@ jobs:
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            # versions only when the change touches src/ or package*.json.
+            # The side-by-side checks only when the change touches what they
+            # compare.
             echo "$RESULTS" | jq -e '
-              ([.changes, .["old-tests"], .lint, .coverage, .["coverage-gate"]] | all(.result == "success"))
-              and (.changes.outputs.source == "false" or .versions.result == "success")
+              ([.changes, .["old-tests"], .approved, .lint, .coverage, .["coverage-gate"]] | all(.result == "success"))
+              and (.changes.outputs.source == "false" or ([.versions, .setups] | all(.result == "success")))
+              and (.changes.outputs.images == "false" or .images.result == "success")
             ' > /dev/null
           else
             test "$GITHUB_REF" = refs/heads/main
-            echo "$RESULTS" | jq -e 'all(.[]; .result == "success")' > /dev/null
+            # Two jobs are about a pull request, and skipped here.
+            echo "$RESULTS" | jq -e 'del(.["old-tests"], .approved) | all(.[]; .result == "success")' > /dev/null
           fi

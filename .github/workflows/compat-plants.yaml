@@ -14,13 +14,27 @@ on:
     paths:
       - 'scripts/compat-plants.mjs'
       - 'tests/crossVersion*'
+      - 'tests/sideBySide.test.ts'
+      - 'tests/imagesSideBySide.test.ts'
+      - 'tests/realSetups.json'
       - 'tests/helpers/process-upgrade.ts'
       - 'tests/helpers/config-matrix.ts'
       - 'tests/helpers/counted-peer.mjs'
+      - 'tests/helpers/side-by-side.ts'
+      - 'tests/helpers/real-setups.ts'
+      - 'tests/helpers/rude-clients.ts'
+      - 'tests/helpers/browser-pages.ts'
+      - 'tests/helpers/setup-peer.mjs'
+      - 'tests/helpers/images.ts'
+      - 'docker/base.Dockerfile'
       - 'src/config/configProcesses.ts'
       - 'src/lib/slowInitialize.ts'
       - 'src/lib/processPool.ts'
       - 'src/lib/processSupply.ts'
+      - 'src/lib/browserGuard.ts'
+      - 'src/cliOptions.ts'
+      - 'src/gateways/streamableHttpUpstream.ts'
+      - 'src/gateways/statefulSessions.ts'
       - '.github/workflows/compat-plants.yaml'
 
 permissions:
@@ -32,9 +46,16 @@ concurrency:
 
 jobs:
   plants:
-    name: Each planted break is caught
+    name: Each planted break is caught / ${{ matrix.suite }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { suite: versions, prepare: 'pretest:versions' }
+          - { suite: setups, prepare: 'pretest:setups' }
+          - { suite: images, prepare: 'pack:release' }
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -46,7 +67,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Build, and install the releases
-        run: npm run pretest:versions
+        run: npm run ${{ matrix.prepare }}
       - name: Plant each break, and expect the comparison to fail
         timeout-minutes: 35
-        run: node scripts/compat-plants.mjs
+        run: node scripts/compat-plants.mjs ${{ matrix.suite }}

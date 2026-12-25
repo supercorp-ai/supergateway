@@ -1,0 +1,161 @@
+name: Roll back a release
+
+# The way back when a release breaks someone: npm `latest`, the Docker names
+# without a version, the Homebrew tap and GitHub's latest release, pointed at
+# an earlier release again (scripts/rollback.mjs). Most projects follow no
+# version, so they have it at their next start, without doing anything.
+#
+#   gh workflow run rollback.yaml -f version=4.4.0            what would move
+#   gh workflow run rollback.yaml -f version=4.4.0 -f apply=true     move it
+#
+# npm needs a trusted publisher for this file, set up once by a maintainer on
+# npmjs.com: repository supercorp-ai/supergateway, workflow rollback.yaml,
+# environment npm, with only "Allow npm dist-tag" on. Without it that job
+# fails, saying the command to run by hand, and the others still move.
+#
+# A pull request that touches this runs it all on stand-ins
+# (scripts/rollback-rehearsal.mjs) and shows the plan for the real channels.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The earlier release to go back to, x.y.z
+        required: true
+        type: string
+      apply:
+        description: Move the channels. Off, it only shows what would move
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - '.github/workflows/rollback.yaml'
+      - 'scripts/rollback*.mjs'
+      - 'docker-bake.hcl'
+
+permissions:
+  contents: read
+
+# Never beside a publish, which moves the same names.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('rollback-{0}', github.ref) || 'npm-publish' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # On a pull request, the release before the latest one.
+  VERSION: ${{ inputs.version || '4.4.0' }}
+
+jobs:
+  rehearse:
+    if: ${{ !inputs.apply }}
+    name: Rehearse it on stand-ins
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Install crane
+        run: go install github.com/google/go-containerregistry/cmd/crane@v0.22.1 && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: A throwaway registry
+        run: docker run -d -p 127.0.0.1:5000:5000 --name registry registry:2
+      - name: Release, roll back, and check every name
+        run: |
+          released=$(npm view supergateway version)
+          node scripts/rollback-rehearsal.mjs "$released" "$VERSION"
+
+  plan:
+    name: What would move
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Install crane
+        run: go install github.com/google/go-containerregistry/cmd/crane@v0.22.1 && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Read every channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/rollback.mjs plan "$VERSION"
+
+  npm:
+    if: inputs.apply && github.ref == 'refs/heads/main'
+    needs: plan
+    name: npm latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      # Moving a dist-tag with a trusted publisher needs npm 11.21 or later.
+      - run: npm install -g npm@11.21.0
+      - run: node scripts/rollback.mjs apply "$VERSION" npm
+
+  others:
+    if: inputs.apply && github.ref == 'refs/heads/main'
+    needs: plan
+    name: ${{ matrix.channel }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      packages: write
+    strategy:
+      # One that fails doesn't keep the others on the broken release.
+      fail-fast: false
+      matrix:
+        channel: [docker, homebrew, github]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        if: matrix.channel == 'docker'
+        with:
+          go-version: stable
+          cache: false
+      - name: Install crane
+        if: matrix.channel == 'docker'
+        run: go install github.com/google/go-containerregistry/cmd/crane@v0.22.1 && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Login to GHCR
+        if: matrix.channel == 'docker'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Login to Docker Hub
+        if: matrix.channel == 'docker'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      # npm moves in its own job, so either may be first.
+      - name: Move it, and read it back
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAP_TOKEN: ${{ matrix.channel == 'homebrew' && secrets.HOMEBREW_TAP_TOKEN || '' }}
+          CHANNEL_NAME: ${{ matrix.channel }}
+        run: node scripts/rollback.mjs apply "$VERSION" "$CHANNEL_NAME"

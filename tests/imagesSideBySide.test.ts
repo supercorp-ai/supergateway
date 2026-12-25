@@ -257,10 +257,19 @@ async function container(
     const sessions: unknown[] = []
     for (let i = 0; i < (way.sessions ?? 1); i++) {
       const client = new Client({ name: 'image', version: '1' })
-      await client.connect(new SSEClientTransport(new URL(`${base}/sse`)))
-      const { content } = await client.callTool({ name: 'echo', arguments: {} })
-      sessions.push([client.getServerVersion(), content])
-      await client.close()
+      const transport = new SSEClientTransport(new URL(`${base}/sse`))
+      try {
+        await client.connect(transport)
+        const { content } = await client.callTool({
+          name: 'echo',
+          arguments: {},
+        })
+        sessions.push([client.getServerVersion(), content])
+      } finally {
+        // One that was refused tries again until it is closed, and the
+        // process would never end.
+        await transport.close()
+      }
     }
     const health = await fetch(`${base}/healthz`).then(
       async (answer) => `${answer.status} ${await answer.text()}`,

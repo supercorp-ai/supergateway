@@ -24,11 +24,13 @@ export const answered =
     logger: Logger,
     handler: (req: Request, res: Response) => Promise<unknown>,
   ): RequestHandler =>
-  (req, res) => {
-    handler(req, res).catch((error: unknown) => {
+  async (req, res) => {
+    try {
+      await handler(req, res)
+    } catch (error) {
       logger.error('Error handling MCP request:', error)
       if (!res.headersSent) internalError(res)
       // One already answered whole is left to arrive.
       else if (!res.writableEnded) res.destroy()
-    })
+    }
   }

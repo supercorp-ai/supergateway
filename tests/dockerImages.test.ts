@@ -227,6 +227,20 @@ for (const variant of VARIANTS)
     },
   )
 
+for (const base of Object.keys(BASES))
+  test(
+    `docker: ${base} runs a locally installed command through npx`,
+    { skip: !ENABLED, timeout: 120000 },
+    () => {
+      const image = `${TAG}:${base}`
+      assert.match(shell(image, 'npx --version').trim(), /^11\./)
+      assert.equal(
+        shell(image, 'npx --offline -y supergateway --version').trim(),
+        manifest().version,
+      )
+    },
+  )
+
 for (const uvx of ['uvx', 'uvx-debian'])
   test(
     `docker: the ${uvx} image executes uv, uvx and Python`,

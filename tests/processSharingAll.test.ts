@@ -154,6 +154,60 @@ test(
   },
 )
 
+// Accepted, and its process kept for the requests after it.
+for (const processSharing of ['all', 'sequential'])
+  test(
+    `processSharing "${processSharing}": a 2026-07-28 notification is answered 202`,
+    options,
+    async (t) => {
+      const dir = pidDirectory(t)
+      const { base, gateway: launched } = await gateway(t, {
+        ...shared(dir, { processSharing }),
+        outputTransport: 'streamableHttp',
+      })
+      const modern = (body: { method: string; params: object }, headers = {}) =>
+        post(
+          `${base}/mcp`,
+          {
+            ...body,
+            params: {
+              ...body.params,
+              _meta: {
+                'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+                'io.modelcontextprotocol/clientInfo': {
+                  name: 'notifier',
+                  version: '1',
+                },
+                'io.modelcontextprotocol/clientCapabilities': {},
+              },
+            },
+          },
+          {
+            'mcp-protocol-version': '2026-07-28',
+            'mcp-method': body.method,
+            ...headers,
+          },
+        )
+      const ping = () => modern(call(1), { 'mcp-name': 'ping' })
+      assert.equal((await ping()).messages[0].result.content[0].text, 'pong')
+      for (const [method, params] of [
+        ['notifications/cancelled', { requestId: 99 }],
+        ['notifications/roots/list_changed', {}],
+      ] as const) {
+        const { response, messages } = await modern({
+          jsonrpc: '2.0',
+          method,
+          params,
+        } as { method: string; params: object })
+        assert.equal(response.status, 202, method)
+        assert.deepEqual(messages, [])
+      }
+      assert.equal((await ping()).messages[0].result.content[0].text, 'pong')
+      assert.equal(startedIn(dir), 1)
+      assert.doesNotMatch(launched.errors(), /MCP child request failed/)
+    },
+  )
+
 test(
   'a shared process that stops fails what it was doing, and serves again once restarted',
   options,

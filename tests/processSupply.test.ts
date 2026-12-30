@@ -1106,7 +1106,11 @@ test('2026-07-28: a kept process serves the next request once one is finished; n
     return { child, received, pid: received[0].result?.content[0].text }
   }
   const a = await request(call(1, 'ping'))
+  let closed = 0
+  a.child.onclose = () => closed++
   await a.child.finish()
+  // Over as planned, which is not the process closing on it.
+  assert.equal(closed, 0)
   const b = await request(call(1, 'ping'))
   assert.equal(b.pid, a.pid)
   // Failed, though still running.

@@ -238,8 +238,10 @@ export class SharedModernChild implements ModernChild {
     await this.shared().send(this, message as Message)
   }
 
-  // A notification has no answer: nothing more is owed.
+  // A notification has no answer: nothing more is owed. Its request is over,
+  // not cut short, so it is not told of the close.
   async finish() {
+    this.onclose = undefined
     await this.close()
   }
 

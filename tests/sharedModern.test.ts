@@ -205,6 +205,8 @@ test('a request that ends cancels what it has in flight, and lets go of its plac
   await one.child.start()
   await one.child.finish()
   assert.equal(one.released(), 1)
+  // Over as planned, which is not the process closing on it.
+  assert.equal(one.closed(), 0)
   // A cancellation that can't be written is let go.
   process.write = async () => {
     throw new Error('closed')
@@ -223,6 +225,7 @@ test('a process that stops fails every request on it; a replacement takes new on
   process.owner.exit(1, null)
   assert.match(a.errors[0].message, /Child exited: code=1/)
   assert.equal(a.released(), 1)
+  assert.equal(a.closed(), 1)
   const replacement = new FakeProcess()
   shared.replaced(replacement as unknown as ServerProcess)
   const b = request()
